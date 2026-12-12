@@ -1133,7 +1133,7 @@
     "sizeRangeMedium": "2-5 GB",
     "sizeRangeLarge": "> 5 GB",
     "emptyFiltered": "Try clearing one or more filters to broaden the catalog.",
-    "emptySearchHint": "Try a different search term or load more results.",
+    "emptySearchHint": "Try a different search or clear the search field.",
     "emptyDownloadedTitle": "No downloaded models",
     "emptyDownloadedHint": "Open All Models to find and download a model.",
     "clearFilters": "Clear filters",

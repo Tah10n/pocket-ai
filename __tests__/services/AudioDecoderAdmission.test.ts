@@ -47,6 +47,29 @@ it.each([
   memory.mockResolvedValue(value);
   await expect(assertAudioDecoderAdmission(messages(), jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
 });
+it('waits for Android file cache reclaim and requires a fresh strict pass', async () => {
+  memory.mockResolvedValueOnce(snapshot({ freeBytes: 24 * mib }))
+    .mockResolvedValueOnce(snapshot({ freeBytes: fileReserve }));
+  await expect(assertAudioDecoderAdmission(messages(), jest.fn())).resolves.toBeUndefined();
+  expect(memory.mock.calls).toEqual([[0], [0]]);
+});
+it('rechecks ownership before resampling memory and preserves cancellation', async () => {
+  const cancelled = new Error('cancelled during reclaim');
+  let checks = 0;
+  memory.mockResolvedValueOnce(snapshot({ freeBytes: 24 * mib }));
+  await expect(assertAudioDecoderAdmission(messages(), () => {
+    if (memory.mock.calls.length && ++checks === 2) throw cancelled;
+  })).rejects.toBe(cancelled);
+  expect(memory).toHaveBeenCalledTimes(1);
+});
+it.each([
+  { pressureLevel: 'warning' as const }, { platform: 'ios' as const },
+  { processAvailableBytes: fileReserve - 1 }, { availableBytes: fileReserve - 1 },
+])('never waits out pressure or another memory limit (%#)', async overrides => {
+  memory.mockResolvedValueOnce(snapshot({ freeBytes: 24 * mib, ...overrides }));
+  await expect(assertAudioDecoderAdmission(messages(), jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+  expect(memory).toHaveBeenCalledTimes(1);
+});
 it('fails closed when the fresh memory bridge rejects', async () => {
   memory.mockRejectedValueOnce(new Error('unavailable memory snapshot'));
   await expect(assertAudioDecoderAdmission(messages(), jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });

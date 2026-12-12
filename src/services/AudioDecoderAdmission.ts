@@ -69,11 +69,26 @@ export async function assertAudioDecoderAdmission(
     }
     required += AUDIO_DECODER_FILE_RESERVE_PER_INPUT;
   }
-  const memory = await getFreshMemorySnapshot(0).catch(() => null);
-  assertCurrent();
-  const available = memory ? resolveConservativeAvailableMemoryBudget(memory, { strictFreeCap: true }) : null;
-  if (available === null || !Number.isSafeInteger(required) || available < required
-    || memory?.lowMemory || memory?.pressureLevel === 'critical') {
-    throw new AppError('audio_decoder_memory_insufficient', 'There is not enough verified free memory to decode audio safely.');
+  // Android may still be reclaiming file cache immediately after model load.
+  // Only wait for a transient MemFree shortfall. Every admission must pass
+  // the full strict check on a fresh snapshot, including the process limit.
+  for (const delayMs of [0, 250, 500, 750]) {
+    if (delayMs) {
+      await new Promise<void>(resolve => setTimeout(resolve, delayMs));
+      assertCurrent();
+    }
+    const memory = await getFreshMemorySnapshot(0).catch(() => null);
+    assertCurrent();
+    if (!memory || memory.lowMemory || memory.pressureLevel === 'critical' || !Number.isSafeInteger(required)) break;
+    const available = resolveConservativeAvailableMemoryBudget(memory, { strictFreeCap: true });
+    if (available === null) break;
+    if (available >= required) return;
+    if (memory.platform !== 'android' || memory.pressureLevel !== 'normal'
+      || memory.freeBytes !== available || memory.freeBytes >= required) break;
+    const withoutFreeCap = resolveConservativeAvailableMemoryBudget(
+      { ...memory, freeBytes: undefined }, { strictFreeCap: true },
+    );
+    if (withoutFreeCap === null || withoutFreeCap < required) break;
   }
+  throw new AppError('audio_decoder_memory_insufficient', 'There is not enough verified free memory to decode audio safely.');
 }

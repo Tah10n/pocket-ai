@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { Alert, Dimensions, Keyboard, Platform, StyleSheet, View } from 'react-native';
+import * as keyboardInsets from '../../src/utils/androidKeyboardInsets';
 import type { ProjectorArtifact } from '../../src/types/multimodal';
 import { getThreadActiveModelId } from '../../src/types/chat';
 import type { ChatDocumentAttachmentDraft } from '../../src/types/attachments';
@@ -3153,13 +3154,14 @@ describe('ChatScreen', () => {
       width: 360, height: name === 'screen' ? 804 : 756, scale: 3, fontScale: 1,
     }));
     const keyboard = jest.spyOn(Keyboard, 'addListener');
+    const resize = jest.spyOn(Dimensions, 'addEventListener');
     let bottom = 756;
     const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
       callback(0, 0, 360, 56, 0, bottom - 56);
     });
     try {
       const { getByTestId, queryByTestId } = render(React.createElement(ChatScreen));
-      const emit = (event: 'keyboardDidShow' | 'keyboardDidChangeFrame' | 'keyboardDidHide') => {
+      const emit = (event: 'keyboardDidShow' | 'keyboardDidHide') => {
         act(() => {
           for (const [name, listener] of keyboard.mock.calls) {
             if (name === event) {
@@ -3176,19 +3178,96 @@ describe('ChatScreen', () => {
       // The 756 dp app window excludes system bars. Its overlap is 756 - 533.
       emit('keyboardDidShow');
       expect(spacer()).toBe(223);
-      bottom = 533;
-      emit('keyboardDidChangeFrame');
-      expect(spacer()).toBe(223);
+      // The window shrank by 40 dp. Reject any delayed measurement of the old layout.
+      let delayed!: () => void;
+      measure.mockImplementationOnce(callback => {
+        delayed = () => callback(0, 0, 360, 56, 0, 700);
+      });
+      const resizeWindow = (height: number) => act(() => {
+        for (const [, listener] of resize.mock.calls) {
+          listener({ screen: Dimensions.get('screen'), window: { ...Dimensions.get('window'), height } });
+        }
+      });
+      resizeWindow(736);
+      bottom = 493;
+      resizeWindow(716);
+      expect(spacer()).toBe(183);
+      act(delayed);
+      expect(spacer()).toBe(183);
       emit('keyboardDidHide');
       expect(queryByTestId('chat-android-keyboard-spacer')).toBeNull();
       // On reopening with the viewport already resized, no spacer is needed.
+      bottom = 533;
       emit('keyboardDidShow');
       expect(queryByTestId('chat-android-keyboard-spacer')).toBeNull();
     } finally {
       Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
       measure.mockRestore();
+      resize.mockRestore();
       keyboard.mockRestore();
       dimensions.mockRestore();
+    }
+  });
+
+  it('uses root-local keyboard positions in a lower split window and ignores stale RN events', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const stop = jest.fn();
+    const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(stop);
+    const keyboard = jest.spyOn(Keyboard, 'addListener');
+    let bottom = 504;
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 360, 56, 0, bottom - 56);
+    });
+    try {
+      const view = render(React.createElement(ChatScreen));
+      const update = observe.mock.calls[0][1];
+      const spacer = () => view.getByTestId('chat-android-keyboard-spacer').props.style.height;
+      // The root starts 300 dp below the display origin. The IME starts at screen y=533.
+      act(() => update(533 - 300));
+      expect(spacer()).toBe(271);
+      bottom = 233;
+      act(() => update(193));
+      expect(spacer()).toBe(311);
+      act(() => {
+        for (const [name, listener] of keyboard.mock.calls) {
+          if (name === 'keyboardDidHide') {
+            listener({ endCoordinates: { height: 0, screenY: 804, screenX: 0, width: 360 },
+              duration: 0, easing: 'keyboard' });
+          }
+        }
+      });
+      expect(spacer()).toBe(311);
+      act(() => update(null));
+      expect(view.queryByTestId('chat-android-keyboard-spacer')).toBeNull();
+      view.unmount();
+      expect(stop).toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
+      measure.mockRestore();
+      keyboard.mockRestore();
+      observe.mockRestore();
+    }
+  });
+
+  it('restores the Android inset on focus if the keyboard was already visible without a native snapshot', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const metrics = jest.spyOn(Keyboard, 'metrics').mockReturnValue({
+      screenX: 0, screenY: 533, height: 255, width: 360,
+    });
+    const dimensions = jest.spyOn(Dimensions, 'get').mockImplementation(name => ({
+      width: 360, height: name === 'screen' ? 804 : 756, scale: 3, fontScale: 1,
+    }));
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 360, 56, 0, 700);
+    });
+    try {
+      const view = render(React.createElement(ChatScreen));
+      expect(view.getByTestId('chat-android-keyboard-spacer').props.style.height).toBe(223);
+    } finally {
+      measure.mockRestore();
+      dimensions.mockRestore();
+      metrics.mockRestore();
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
     }
   });
 
@@ -3210,9 +3289,10 @@ describe('ChatScreen', () => {
     reportedScreenY => {
       expect(getAndroidKeyboardTopY({
         screenHeight: 804,
-        keyboardHeight: 300,
+        keyboardHeight: 255,
+        bottomInset: 16,
         reportedScreenY,
-      })).toBe(504);
+      })).toBe(533);
     },
   );
 
@@ -3221,6 +3301,7 @@ describe('ChatScreen', () => {
       screenHeight: 804,
       keyboardHeight: 300,
       reportedScreenY: 496,
+      bottomInset: 16,
     })).toBe(496);
   });
 

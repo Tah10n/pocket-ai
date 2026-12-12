@@ -33,6 +33,8 @@ import {
     View,
 } from 'react-native';
 import { useBottomTabBarHeight } from '@react-navigation/bottom-tabs';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { observeAndroidKeyboardInsets } from '../../utils/androidKeyboardInsets';
 import { useFocusEffect, useIsFocused, usePreventRemove } from '@react-navigation/native';
 import { FlashList, FlashListRef } from '@shopify/flash-list';
 import { Box } from '@/components/ui/box';
@@ -277,10 +279,9 @@ function canSendRetainedAttachment(
 }
 
 type ScrollMetrics = Pick<NativeScrollEvent, 'contentOffset' | 'contentSize' | 'layoutMeasurement'>;
-type AndroidKeyboardMetrics = {
-    height: number;
-    reportedScreenY: number;
-};
+type AndroidKeyboardMetrics =
+    | { rootTop: number }
+    | { height: number; reportedScreenY: number };
 
 function getVisionReadinessTranslationKey(status: MultimodalReadinessStatus): string {
     return VISION_READINESS_TRANSLATION_KEYS[status];
@@ -551,20 +552,21 @@ export function getAndroidKeyboardTopY({
     screenHeight,
     keyboardHeight,
     reportedScreenY,
+    bottomInset = 0,
 }: {
     screenHeight: number;
     keyboardHeight: number;
     reportedScreenY?: number | null;
+    bottomInset?: number;
 }) {
-    const heightDerivedTopY = Math.max(0, screenHeight - Math.max(0, keyboardHeight));
-
-    if (typeof reportedScreenY !== 'number' || !Number.isFinite(reportedScreenY) || reportedScreenY <= 0) {
-        return heightDerivedTopY;
+    // Compatibility path for builds without the root-relative native observer.
+    // RN on Android 11+ excludes the navigation bar from the reported height.
+    const height = Number.isFinite(keyboardHeight) ? Math.max(0, keyboardHeight) : 0;
+    const heightDerivedTopY = Math.max(0, screenHeight - height);
+    if (typeof reportedScreenY !== 'number' || !Number.isFinite(reportedScreenY)
+        || reportedScreenY <= 0 || reportedScreenY >= screenHeight) {
+        return Math.max(0, heightDerivedTopY - Math.max(0, bottomInset));
     }
-
-    // Both composer layouts use the same measured coordinates. The app window
-    // may already exclude system bars or the IME, so subtracting the keyboard
-    // from its height would reserve that space twice.
     return Math.min(reportedScreenY, heightDerivedTopY);
 }
 
@@ -1136,6 +1138,7 @@ const ChatScreenContent = () => {
     const { openErrorReport, sheetProps: errorReportSheetProps } = useErrorReportSheetController();
     const { paddingTop: headerInset, paddingBottom: tabBarInset } = useFloatingScrollInsets();
     const tabBarHeight = useBottomTabBarHeight();
+    const { bottom: systemBottomInset } = useSafeAreaInsets();
     const isScreenFocused = useIsFocused();
     useFocusEffect(useCallback(() => closeComparison, [closeComparison]));
     const isTtsQaBusy = useSyncExternalStore(subscribeAndroidQaSpeechOwnership,
@@ -2688,7 +2691,7 @@ const ChatScreenContent = () => {
             return;
         }
 
-        const viewportCompensation = getAndroidKeyboardOverlapCompensation({
+        const viewportCompensation = 'rootTop' in keyboardMetrics ? 0 : getAndroidKeyboardOverlapCompensation({
             baseWindowHeight: baseWindowHeightRef.current,
             currentWindowHeight: Dimensions.get('window').height,
             keyboardHeight: keyboardMetrics.height,
@@ -2720,15 +2723,16 @@ const ChatScreenContent = () => {
                     viewportCompensation,
                     currentSpacerHeight: androidKeyboardInsetRef.current,
                     composerBottomY: pageY + height,
-                    keyboardTopY: getAndroidKeyboardTopY({
+                    keyboardTopY: 'rootTop' in keyboardMetrics ? keyboardMetrics.rootTop : getAndroidKeyboardTopY({
                         screenHeight: Dimensions.get('screen').height,
                         keyboardHeight: keyboardMetrics.height,
                         reportedScreenY: keyboardMetrics.reportedScreenY,
+                        bottomInset: Number(Platform.Version) >= 30 ? systemBottomInset : 0,
                     }),
                 }));
             });
         });
-    }, [setAndroidKeyboardInsetValue, tabBarHeight]);
+    }, [setAndroidKeyboardInsetValue, systemBottomInset, tabBarHeight]);
 
     const handleComposerContainerLayout = useCallback((event: LayoutChangeEvent) => {
         const nextHeight = event.nativeEvent.layout.height;
@@ -3310,6 +3314,10 @@ const ChatScreenContent = () => {
             return () => show.remove();
         }
 
+        if (!isScreenFocused) {
+            resetAndroidKeyboardState();
+            return;
+        }
         baseWindowHeightRef.current = Dimensions.get('window').height;
 
         const dimensionsSubscription = Dimensions.addEventListener('change', ({ window }) => {
@@ -3325,35 +3333,35 @@ const ChatScreenContent = () => {
             updateAndroidKeyboardInsetFromLayout();
         });
 
-        const updateKeyboardMetrics = (event: KeyboardEvent) => {
+        const showKeyboard = (metrics: AndroidKeyboardMetrics) => {
+            if (!isKeyboardVisibleRef.current) setActionPanel(null);
             isKeyboardVisibleRef.current = true;
             setIsAndroidKeyboardVisible(true);
-            androidKeyboardMetricsRef.current = {
-                height: event.endCoordinates.height,
-                reportedScreenY: event.endCoordinates.screenY,
-            };
+            androidKeyboardMetricsRef.current = metrics;
+            updateAndroidKeyboardInsetFromLayout();
         };
 
-        const keyboardWillShowSubscription = Keyboard.addListener('keyboardWillShow', (event: KeyboardEvent) => {
-            setActionPanel(null);
-            updateKeyboardMetrics(event);
-            updateAndroidKeyboardInsetFromLayout();
+        // RN does not send frame changes on Android. Once the window has reported
+        // its own insets, late RN show/hide events must not overwrite them.
+        let hasNativeSnapshot = false;
+        const stopObserving = observeAndroidKeyboardInsets(composerContainerRef.current, top => {
+            hasNativeSnapshot = true;
+            if (top === null) resetAndroidKeyboardState();
+            else showKeyboard({ rootTop: top });
         });
-
-        const keyboardShowSubscription = Keyboard.addListener('keyboardDidShow', (event: KeyboardEvent) => {
-            setActionPanel(null);
-            updateKeyboardMetrics(event);
-            updateAndroidKeyboardInsetFromLayout();
+        const keyboardShowSubscription = Keyboard.addListener('keyboardDidShow', ({ endCoordinates }: KeyboardEvent) => {
+            if (!hasNativeSnapshot) {
+                showKeyboard({ height: endCoordinates.height, reportedScreenY: endCoordinates.screenY });
+            }
         });
-
-        const keyboardFrameSubscription = Keyboard.addListener('keyboardDidChangeFrame', (event: KeyboardEvent) => {
-            updateKeyboardMetrics(event);
-            updateAndroidKeyboardInsetFromLayout();
-        });
-
         const keyboardHideSubscription = Keyboard.addListener('keyboardDidHide', () => {
-            resetAndroidKeyboardState();
+            if (!hasNativeSnapshot) resetAndroidKeyboardState();
         });
+        // Focus can return while the IME is already visible, without another show event.
+        const current = Keyboard.metrics?.();
+        if (!hasNativeSnapshot && current) {
+            showKeyboard({ height: current.height, reportedScreenY: current.screenY });
+        }
 
         return () => {
             if (keyboardMeasureFrameRef.current !== null) {
@@ -3361,12 +3369,12 @@ const ChatScreenContent = () => {
                 keyboardMeasureFrameRef.current = null;
             }
             dimensionsSubscription.remove();
-            keyboardWillShowSubscription.remove();
+            stopObserving?.();
+            androidKeyboardMetricsRef.current = null;
             keyboardShowSubscription.remove();
-            keyboardFrameSubscription.remove();
             keyboardHideSubscription.remove();
         };
-    }, [resetAndroidKeyboardState, updateAndroidKeyboardInsetFromLayout]);
+    }, [isScreenFocused, resetAndroidKeyboardState, updateAndroidKeyboardInsetFromLayout]);
 
     useEffect(() => {
         return () => {
@@ -3915,6 +3923,7 @@ const ChatScreenContent = () => {
                     >
                         <View
                             ref={composerContainerRef}
+                            collapsable={false}
                             onLayout={handleComposerContainerLayout}
                         >
                             <ChatInputBar

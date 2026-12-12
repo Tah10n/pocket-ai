@@ -2,6 +2,18 @@ const withAndroidSystemMetrics = require('../../plugins/withAndroidSystemMetrics
 const withIosSystemMetrics = require('../../plugins/withIosSystemMetrics');
 
 describe('SystemMetrics config plugins', () => {
+  it('registers the keyboard observer and measures the IME relative to the React root', () => {
+    const plugin = withAndroidSystemMetrics._internal;
+    const source = plugin.createKeyboardInsetsSource('com.example.app');
+    expect(plugin.createSystemMetricsPackageSource('com.example.app')).toContain('PocketKeyboardInsets(reactContext)');
+    expect(source).toContain('package com.example.app');
+    expect(source).toContain('WindowInsetsCompat.Type.ime()');
+    expect(source).toContain('decor.getLocationInWindow(location)');
+    expect(source).toContain('root.getLocationInWindow(location)');
+    expect(source).toContain('removeOnGlobalLayoutListener(this)');
+    expect(source).not.toContain('setOnApplyWindowInsetsListener');
+  });
+
   it('generates Android metrics code with budgetable total memory and separate advertised memory', () => {
     const source = withAndroidSystemMetrics._internal.createSystemMetricsModuleSource('com.example.app');
 

@@ -508,16 +508,17 @@ sharing.
 
 ## Verification
 
-Run the deterministic gates after changing these paths:
+For changes to the runtime paths described here, run one deterministic gate:
 
 ```bash
-npm run typecheck
-npm run lint
-npm test
-npm run coverage
 npm run verify:mobile-change
 ```
 
-When an Android environment is available, also run the relevant runtime/storage scenario
-pack. Keep hard wall-clock thresholds out of required CI; use manual device traces for
-timing comparisons.
+This already includes typecheck, lint, and Jest. Follow [Quality checks](../CONTRIBUTING.md#quality-checks)
+for focused changes, coverage collection, and reuse of completed checks. Documentation-only
+edits do not require this runtime gate.
+
+Runtime/storage behavior changes also require the relevant device scenarios. Run them directly
+after a successful base gate, or select the Android aggregate instead of the base gate when its
+runtime pack covers the change. Record unavailable or unauthorized device checks as unverified.
+Keep hard wall-clock thresholds out of required CI; use manual device traces for timing comparisons.

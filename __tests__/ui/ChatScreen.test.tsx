@@ -723,7 +723,6 @@ const {
   getAndroidFloatingComposerBottomOffset,
   getAndroidKeyboardOverlapCompensation,
   getAndroidKeyboardSpacerHeight,
-  getAndroidFloatingKeyboardTopY,
   getAndroidKeyboardTopY,
   getChatListBottomChromeInset,
   getChatWarmupBannerBottomOffset,
@@ -3110,7 +3109,7 @@ describe('ChatScreen', () => {
       viewportCompensation: 20,
       composerBottomY: 2190,
       keyboardTopY: 2140,
-    })).toBe(58);
+    })).toBe(50);
   });
 
   it('reduces an overestimated Android keyboard spacer after measuring the composer gap', () => {
@@ -3143,37 +3142,57 @@ describe('ChatScreen', () => {
     })).toBe(48);
   });
 
-  it('derives the earliest plausible Android IME top when screenY points at the window bottom', () => {
-    expect(getAndroidKeyboardTopY({
+  it('aligns the composer with the reported IME edge even when Android excludes system bars', () => {
+    // 1080 x 2412, density 3. The IME starts at y=1599 px. Using window
+    // height minus keyboard height instead would move the input up by 32 dp.
+    const keyboardTopY = getAndroidKeyboardTopY({
       screenHeight: 804,
       windowHeight: 756,
       keyboardHeight: 255,
       reportedScreenY: 533,
-    })).toBe(501);
-    expect(getAndroidKeyboardTopY({
-      screenHeight: 804,
-      keyboardHeight: 300,
-      reportedScreenY: 804,
-    })).toBe(504);
-    expect(getAndroidKeyboardTopY({
-      screenHeight: 804,
-      keyboardHeight: 300,
-      reportedScreenY: 496,
-    })).toBe(496);
+    });
+    expect(keyboardTopY).toBe(533);
+    const spacer = getAndroidKeyboardSpacerHeight({
+      viewportCompensation: 255,
+      composerBottomY: 804,
+      keyboardTopY,
+    });
+    expect(spacer).toBe(271);
+    // A second layout or a multiline edit must not accumulate another gap.
+    expect(getAndroidKeyboardSpacerHeight({
+      viewportCompensation: 255,
+      currentSpacerHeight: spacer,
+      composerBottomY: 804 - spacer,
+      keyboardTopY,
+    })).toBe(spacer);
   });
 
-  it('keeps floating Android composer measurements in screen coordinates', () => {
-    expect(getAndroidFloatingKeyboardTopY({
-      screenHeight: 804,
-      keyboardHeight: 255,
-      reportedScreenY: 533,
-    })).toBe(533);
-    expect(getAndroidFloatingKeyboardTopY({
-      screenHeight: 804,
-      keyboardHeight: 300,
-      reportedScreenY: 804,
-    })).toBe(504);
-    expect(getAndroidFloatingKeyboardTopY({
+  it('does not add an extra gap when Android already resized to the keyboard', () => {
+    expect(getAndroidKeyboardSpacerHeight({
+      viewportCompensation: 0,
+      composerBottomY: 533,
+      keyboardTopY: 533,
+    })).toBe(0);
+    expect(getAndroidFloatingComposerBottomOffset({
+      tabBarInset: 92,
+      androidKeyboardInset: 0,
+      isKeyboardVisible: true,
+    })).toBe(0);
+  });
+
+  it.each([undefined, null, 0, -1, NaN, Infinity, 804])(
+    'falls back to screen height when the reported IME edge is unusable (%s)',
+    reportedScreenY => {
+      expect(getAndroidKeyboardTopY({
+        screenHeight: 804,
+        keyboardHeight: 300,
+        reportedScreenY,
+      })).toBe(504);
+    },
+  );
+
+  it('retains the earlier measured edge when keyboard height excludes system chrome', () => {
+    expect(getAndroidKeyboardTopY({
       screenHeight: 804,
       keyboardHeight: 300,
       reportedScreenY: 496,
@@ -3181,7 +3200,7 @@ describe('ChatScreen', () => {
   });
 
   it('rejects an Android keyboard measurement after hide or a newer frame event', () => {
-    const measuredMetrics = { height: 320, topY: 2080 };
+    const measuredMetrics = { height: 320, reportedScreenY: 2080 };
 
     expect(isAndroidKeyboardMeasurementCurrent({
       isKeyboardVisible: true,

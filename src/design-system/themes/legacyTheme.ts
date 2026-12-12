@@ -195,7 +195,8 @@ export const screenLayoutMetrics = {
   sheetMinimumScrollableContentHeight: 112,
   sheetExpandedMaxHeightRatio: 0.98,
   contentTopInset: 16,
-  keyboardComposerGap: 12,
+  // ChatInputBar already provides bottom padding inside the measured container.
+  keyboardComposerGap: 0,
   cardRadius: 20,
   cardInnerRadius: 16,
   cardPaddingHorizontal: 16,

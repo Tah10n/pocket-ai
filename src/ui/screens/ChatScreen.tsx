@@ -280,9 +280,7 @@ function canSendRetainedAttachment(
 type ScrollMetrics = Pick<NativeScrollEvent, 'contentOffset' | 'contentSize' | 'layoutMeasurement'>;
 type AndroidKeyboardMetrics = {
     height: number;
-    topY: number;
-    screenTopY?: number;
-    reportedScreenY?: number | null;
+    reportedScreenY: number;
 };
 
 function getVisionReadinessTranslationKey(status: MultimodalReadinessStatus): string {
@@ -505,7 +503,7 @@ export function getAndroidKeyboardOverlapCompensation({
     currentWindowHeight,
     keyboardHeight,
     coveredBottomInset = 0,
-    gap = 8,
+    gap = screenLayoutMetrics.keyboardComposerGap,
 }: {
     baseWindowHeight: number;
     currentWindowHeight: number;
@@ -529,7 +527,7 @@ export function getAndroidKeyboardSpacerHeight({
     currentSpacerHeight = 0,
     composerBottomY,
     keyboardTopY,
-    gap = 8,
+    gap = screenLayoutMetrics.keyboardComposerGap,
 }: {
     viewportCompensation: number;
     currentSpacerHeight?: number;
@@ -552,31 +550,6 @@ export function getAndroidKeyboardSpacerHeight({
 
 export function getAndroidKeyboardTopY({
     screenHeight,
-    windowHeight = screenHeight,
-    keyboardHeight,
-    reportedScreenY,
-}: {
-    screenHeight: number;
-    windowHeight?: number;
-    keyboardHeight: number;
-    reportedScreenY?: number | null;
-}) {
-    const heightDerivedTopY = Math.max(0, screenHeight - Math.max(0, keyboardHeight));
-    const viewportDerivedTopY = Math.max(0, windowHeight - Math.max(0, keyboardHeight));
-
-    if (typeof reportedScreenY !== 'number' || !Number.isFinite(reportedScreenY) || reportedScreenY <= 0) {
-        return Math.min(heightDerivedTopY, viewportDerivedTopY);
-    }
-
-    // Android keyboard events can exclude IME chrome or system-bar space from
-    // either screenY or height. The earliest plausible edge across the screen and
-    // app viewport is the safe boundary; choosing a later one leaves the composer
-    // partially under the keyboard on affected OEM builds.
-    return Math.min(reportedScreenY, heightDerivedTopY, viewportDerivedTopY);
-}
-
-export function getAndroidFloatingKeyboardTopY({
-    screenHeight,
     keyboardHeight,
     reportedScreenY,
 }: {
@@ -590,9 +563,9 @@ export function getAndroidFloatingKeyboardTopY({
         return heightDerivedTopY;
     }
 
-    // measure() and KeyboardEvent.screenY use screen coordinates. Do not mix in
-    // Dimensions.get('window') here: on edge-to-edge OEM builds that window can
-    // exclude system chrome and lift an absolutely positioned composer too far.
+    // Both composer layouts use the same measured coordinates. The app window
+    // may already exclude system bars or the IME, so subtracting the keyboard
+    // from its height would reserve that space twice.
     return Math.min(reportedScreenY, heightDerivedTopY);
 }
 
@@ -2724,7 +2697,6 @@ const ChatScreenContent = () => {
             currentWindowHeight: Dimensions.get('window').height,
             keyboardHeight: keyboardMetrics.height,
             coveredBottomInset: tabBarHeight,
-            gap: screenLayoutMetrics.keyboardComposerGap,
         });
 
         if (!composerContainer || typeof composerContainer.measure !== 'function') {
@@ -2752,14 +2724,15 @@ const ChatScreenContent = () => {
                     viewportCompensation,
                     currentSpacerHeight: androidKeyboardInsetRef.current,
                     composerBottomY: pageY + height,
-                    keyboardTopY: shouldFloatComposerOverContent
-                        ? (keyboardMetrics.screenTopY ?? keyboardMetrics.topY)
-                        : keyboardMetrics.topY,
-                    gap: screenLayoutMetrics.keyboardComposerGap,
+                    keyboardTopY: getAndroidKeyboardTopY({
+                        screenHeight: Dimensions.get('screen').height,
+                        keyboardHeight: keyboardMetrics.height,
+                        reportedScreenY: keyboardMetrics.reportedScreenY,
+                    }),
                 }));
             });
         });
-    }, [setAndroidKeyboardInsetValue, shouldFloatComposerOverContent, tabBarHeight]);
+    }, [setAndroidKeyboardInsetValue, tabBarHeight]);
 
     const handleComposerContainerLayout = useCallback((event: LayoutChangeEvent) => {
         const nextHeight = event.nativeEvent.layout.height;
@@ -3349,46 +3322,19 @@ const ChatScreenContent = () => {
                 return;
             }
 
-            const keyboardMetrics = androidKeyboardMetricsRef.current;
-
-            if (keyboardMetrics) {
-                const screenHeight = Dimensions.get('screen').height;
-                keyboardMetrics.topY = getAndroidKeyboardTopY({
-                    screenHeight,
-                    windowHeight: window.height,
-                    keyboardHeight: keyboardMetrics.height,
-                    reportedScreenY: keyboardMetrics.reportedScreenY ?? keyboardMetrics.topY,
-                });
-                keyboardMetrics.screenTopY = getAndroidFloatingKeyboardTopY({
-                    screenHeight,
-                    keyboardHeight: keyboardMetrics.height,
-                    reportedScreenY: keyboardMetrics.reportedScreenY ?? keyboardMetrics.screenTopY,
-                });
+            // Invalidate any measurement scheduled before this resize.
+            if (androidKeyboardMetricsRef.current) {
+                androidKeyboardMetricsRef.current = { ...androidKeyboardMetricsRef.current };
             }
-
             updateAndroidKeyboardInsetFromLayout();
         });
 
         const updateKeyboardMetrics = (event: KeyboardEvent) => {
             isKeyboardVisibleRef.current = true;
             setIsAndroidKeyboardVisible(true);
-            const keyboardHeight = event.endCoordinates.height;
-            const screenHeight = Dimensions.get('screen').height;
-            const reportedScreenY = event.endCoordinates.screenY;
             androidKeyboardMetricsRef.current = {
-                height: keyboardHeight,
-                topY: getAndroidKeyboardTopY({
-                    screenHeight,
-                    windowHeight: Dimensions.get('window').height,
-                    keyboardHeight,
-                    reportedScreenY,
-                }),
-                screenTopY: getAndroidFloatingKeyboardTopY({
-                    screenHeight,
-                    keyboardHeight,
-                    reportedScreenY,
-                }),
-                reportedScreenY,
+                height: event.endCoordinates.height,
+                reportedScreenY: event.endCoordinates.screenY,
             };
         };
 

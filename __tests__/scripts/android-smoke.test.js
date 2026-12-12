@@ -1676,6 +1676,26 @@ describe('android-smoke privacy-scoped bootstrap logcat', () => {
 
 
 describe('CI build before emulator with immutable install artifact', () => {
+  it('preserves the existing APK and stamps when prebuild inputs change on an install-only run', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../../scripts/android-smoke.js'), 'utf8');
+    const start = source.indexOf('function ensureAndroidNativeProject(');
+    const body = source.slice(start, source.indexOf('\nfunction ', start));
+    const mutate = jest.fn(() => { throw new Error('unexpected clean prebuild'); });
+    const state = { digest: 'current-inputs' };
+    const context = {
+      projectRoot: '/fixture', apkVariant: 'release', androidBuildNodeEnv: 'production',
+      androidBuildEnvironment: {}, activePrebuildStampPath: 'stamp', gradleWrapperPath: 'gradlew',
+      collectPrebuildInputState: () => state, collectAndroidNativeProjectState: () => ({}),
+      readJsonFile: () => ({}), shouldRunPrebuild: () => true,
+      fs: { existsSync: () => true, rmSync: mutate }, runChecked: mutate, log: jest.fn(),
+    };
+    const ensure = require('vm').runInNewContext(`${body}\nensureAndroidNativeProject`, context);
+    expect(() => ensure({ requireExistingBuild: true })).toThrow(/Refusing to regenerate/);
+    expect(mutate).not.toHaveBeenCalled();
+    context.shouldRunPrebuild = () => false;
+    expect(ensure({ requireExistingBuild: true })).toBe(state);
+  });
+
   const requiredLibraries = ['libllama.so', 'libpocket_anydoc.so'];
   const entries = requiredLibraries.map((name) => `lib/x86_64/${name}`);
   const setup = () => ({

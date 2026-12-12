@@ -1,3 +1,5 @@
+/** @jest-environment node */
+
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -257,7 +259,7 @@ describe('CI efficiency event and condition matrix', () => {
       const cache = job.steps.find((step) => step.name === 'Cache isolated Gradle downloads');
       expect(job.steps.indexOf(cache)).toBeGreaterThan(job.steps.findIndex((step) => step.run === 'npm ci'));
       const projectRoot = path.resolve(__dirname, '..');
-      const isolatedHome = path.relative(projectRoot, resolveIsolatedAndroidGradleUserHome(projectRoot, { platform: 'linux' }));
+      const isolatedHome = path.relative(projectRoot, resolveIsolatedAndroidGradleUserHome(projectRoot, { platform: 'linux' })).split(path.sep).join('/');
       expect(cache.with.path.trim().split('\n')).toEqual([
         `${isolatedHome}/caches/modules-2/files-2.1`, `${isolatedHome}/wrapper/dists`,
       ]);

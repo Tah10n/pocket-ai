@@ -216,16 +216,17 @@ async function main() {
 
   const wantsSkipBuild = cliOptions.skipBuild || process.env.ANDROID_SKIP_BUILD === "1";
   let didBuildAndroidApk = false;
-  const verifiedPrebuildInputState = ensureAndroidNativeProject();
+  const requireExistingBuild = process.env.ANDROID_SMOKE_REQUIRE_EXISTING_BUILD === "1";
+  const verifiedPrebuildInputState = ensureAndroidNativeProject({ requireExistingBuild });
   const buildInputState = collectNativeBuildInputState(
     verifiedPrebuildInputState.digest,
     appPackage
   );
   const buildReuse = resolveBuildReuseState(tools.adb, device.serial, buildInputState);
-  if (!buildReuse.canReuse && process.env.ANDROID_SMOKE_REQUIRE_EXISTING_BUILD === "1") {
+  if (!buildReuse.canReuse && requireExistingBuild) {
     writePreinstallAbiDiagnostic(buildReuse.reuseDecision || {}, "immutable-reuse");
   }
-  assertImmutableBuildReuse(buildReuse, process.env.ANDROID_SMOKE_REQUIRE_EXISTING_BUILD === "1");
+  assertImmutableBuildReuse(buildReuse, requireExistingBuild);
   if (buildReuse.canReuse) {
     const abiLabel = buildReuse.reuseDecision.matchedAbi
       ? ` for ABI ${buildReuse.reuseDecision.matchedAbi}`
@@ -2154,7 +2155,7 @@ function runAndroidGradleBuild(gradleArgs, options = {}) {
   });
 }
 
-function ensureAndroidNativeProject() {
+function ensureAndroidNativeProject({ requireExistingBuild = false } = {}) {
   const prebuildInputState = collectPrebuildInputState(projectRoot, {
     variant: apkVariant,
     nodeEnv: androidBuildNodeEnv,
@@ -2172,6 +2173,12 @@ function ensureAndroidNativeProject() {
 
   if (hasCurrentPrebuild) {
     return prebuildInputState;
+  }
+
+  // Expo prebuild --clean removes the APK as well as the generated project.
+  // Reject a stale stamp before mutating either on an install-only run.
+  if (requireExistingBuild) {
+    throw new Error("Immutable APK requires a matching native project and prebuild inputs. Refusing to regenerate android/.");
   }
 
   const reason = fs.existsSync(gradleWrapperPath)

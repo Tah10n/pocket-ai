@@ -4688,9 +4688,10 @@ class LLMEngineService {
           };
           this.updateState(this.state);
           const executeCompletion = async (request: Parameters<typeof runCompletionOnContext>[0]) => {
-            // rc.3 queued slots sample before checking a zero remaining budget;
-            // preserve the exclusive prefill implementation, which evaluates only.
-            if (request.params.n_predict === 0 || runOwner || toolRequest || hasToolProtocol(requestMessages)
+            // llama.rn rc.3 queues sample even for prefill and omit token probabilities
+            // from the final result. Both requests need the exclusive completion path.
+            if (request.params.n_predict === 0 || (request.params.n_probs ?? 0) > 0
+              || runOwner || toolRequest || hasToolProtocol(requestMessages)
               || requestMediaInputOccurrenceCount > 0 || activeSpeculativeConfig) {
               return runCompletionOnContext(request);
             }
@@ -4795,12 +4796,12 @@ class LLMEngineService {
                       tok_str: item.tok_str.slice(0, 256), prob: item.prob,
                     })),
                   })) : [],
-              probabilitiesSummary: {
+              probabilitiesSummary: probabilityLimit > 0 ? {
                 requested: probabilityLimit,
-                retainedTokens: probabilityLimit > 0 ? Math.min(probabilities.length, maxProbabilityTokens) : 0,
+                retainedTokens: Math.min(probabilities.length, maxProbabilityTokens),
                 totalTokens: probabilities.length,
                 truncated: probabilities.length > maxProbabilityTokens,
-              },
+              } : undefined,
             } : {}),
           };
           const telemetry = buildInferenceCompletionTelemetry({

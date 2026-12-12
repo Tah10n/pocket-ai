@@ -6,7 +6,7 @@ import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../types/
 import { getThreadInferenceWindow } from '../utils/inferenceWindow';
 import { getModelFileIdentity } from '../utils/modelRoles';
 import { safeJoinModelPath } from '../utils/safeFilePath';
-import { checkAuxiliaryModel, selectAuxiliaryModel } from './AuxiliaryModelService';
+import { AuxiliaryModelError, checkAuxiliaryModel, selectAuxiliaryModel } from './AuxiliaryModelService';
 import { ANDROID_QA_DOCUMENT_MODEL_ID, ANDROID_QA_DOCUMENT_MODEL_SHA256,
   isAndroidQaDocumentModelBootstrapEnabled } from './AndroidQaDocumentModelBootstrap';
 import { getAndroidQaInferenceSmokeEvidence } from './AndroidQaInferenceSmoke';
@@ -51,6 +51,14 @@ function publish(patch: Partial<AndroidQaModelResourcesEvidence>): void {
 }
 class ResourceFailure extends Error {
   constructor(readonly code: string, readonly requiresForceStop = false) { super(code); }
+}
+function resourceFailureCode(error: unknown): string {
+  if (error instanceof ResourceFailure) return error.code;
+  if (error instanceof AuxiliaryModelError && [
+    'selection_missing', 'selection_changed', 'role_unknown', 'files_missing', 'integrity_failed',
+    'memory_unknown', 'memory_insufficient', 'busy', 'cancelled', 'native_failed', 'restore_failed',
+  ].includes(error.code)) return `auxiliary_${error.code}`;
+  return 'operation_failed';
 }
 function check(value: unknown, code: string): asserts value {
   if (!value) throw new ResourceFailure(code);
@@ -228,7 +236,7 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     const requiresForceStop = error instanceof ResourceFailure && error.requiresForceStop
       || llmEngineService.hasActiveCompletion() || llmEngineService.hasAuxiliaryContextOperation()
       || llmEngineService.getState().diagnostics?.contextRecoveryStatus === 'failed';
-    publish({ status: 'failed', failureCode: error instanceof ResourceFailure ? error.code : 'operation_failed', requiresForceStop });
+    publish({ status: 'failed', failureCode: resourceFailureCode(error), requiresForceStop });
     if (evidence.phase === 'prepare_embedding') await getModelDownloadManager().cancelDownload(ANDROID_QA_EMBEDDING_REPO).catch(() => undefined);
   } finally {
     if (!evidence.requiresForceStop) {

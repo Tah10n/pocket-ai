@@ -18,6 +18,13 @@ describe('stage 2 native resource evidence', () => {
       value.steps.forEach(step => { delete step[field]; });
       expect(() => validateModelResourcesEvidence(value)).toThrow();
     });
+  it('preserves a known auxiliary failure but drops arbitrary suffixes', () => {
+    const failure = { ...fixture(), status: 'failed', phase: 'embedding_check' };
+    for (const failureCode of ['auxiliary_memory_insufficient', 'auxiliary_restore_failed']) {
+      expect(sanitizeModelResourcesEvidence({ ...failure, failureCode }).failureCode).toBe(failureCode);
+    }
+    expect(sanitizeModelResourcesEvidence({ ...failure, failureCode: 'auxiliary_/private/file' }).failureCode).toBeUndefined();
+  });
   it('drops vectors, input, paths and arbitrary failure strings', () => {
     const value = fixture();
     value.prompt = 'PRIVATE'; value.vector = [1, 2]; value.failureCode = '/private/file';

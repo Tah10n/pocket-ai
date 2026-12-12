@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatThread, LlmChatCompletionOptions } from '../../src/types/chat';
 import type { ModelMetadata } from '../../src/types/models';
+import { AuxiliaryModelError } from '../../src/services/AuxiliaryModelService';
 import { ANDROID_QA_EMBEDDING_REPO, ANDROID_QA_EMBEDDING_SHA256, ANDROID_QA_EMBEDDING_SIZE,
   getAndroidQaModelResourcesEvidence, resetAndroidQaModelResourcesForTests,
   runAndroidQaModelResources } from '../../src/services/AndroidQaModelResources';
@@ -50,6 +51,10 @@ const mockCheck = jest.fn(async () => {
   return { operation: 'embedding', dimensions: 384, memoryConfidence: 'low' };
 });
 jest.mock('../../src/services/AuxiliaryModelService', () => ({
+  AuxiliaryModelError: class extends Error {
+    readonly code: string;
+    constructor(code: string) { super(code); this.code = code; }
+  },
   checkAuxiliaryModel: (...args: unknown[]) => (mockCheck as any)(...args),
   selectAuxiliaryModel: (...args: unknown[]) => (mockSelect as any)(...args),
 }));
@@ -95,6 +100,20 @@ describe('stage 2 Android scenario contract, separate from native proof', () => 
       return { operation: 'embedding', dimensions: 384, memoryConfidence: 'low' }; });
   });
   afterEach(() => jest.useRealTimers());
+  it.each([
+    [new AuxiliaryModelError('memory_insufficient'), 'auxiliary_memory_insufficient'],
+    [new AuxiliaryModelError('restore_failed'), 'auxiliary_restore_failed'],
+    [new Error('/private/file'), 'operation_failed'],
+    [Object.assign(new AuxiliaryModelError('busy'), { code: '/private/file' }), 'operation_failed'],
+  ] as const)('publishes only known auxiliary failure codes for %s', async (error, failureCode) => {
+    mockCheck.mockRejectedValueOnce(error);
+    await runAndroidQaModelResources();
+    const evidence = getAndroidQaModelResourcesEvidence();
+    expect(evidence).toMatchObject({ status: 'failed', phase: 'embedding_check', failureCode });
+    expect(JSON.stringify(evidence)).not.toContain('/private/file');
+    expect(mockSettings.auxiliaryModels).toEqual({});
+    expect(mockThreads).toEqual({});
+  });
   it('prepares the pinned model using the download queue and invokes the production specialized check between real-token assertions', async () => {
     await runAndroidQaModelResources();
     expect(mockEvents).toEqual(['load', 'generate', 'prepare', 'select', 'check', 'generate', 'offload', 'generate']);

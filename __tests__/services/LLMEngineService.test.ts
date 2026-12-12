@@ -686,10 +686,13 @@ describe('LLMEngineService', () => {
 
   it('bounds probabilities once at finalization and exposes their count without correctness claims', async () => {
     await llmEngineService.load('test/model');
+    const { parallel } = (llmEngineService as unknown as { context: import('llama.rn').LlamaContext }).context;
     const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
     const probabilities = Array.from({ length: 100 }, () => ({ content: 'token', probs: Array.from({ length: 5 }, () => ({ tok_str: 'alternative', prob: 0.2 })) }));
     completion.mockResolvedValueOnce({ text: 'reply', completion_probabilities: probabilities });
     const result = await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }], generation: { nProbs: 2 } });
+    expect(parallel.enable).not.toHaveBeenCalled();
+    expect(parallel.completion).not.toHaveBeenCalled();
     expect(result.completion_probabilities).toHaveLength(64);
     expect(result.completion_probabilities?.[0].probs).toHaveLength(2);
     expect(result.probabilitiesSummary).toEqual({ requested: 2, retainedTokens: 64, totalTokens: 100, truncated: true });
@@ -703,6 +706,20 @@ describe('LLMEngineService', () => {
     const diagnostics = JSON.stringify(llmEngineService.getState().diagnostics?.generation);
     expect(diagnostics).not.toContain('reply');
     expect(diagnostics).not.toContain('alternative');
+
+    // The queued JSI result includes an empty array even when probabilities are off.
+    completion.mockResolvedValueOnce({ text: 'B', completion_probabilities: [] });
+    const next = await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'B' }], generation: { nProbs: 0 } });
+    expect(parallel.completion).toHaveBeenCalledTimes(1);
+    expect(completion.mock.calls[1][0].n_probs).toBe(0);
+    expect(next.completion_probabilities).toEqual([]);
+    expect(next.probabilitiesSummary).toBeUndefined();
+    expect(llmEngineService.getState().diagnostics?.generation?.probabilities).toBeUndefined();
+
+    completion.mockResolvedValueOnce({ text: 'C', completion_probabilities: probabilities });
+    const ordinary = await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'C' }] });
+    expect(ordinary.completion_probabilities).toEqual([]);
+    expect(ordinary.probabilitiesSummary).toBeUndefined();
   });
 
   it('formats structured messages once and forwards the resulting prompt to llama.rn completion', async () => {

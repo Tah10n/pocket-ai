@@ -1,6 +1,26 @@
 # llama.rn capability inventory
 
-This inventory covers the public entry point of **llama.rn 0.13.0-rc.3**, pinned exactly in `package.json` and `package-lock.json`. The selected tag's source and installed declarations are the contract; availability in that contract does not establish model support or successful native execution. Stage 1 updates the runtime and existing integration. Stage 2 adds model purposes, companion preparation and exclusive temporary auxiliary loading. Stage 3 adds generation settings, shared prompt preparation, restricted structured output and transactional adapter management. Stage 4 adds the bounded local tool protocol, executor, history and chat integration. Stage 5 implements local document embeddings, hybrid retrieval and optional native reranking. Stage 6 implements bounded local speech through token and continuous-embedding pipelines. Implementation and native acceptance remain separate; earlier Android CPU receipts keep their original source/APK scope. The [Stage 5 Android CPU protocol](llama-rn-013-stage5-acceptance.md) passed on its recorded source/APK; ordinary control captures and measured bounds are recorded there with explicit observation and answer-quality limits. [Stage 6 device and content acceptance](validation/llama-rn-stage6/acceptance.md) records exact-pair Android CPU and independent local ASR results, with fresh source/APK identities and historical observations stated separately; Stages 7 onward remain acceptance criteria.
+This inventory covers the public entry point of **llama.rn 0.13.0-rc.3**, pinned exactly in `package.json` and `package-lock.json`. The selected tag's source and installed declarations are the contract; availability in that contract does not establish model support or successful native execution. Stage 1 updates the runtime and existing integration. Stage 2 adds model purposes, companion preparation and exclusive temporary auxiliary loading. Stage 3 adds generation settings, shared prompt preparation, restricted structured output and transactional adapter management. Stage 4 adds the bounded local tool protocol, executor, history and chat integration. Stage 5 implements local document embeddings, hybrid retrieval and optional native reranking. Stage 6 implements bounded local speech through token and continuous-embedding pipelines. Implementation and native acceptance remain separate; earlier Android CPU receipts keep their original source/APK scope. The [Stage 5 Android CPU protocol](llama-rn-013-stage5-acceptance.md) passed on its recorded source/APK; ordinary control captures and measured bounds are recorded there with explicit observation and answer-quality limits. [Stage 6 device and content acceptance](validation/llama-rn-stage6/acceptance.md) records exact-pair Android CPU and independent local ASR results, with fresh source/APK identities and historical observations stated separately.
+
+## Stable runtime compatibility review
+
+The [0.13.0 stable API](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts)
+differs from the pinned release candidate. The Android and iOS build checks
+and existing model results apply only to the pinned runtime. See the
+[audio acceptance](validation/llama-rn-stage7/acceptance.md) and
+[parallel CPU acceptance](validation/llama-rn-stage8/acceptance.md) for tested cases.
+
+| Area | Change required before switching to stable |
+| --- | --- |
+| Speech | Replace the removed voice lookup helpers and structured reference payloads. Revalidate offline text preparation and the synthetic voice against the selected codec. |
+| Reference voices | The new PCM speaker API creates a ready speaker. Replace the separate bake step and its row receipts. Verify cancellation, ownership, encrypted storage and cold recreation. |
+| Continuous audio | Migrate the embedding decoder to `decodeAudioLatents` and verify sample count, output content and playback independently for each supported model. |
+| Queue | Check typed embedding callbacks, rejection handling, cancellation, native slot release and profile restoration with the [new bridge](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/jsi.ts). |
+| Native build | Reconcile the guarded patches with `vendor/llama.cpp` and `vendor/codec.cpp`, including the removal of `src/tts-voices.ts`. Verify the actual source builds and packaged assets on Android and iOS. |
+
+The package version, patch fingerprints, native artifacts and adapter contracts
+must move together. Replacing the package alone fails installation. A stable
+runtime build needs fresh device results before release.
 
 ## Stage 2 resource workflow
 

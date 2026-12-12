@@ -2,6 +2,8 @@ import React from 'react';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { Alert, Dimensions, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import * as keyboardInsets from '../../src/utils/androidKeyboardInsets';
+import { ChatTabBarVisibilityContext } from '../../src/hooks/useChatTabBarVisibility';
+import { StaticThemeProvider } from '../../src/providers/ThemeProvider';
 import type { ProjectorArtifact } from '../../src/types/multimodal';
 import { getThreadActiveModelId } from '../../src/types/chat';
 import type { ChatDocumentAttachmentDraft } from '../../src/types/attachments';
@@ -3089,6 +3091,80 @@ describe('ChatScreen', () => {
       measure.mockRestore();
       dismissKeyboardSpy.mockRestore();
       addKeyboardListenerSpy.mockRestore();
+    }
+  });
+
+  it('requests a fresh native snapshot when the picker restores the keyboard at the same height', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const stop = jest.fn();
+    const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(stop);
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 360, 56, 0, 700);
+    });
+    const setHidden = jest.fn();
+    try {
+      const view = render(
+        <ChatTabBarVisibilityContext.Provider value={setHidden}>
+          <ChatScreen />
+        </ChatTabBarVisibilityContext.Provider>,
+      );
+      const update = observe.mock.calls[0][1];
+      act(() => update(533));
+      const spacer = () => view.getByTestId('chat-android-keyboard-spacer').props.style.height;
+      expect(spacer()).toBe(223);
+      mockAttachDocuments.mockImplementationOnce(async () => {
+        update(null);
+        update(533);
+      });
+      await act(async () => { await lastChatInputBarProps.onAttachDocuments(); });
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(observe).toHaveBeenCalledTimes(2);
+      act(() => observe.mock.calls[1][1](533));
+      expect(spacer()).toBe(223);
+      expect(setHidden).not.toHaveBeenCalled();
+      view.unmount();
+      expect(stop).toHaveBeenCalledTimes(2);
+    } finally {
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
+      measure.mockRestore();
+      observe.mockRestore();
+    }
+  });
+
+  it('hides glass tabs for a resized window and a small IME without moving the composer into normal flow', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(jest.fn());
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 360, 56, 0, 477);
+    });
+    const setHidden = jest.fn();
+    try {
+      const view = render(
+        <ChatTabBarVisibilityContext.Provider value={setHidden}>
+          <StaticThemeProvider themeId="glass" resolvedMode="light">
+            <ChatScreen />
+          </StaticThemeProvider>
+        </ChatTabBarVisibilityContext.Provider>,
+      );
+      const update = observe.mock.calls[0][1];
+      const style = () => StyleSheet.flatten(view.getByTestId('chat-keyboard-avoiding-view').props.style);
+      expect(setHidden).not.toHaveBeenCalled();
+      act(() => update(533));
+      expect(style()).toMatchObject({ position: 'absolute', bottom: 0 });
+      expect(setHidden).toHaveBeenLastCalledWith(true);
+      act(() => update(493));
+      expect(style()).toMatchObject({ position: 'absolute', bottom: 40 });
+      expect(setHidden).toHaveBeenCalledTimes(1);
+      expect(view.queryByTestId('chat-android-keyboard-spacer')).toBeNull();
+      act(() => update(null));
+      expect(setHidden).toHaveBeenLastCalledWith(false);
+      act(() => update(533));
+      view.unmount();
+      expect(setHidden.mock.calls).toEqual([[true], [false], [true], [false]]);
+    } finally {
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
+      measure.mockRestore();
+      observe.mockRestore();
     }
   });
 

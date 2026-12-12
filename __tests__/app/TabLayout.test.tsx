@@ -1,5 +1,5 @@
 import React from 'react';
-import { render } from '@testing-library/react-native';
+import { act, render } from '@testing-library/react-native';
 
 const mockTabsProps = jest.fn();
 const mockTabScreenProps = jest.fn();
@@ -9,8 +9,9 @@ let mockThemeContext: any;
 jest.mock('expo-router', () => {
   const mockReact = require('react');
   const { View } = require('react-native');
+  const { ChatTabBarVisibilityContext } = require('../../src/hooks/useChatTabBarVisibility');
   const Tabs = ({ children, ...props }: any) => {
-    mockTabsProps(props);
+    mockTabsProps(props, mockReact.useContext(ChatTabBarVisibilityContext));
 
     return mockReact.createElement(View, { testID: 'tabs' }, children);
   };
@@ -115,6 +116,25 @@ describe('TabLayout', () => {
 
     expect(screenOptions.tabBarStyle.backgroundColor).toBe('transparent');
     expect(tabBarBackground.key).toBe('glass-light');
+  });
+
+  it.each(['default', 'glass'])('only removes the floating tab overlay while typing in %s', themeId => {
+    const { resolveTheme } = require('../../src/design-system/themes/resolver');
+    const resolvedTheme = resolveTheme(themeId, 'light');
+    mockThemeContext = { colors: resolvedTheme.colors, resolvedTheme };
+    const view = render(<TabLayout />);
+    const getTabs = () => mockTabsProps.mock.calls[mockTabsProps.mock.calls.length - 1];
+    const [, setHidden] = getTabs();
+    expect(getTabs()[0].tabBar).toBeUndefined();
+    act(() => setHidden(true));
+    if (themeId === 'glass') {
+      expect(getTabs()[0].tabBar()).toBeNull();
+    } else {
+      expect(getTabs()[0].tabBar).toBeUndefined();
+    }
+    expect(view.getByTestId('tab-chat')).toBeTruthy();
+    act(() => setHidden(false));
+    expect(getTabs()[0].tabBar).toBeUndefined();
   });
 
   it('prevents every tab transition while chat work is active', () => {

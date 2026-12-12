@@ -8,6 +8,7 @@ import { Box } from '../../src/components/ui/box';
 import { MaterialSymbols } from '../../src/components/ui/MaterialSymbols';
 import type { MaterialSymbolName } from '../../src/components/ui/MaterialSymbols';
 import { TabBarMaterialBackground } from '../../src/components/ui/TabBarMaterialBackground';
+import { ChatTabBarVisibilityContext } from '../../src/hooks/useChatTabBarVisibility';
 import { useTheme } from '../../src/providers/ThemeProvider';
 import { createBottomTabBarStyle } from '../../src/utils/tabBarLayout';
 import { withAlpha } from '../../src/utils/themeTokens';
@@ -20,6 +21,7 @@ export default function TabLayout() {
   const tabBarPresentation = resolvedTheme.components.tabBar.presentation;
   const tabBarStyle = createBottomTabBarStyle(colors, insets.bottom, Platform.OS, tabBarPresentation);
   const isFloatingTabBar = tabBarPresentation === 'floating';
+  const [hideChatTabs, setHideChatTabs] = React.useState(false);
   const preventBusyTabNavigation = React.useCallback((event: { preventDefault: () => void }) => {
     if (hasActiveChatGenerationWork()) {
       event.preventDefault();
@@ -54,9 +56,10 @@ export default function TabLayout() {
     );
   };
 
-  return (
+  const tabs = (
     <Tabs
       backBehavior="history"
+      tabBar={isFloatingTabBar && hideChatTabs ? () => null : undefined}
       screenOptions={{
         tabBarActiveTintColor: colors.tabBarActive,
         tabBarInactiveTintColor: colors.tabBarInactive,
@@ -121,5 +124,11 @@ export default function TabLayout() {
         }}
       />
     </Tabs>
+  );
+
+  return (
+    <ChatTabBarVisibilityContext.Provider value={setHideChatTabs}>
+      {tabs}
+    </ChatTabBarVisibilityContext.Provider>
   );
 }

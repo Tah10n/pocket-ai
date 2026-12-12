@@ -80,6 +80,7 @@ import { AndroidQaParallelRequestsPanel } from '../../components/ui/AndroidQaPar
 import { useLLMEngine } from '../../hooks/useLLMEngine';
 import { useErrorReportSheetController, type ErrorReportContext } from '@/hooks/useErrorReportSheetController';
 import { useFloatingScrollInsets } from '../../hooks/useTabBarContentInset';
+import { useChatTabBarVisibility } from '../../hooks/useChatTabBarVisibility';
 import { useChatImageAttachments } from '../../hooks/useChatImageAttachments';
 import { useChatDocumentAttachments } from '../../hooks/useChatDocumentAttachments';
 import { useChatMediaAttachments } from '../../hooks/useChatMediaAttachments';
@@ -1367,6 +1368,7 @@ const ChatScreenContent = () => {
     const baseWindowHeightRef = useRef(Dimensions.get('window').height);
     const isKeyboardVisibleRef = useRef(false);
     const androidKeyboardMetricsRef = useRef<AndroidKeyboardMetrics | null>(null);
+    const refreshKeyboardInsetsRef = useRef<(() => void) | null>(null);
     const androidKeyboardInsetRef = useRef(0);
     const composerContainerRef = useRef<View | null>(null);
     const warmupContentBlurTargetRef = useRef<View | null>(null);
@@ -1424,6 +1426,9 @@ const ChatScreenContent = () => {
         composerPresentation: resolvedTheme.components.chat.composerPresentation,
         isKeyboardVisible: isAndroidKeyboardVisible,
     });
+    // A resized window can end at the IME itself, leaving no room for an
+    // absolute tab bar. Use the same visibility signal as the composer.
+    useChatTabBarVisibility(isScreenFocused && shouldFloatComposerOverContent && isAndroidKeyboardOpen);
     const androidFloatingComposerBottomOffset = getAndroidFloatingComposerBottomOffset({
         tabBarInset,
         androidKeyboardInset,
@@ -2756,9 +2761,10 @@ const ChatScreenContent = () => {
         try {
             await openDocumentAttachmentPicker();
         } finally {
-            // The external picker can pause the activity without delivering keyboardDidHide,
-            // and a late keyboard frame event can otherwise restore the stale inset on return.
+            // The picker can swallow a hide, or restore the IME at the same height.
+            // Drop stale RN events and request a snapshot even if the edge didn't move.
             resetAndroidKeyboardState();
+            refreshKeyboardInsetsRef.current?.();
         }
     }, [openDocumentAttachmentPicker, resetAndroidKeyboardState]);
 
@@ -3344,11 +3350,17 @@ const ChatScreenContent = () => {
         // RN does not send frame changes on Android. Once the window has reported
         // its own insets, late RN show/hide events must not overwrite them.
         let hasNativeSnapshot = false;
-        const stopObserving = observeAndroidKeyboardInsets(composerContainerRef.current, top => {
+        const onKeyboardInsets = (top: number | null) => {
             hasNativeSnapshot = true;
             if (top === null) resetAndroidKeyboardState();
             else showKeyboard({ rootTop: top });
-        });
+        };
+        let stopObserving = observeAndroidKeyboardInsets(composerContainerRef.current, onKeyboardInsets);
+        refreshKeyboardInsetsRef.current = () => {
+            stopObserving?.();
+            hasNativeSnapshot = false;
+            stopObserving = observeAndroidKeyboardInsets(composerContainerRef.current, onKeyboardInsets);
+        };
         const keyboardShowSubscription = Keyboard.addListener('keyboardDidShow', ({ endCoordinates }: KeyboardEvent) => {
             if (!hasNativeSnapshot) {
                 showKeyboard({ height: endCoordinates.height, reportedScreenY: endCoordinates.screenY });
@@ -3369,6 +3381,7 @@ const ChatScreenContent = () => {
                 keyboardMeasureFrameRef.current = null;
             }
             dimensionsSubscription.remove();
+            refreshKeyboardInsetsRef.current = null;
             stopObserving?.();
             androidKeyboardMetricsRef.current = null;
             keyboardShowSubscription.remove();

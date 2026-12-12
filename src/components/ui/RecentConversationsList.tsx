@@ -5,19 +5,16 @@ import { Text, composeTextRole } from '@/components/ui/text';
 import { MaterialSymbols } from './MaterialSymbols';
 import { useTranslation } from 'react-i18next';
 import { useConversationIndex } from '../../hooks/useConversationIndex';
+import { ConversationTimestamp } from './ConversationTimestamp';
 import { ConversationIndexItem } from '../../types/chat';
 import { Pressable } from '@/components/ui/pressable';
 import { ScreenActionPill, ScreenCard, ScreenIconButton, ScreenIconTile, ScreenStack } from './ScreenShell';
-import {
-  formatConversationUpdatedAt,
-  getConversationModelLabel,
-} from '../../utils/conversations';
+import { getConversationModelLabel } from '../../utils/conversations';
 
 type IconName = ComponentProps<typeof MaterialSymbols>['name'];
 
 interface Conversation extends ConversationIndexItem {
   model: string;
-  time: string;
   icon: IconName;
 }
 
@@ -45,7 +42,6 @@ export const RecentConversationsList = ({
   const conversations: Conversation[] = useMemo(() => summaries.map((summary) => ({
     ...summary,
     model: getConversationModelLabel(summary.modelId),
-    time: formatConversationUpdatedAt(summary.updatedAt),
     icon: 'chat-bubble',
   })), [summaries]);
   const visibleConversations = conversations;
@@ -71,12 +67,13 @@ export const RecentConversationsList = ({
             {conv.title}
           </Text>
           <Box className="mt-1 flex-row items-center gap-2">
-            <Text colorRole="tertiary" className={composeTextRole('caption')}>
+            <Text colorRole="tertiary" className={composeTextRole('caption', 'min-w-0 shrink')}
+              numberOfLines={1} ellipsizeMode="middle">
               {conv.model}
             </Text>
-            <Box className="w-1 h-1 rounded-full bg-outline-400" />
-            <Text colorRole="tertiary" className={composeTextRole('caption')}>
-              {conv.time}
+            <Box className="w-1 h-1 shrink-0 rounded-full bg-outline-400" />
+            <Text colorRole="tertiary" className={composeTextRole('caption', 'shrink-0')}>
+              <ConversationTimestamp timestamp={conv.updatedAt} />
             </Text>
           </Box>
         </Box>

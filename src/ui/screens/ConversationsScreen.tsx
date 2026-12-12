@@ -29,9 +29,9 @@ import {
 import { Text, composeTextRole } from '@/components/ui/text';
 import { useChatSession } from '../../hooks/useChatSession';
 import { useConversationIndex } from '../../hooks/useConversationIndex';
+import { ConversationTimestamp } from '@/components/ui/ConversationTimestamp';
 import { ConversationIndexItem } from '../../types/chat';
 import {
-  formatConversationUpdatedAt,
   getConversationModelLabel,
   matchesConversationSearch,
 } from '../../utils/conversations';
@@ -78,7 +78,7 @@ function formatRetentionLabel(days: number | null, t: (key: string, options?: Re
 }
 
 function ConversationsScreenContent() {
-  const { t } = useTranslation();
+  const { t, i18n: { language } } = useTranslation();
   const { colors } = useTheme();
   const headerInset = useFloatingHeaderInset();
   const insets = useSafeAreaInsets();
@@ -377,7 +377,7 @@ function ConversationsScreenContent() {
             </Box>
 
             <Text colorRole="tertiary" className={composeTextRole('caption', 'mt-1.5')}>
-              {getConversationModelLabel(item.modelId)} • {t('chat.messageCount', { count: item.messageCount })} • {formatConversationUpdatedAt(item.updatedAt)}
+              {getConversationModelLabel(item.modelId)} • {t('chat.messageCount', { count: item.messageCount })} • <ConversationTimestamp timestamp={item.updatedAt} />
             </Text>
 
             {item.lastMessagePreview ? (
@@ -489,6 +489,7 @@ function ConversationsScreenContent() {
                   data={filteredConversations}
                   keyExtractor={(item) => item.id}
                   renderItem={renderItem}
+                  extraData={language}
                   keyboardShouldPersistTaps="handled"
                   contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
                   ItemSeparatorComponent={() => <Box className="h-2" />}

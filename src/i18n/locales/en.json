@@ -846,6 +846,13 @@
   },
   "conversations": {
     "title": "All Conversations",
+    "updated": {
+      "now": "Just now",
+      "minutes": "{{count}} min ago",
+      "hours": "{{count}} hr ago",
+      "days_one": "{{count}} day ago",
+      "days_other": "{{count}} days ago"
+    },
     "subtitle": "Find and manage saved chats",
     "newChat": "New Chat",
     "searchPlaceholder": "Search conversations",

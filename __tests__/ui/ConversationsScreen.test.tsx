@@ -8,6 +8,7 @@ import { notificationService } from '../../src/services/NotificationService';
 import { documentSessionContextCache } from '../../src/services/DocumentSessionContextCache';
 import { getSettings, updateSettings } from '../../src/services/SettingsStore';
 import { useChatStore } from '../../src/store/chatStore';
+import ru from '../../src/i18n/locales/ru.json';
 
 const mockRouterPush = jest.fn();
 const mockRouterReplace = jest.fn();
@@ -26,8 +27,8 @@ jest.mock('expo-router', () => ({
 }));
 
 jest.mock('@shopify/flash-list', () => {
-  const mockReact = require('react');
-  const { View } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { View } = jest.requireActual('react-native');
 
   return {
     FlashList: ({ data, renderItem, keyExtractor, ItemSeparatorComponent, ListEmptyComponent }: any) =>
@@ -67,8 +68,8 @@ jest.mock('../../src/services/SettingsStore', () => ({
 }));
 
 jest.mock('../../src/components/ui/MaterialSymbols', () => {
-  const mockReact = require('react');
-  const { Text } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
 
   return {
     MaterialSymbols: ({ name }: any) => mockReact.createElement(Text, null, name),
@@ -76,8 +77,8 @@ jest.mock('../../src/components/ui/MaterialSymbols', () => {
 });
 
 jest.mock('@/components/ui/box', () => {
-  const mockReact = require('react');
-  const { View } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { View } = jest.requireActual('react-native');
 
   return {
     Box: ({ children, ...props }: any) => mockReact.createElement(View, props, children),
@@ -85,8 +86,8 @@ jest.mock('@/components/ui/box', () => {
 });
 
 jest.mock('@/components/ui/text', () => {
-  const mockReact = require('react');
-  const { Text } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
 
   return {
     Text: ({ children, ...props }: any) => mockReact.createElement(Text, props, children),
@@ -95,8 +96,8 @@ jest.mock('@/components/ui/text', () => {
 });
 
 jest.mock('@/components/ui/pressable', () => {
-  const mockReact = require('react');
-  const { Pressable } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { Pressable } = jest.requireActual('react-native');
 
   return {
     Pressable: ({ children, ...props }: any) => mockReact.createElement(Pressable, props, children),
@@ -104,8 +105,8 @@ jest.mock('@/components/ui/pressable', () => {
 });
 
 jest.mock('@/components/ui/input', () => {
-  const mockReact = require('react');
-  const { View, TextInput } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { View, TextInput } = jest.requireActual('react-native');
 
   return {
     Input: ({ children, ...props }: any) => mockReact.createElement(View, props, children),
@@ -185,6 +186,29 @@ describe('ConversationsScreen', () => {
     );
 
     expect(getByTestId('conversations-content-blur-target')).toBeTruthy();
+  });
+
+  it('localizes the relative time in saved conversations', () => {
+    const translations = jest.requireMock('react-i18next');
+    mockUseConversationIndex.mockReturnValue([{
+      id: 'thread-time', title: 'Schedule', updatedAt: Date.now() - 3 * 60 * 60_000,
+      modelId: 'author/model-a', presetId: null, messageCount: 1,
+    }]);
+    try {
+      translations.__setMockLanguage('ru');
+      translations.__setTranslationOverride('conversations.updated.hours', ru.conversations.updated.hours, 'ru');
+      const { getByText } = render(
+        <SafeAreaProvider initialMetrics={{
+          frame: { x: 0, y: 0, width: 390, height: 844 },
+          insets: { top: 0, left: 0, right: 0, bottom: 0 },
+        }}>
+          <ConversationsScreen />
+        </SafeAreaProvider>,
+      );
+      expect(getByText(/3 ч назад/)).toBeTruthy();
+    } finally {
+      translations.__resetTranslations();
+    }
   });
 
   it('filters conversations and saves a renamed title', () => {

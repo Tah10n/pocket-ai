@@ -854,6 +854,15 @@
   },
   "conversations": {
     "title": "Все разговоры",
+    "updated": {
+      "now": "Только что",
+      "minutes": "{{count}} мин назад",
+      "hours": "{{count}} ч назад",
+      "days_one": "{{count}} день назад",
+      "days_few": "{{count}} дня назад",
+      "days_many": "{{count}} дней назад",
+      "days_other": "{{count}} дня назад"
+    },
     "subtitle": "Поиск и управление чатами",
     "newChat": "Новый чат",
     "searchPlaceholder": "Поиск по разговорам",

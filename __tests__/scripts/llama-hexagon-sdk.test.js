@@ -58,7 +58,7 @@ with tarfile.open(sys.argv[2], 'w:xz') as archive:
 
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-hexagon-unit-')); });
 afterEach(() => {
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
   expect(fs.existsSync(root)).toBe(false);
   for (const pid of childPids.splice(0)) {
     expect(() => process.kill(pid, 0)).toThrow();
@@ -161,6 +161,75 @@ describe('pinned Hexagon host SDK', () => {
     await _internal.setupSdk(root, config, pin);
     expect(download).toHaveBeenCalledTimes(1);
     expect(fs.readdirSync(path.dirname(first.env.HEXAGON_SDK_ROOT))).toEqual(['6.4.0.2']);
+  });
+
+  it('releases the setup lock even if staging cleanup reports an error', async () => {
+    const pin = createPin();
+    const archivePath = await createArchive(pin);
+    const remove = fs.rmSync;
+    const cleanup = jest.spyOn(fs, 'rmSync').mockImplementation((target, config) => {
+      if (path.basename(target).startsWith('.setup-') && config?.recursive) throw new Error('cleanup failed');
+      return remove(target, config);
+    });
+    try {
+      await expect(_internal.setupSdk(root, { ...options(), archivePath }, pin)).rejects.toThrow(/cleanup failed/);
+      const lock = path.join(root, 'node_modules', '.cache', 'pocket-ai-android', 'hexagon-sdk', '.setup-lock');
+      expect(fs.existsSync(lock)).toBe(false);
+    } finally {
+      cleanup.mockRestore();
+    }
+  });
+
+  describe('atomic SDK publication', () => {
+    let rename;
+    let staged;
+    let destination;
+    const busy = Object.assign(new Error('busy'), { code: 'EPERM' });
+    beforeEach(() => {
+      staged = path.join(root, 'staged');
+      destination = path.join(root, 'published');
+      fs.mkdirSync(staged);
+      rename = jest.spyOn(fs, 'renameSync');
+    });
+    afterEach(() => rename.mockRestore());
+
+    it('recovers from a transient Windows sharing failure with the same staged directory', async () => {
+      rename.mockImplementationOnce(() => { throw busy; });
+      await _internal.publishSubset(staged, destination, undefined, 'win32');
+      expect(rename).toHaveBeenCalledTimes(2);
+      expect(fs.existsSync(destination)).toBe(true);
+      expect(fs.existsSync(staged)).toBe(false);
+    });
+
+    it.each([['win32', 'EBUSY', 6], ['linux', 'EPERM', 1], ['win32', 'ENOENT', 1]])(
+      'propagates persistent %s %s failures after %i attempts', async (platform, code, attempts) => {
+        const error = Object.assign(new Error('failed'), { code });
+        rename.mockImplementation(() => { throw error; });
+        await expect(_internal.publishSubset(staged, destination, undefined, platform)).rejects.toBe(error);
+        expect(rename).toHaveBeenCalledTimes(attempts);
+        expect(fs.existsSync(destination)).toBe(false);
+      },
+    );
+
+    it('does not overwrite a destination that appears between attempts', async () => {
+      rename.mockImplementationOnce(() => {
+        fs.mkdirSync(destination);
+        throw busy;
+      });
+      await expect(_internal.publishSubset(staged, destination, undefined, 'win32')).rejects.toThrow(/already exists/);
+      expect(rename).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(staged)).toBe(true);
+    });
+
+    it('aborts a pending rename retry without publishing', async () => {
+      const controller = new AbortController();
+      rename.mockImplementationOnce(() => { throw busy; });
+      const publication = _internal.publishSubset(staged, destination, controller.signal, 'win32');
+      controller.abort();
+      await expect(publication).rejects.toMatchObject({ name: 'AbortError' });
+      expect(rename).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(destination)).toBe(false);
+    });
   });
 
   it.each(['oversize', 'truncated', 'hash'])('rejects a %s download and removes partial bytes', async mode => {

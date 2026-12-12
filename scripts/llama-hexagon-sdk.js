@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
+const { setTimeout: delay } = require('timers/promises');
 const manifest = require('./llama-hexagon-sdk-manifest.json');
 
 const INCLUDE_DIRECTORIES = ['incs', 'ipc/fastrpc/rpcmem/inc', 'utils/examples'];
@@ -235,6 +236,27 @@ async function extractArchive(archivePath, destination, pin, options = {}) {
   }
 }
 
+// Windows can briefly hold files open after extraction. Retry individual
+// filesystem operations under the setup lock, never the download or extraction.
+async function retrySharingViolation(operation, signal, platform = process.platform) {
+  for (let attempt = 0; ; attempt += 1) {
+    if (signal?.aborted) throw new Error('SDK setup cancelled.');
+    try {
+      return operation();
+    } catch (error) {
+      if (platform !== 'win32' || attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+      await delay(25 * 2 ** attempt, undefined, { signal });
+    }
+  }
+}
+
+function publishSubset(stagedRoot, root, signal, platform) {
+  return retrySharingViolation(() => {
+    if (fs.lstatSync(root, { throwIfNoEntry: false })) throw new Error('SDK destination already exists.');
+    fs.renameSync(stagedRoot, root);
+  }, signal, platform);
+}
+
 async function setupSdk(projectRoot, options, pin) {
   if (!requiresHexagonSdk(options.abi || 'universal')) return { status: 'not_required', env: {}, identity: null };
   const { root, external } = resolveSdkRoot(projectRoot, options, pin);
@@ -254,11 +276,15 @@ async function setupSdk(projectRoot, options, pin) {
     await extractArchive(archivePath, work, pin, options);
     const stagedRoot = path.join(work, pin.version);
     verifySubset(stagedRoot, pin);
-    fs.renameSync(stagedRoot, root);
+    await publishSubset(stagedRoot, root, options.signal);
     return verifySdk(projectRoot, options, pin);
   } finally {
-    if (work) fs.rmSync(work, { recursive: true, force: true });
-    fs.rmdirSync(lock);
+    try {
+      if (work) fs.rmSync(work, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+    } finally {
+      // Cancellation must not prevent releasing our own empty lock directory.
+      await retrySharingViolation(() => fs.rmdirSync(lock));
+    }
   }
 }
 
@@ -308,5 +334,5 @@ if (require.main === module) {
 
 module.exports = {
   setupLlamaHexagonSdk, verifyLlamaHexagonSdk, requiresHexagonSdk, manifest,
-  _internal: { setupSdk, verifySdk, requiredFilesDigest, validateManifest, verifySubset, verifyArchive, downloadArchive, extractArchive, runPython, main, SAFE_ERROR },
+  _internal: { setupSdk, verifySdk, requiredFilesDigest, validateManifest, verifySubset, verifyArchive, downloadArchive, extractArchive, runPython, publishSubset, main, SAFE_ERROR },
 };

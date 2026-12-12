@@ -179,9 +179,11 @@ pub(crate) fn project(
     if parts.len() > MAX_SHEETS {
         return Err(CoreError::ResourceLimit("max_sheets"));
     }
-    let unsupported_assets = archive
-        .file_names()
-        .any(|name| name.to_ascii_lowercase().starts_with("xl/media/"));
+    let mut unsupported_assets = false;
+    for name in archive.file_names() {
+        let name = name.map_err(|_| CoreError::Malformed)?;
+        unsupported_assets |= name.to_ascii_lowercase().starts_with("xl/media/");
+    }
     let mut sheets = Vec::new();
     let mut hidden_content_skipped = hidden_sheets;
     let mut lossy_fallback_used = false;
@@ -304,14 +306,14 @@ fn resolve_sheet_parts(
         }
         return Ok((output, metadata.date_1904, hidden));
     }
-    let mut names = archive
-        .file_names()
-        .filter(|name| {
-            let lower = name.to_ascii_lowercase();
-            lower.starts_with("xl/worksheets/") && lower.ends_with(".xml")
-        })
-        .map(str::to_string)
-        .collect::<Vec<_>>();
+    let mut names = Vec::new();
+    for name in archive.file_names() {
+        let name = name.map_err(|_| CoreError::Malformed)?;
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("xl/worksheets/") && lower.ends_with(".xml") {
+            names.push(name.into_owned());
+        }
+    }
     names.sort();
     Ok((
         names

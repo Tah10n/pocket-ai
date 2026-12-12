@@ -311,6 +311,7 @@ fn excel_container_variant(bytes: &[u8]) -> Option<&'static str> {
             .by_index(index)
             .ok()?
             .name()
+            .ok()?
             .replace('\\', "/")
             .to_ascii_lowercase();
         match name.as_str() {

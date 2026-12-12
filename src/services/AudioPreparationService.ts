@@ -2,6 +2,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as RNFS from 'react-native-fs';
 import { toByteArray } from 'base64-js';
 import { fileUriToNativePath } from '../utils/safeFilePath';
+import { isPreparedAudioUri, readMonoPcmRate } from '../utils/managedWav';
 import { assertPrivateStorageWritable } from './storage';
 
 export type AudioPurpose = 'chat' | 'reference';
@@ -141,11 +142,7 @@ async function performManagedAudio(options: AudioPreparationOptions): Promise<Pr
   } finally { pending -= 1; }
 }
 
-export function isPreparedAudioUri(uri: unknown): uri is string {
-  const root = FileSystem.cacheDirectory;
-  return typeof uri === 'string' && Boolean(root) && uri.startsWith(root + 'audio-preparation/')
-    && /^[a-f0-9-]+\.wav$/.test(uri.slice((root + 'audio-preparation/').length));
-}
+export { isPreparedAudioUri };
 export async function discardPreparedAudio(audio: PreparedAudio): Promise<void> {
   if (!isPreparedAudioUri(audio.uri)) throw new AudioPreparationError('cleanup_failed');
   try { await getNative().remove(audio.uri); ownedDerivatives.delete(audio.uri); }
@@ -193,13 +190,7 @@ export async function readPreparedReferencePcm(audio: PreparedAudio): Promise<nu
   const bytes = toByteArray(await FileSystem.readAsStringAsync(audio.uri, { encoding: FileSystem.EncodingType.Base64 }));
   if (bytes.byteLength !== audio.sizeBytes) throw new AudioPreparationError('invalid_audio');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const tag = (offset: number, text: string) => [...text].every((value, index) => view.getUint8(offset + index) === value.charCodeAt(0));
-  if (!tag(0, 'RIFF') || !tag(8, 'WAVE') || !tag(12, 'fmt ') || !tag(36, 'data')
-    || view.getUint32(4, true) !== bytes.length - 8 || view.getUint32(16, true) !== 16
-    || view.getUint16(20, true) !== 1 || view.getUint16(22, true) !== 1
-    || view.getUint32(24, true) !== audio.sampleRate || view.getUint32(28, true) !== audio.sampleRate * 2
-    || view.getUint16(32, true) !== 2 || view.getUint16(34, true) !== 16
-    || view.getUint32(40, true) !== audio.sampleCount * 2) throw new AudioPreparationError('invalid_audio');
+  if (readMonoPcmRate(bytes, bytes.length) !== audio.sampleRate) throw new AudioPreparationError('invalid_audio');
   const outputHash = await RNFS.hash(fileUriToNativePath(audio.uri), 'sha256');
   const identity: unknown = JSON.parse(audio.identity);
   if (!Array.isArray(identity) || identity[identity.length - 1] !== outputHash) throw new AudioPreparationError('invalid_audio');

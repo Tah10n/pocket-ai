@@ -9,6 +9,11 @@ import { MAX_CHAT_AUDIO_ATTACHMENT_BYTES } from '../../src/utils/chatAttachments
 import type { LlmChatMessage, LlmInputAudioContentPart } from '../../src/types/chat';
 
 jest.mock('../../src/services/SystemMetricsService', () => ({ getFreshMemorySnapshot: jest.fn() }));
+jest.mock('expo-file-system/legacy', () => ({
+  getInfoAsync: jest.fn(), readAsStringAsync: jest.fn(), EncodingType: { Base64: 'base64' },
+  cacheDirectory: 'file:///cache/',
+  documentDirectory: 'file:///files/',
+}));
 const memory = jest.mocked(getFreshMemorySnapshot);
 const info = jest.mocked(FileSystem.getInfoAsync);
 const mib = 1024 ** 2;
@@ -52,6 +57,67 @@ it('waits for Android file cache reclaim and requires a fresh strict pass', asyn
     .mockResolvedValueOnce(snapshot({ freeBytes: fileReserve }));
   await expect(assertAudioDecoderAdmission(messages(), jest.fn())).resolves.toBeUndefined();
   expect(memory.mock.calls).toEqual([[0], [0]]);
+});
+describe('short managed PCM input on Android', () => {
+  const uri = 'file:///cache/audio-preparation/aa-bb.wav';
+  const wav = messages({ format: 'wav', url: uri });
+  const samples = 331766;
+  const bytes = 44 + 2 * samples;
+  const reserve = 64 * mib + 2 * bytes + 12 * (samples * 12 + 1);
+  const file = { exists: true as const, isDirectory: false, uri, size: bytes, modificationTime: 1 };
+  const read = jest.mocked(FileSystem.readAsStringAsync);
+  let header: Buffer;
+
+  beforeEach(() => {
+    header = Buffer.alloc(44);
+    header.write('RIFF'); header.writeUInt32LE(bytes - 8, 4); header.write('WAVEfmt ', 8);
+    header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+    header.writeUInt32LE(16000, 24); header.writeUInt32LE(32000, 28);
+    header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34);
+    header.write('data', 36); header.writeUInt32LE(bytes - 44, 40);
+    info.mockResolvedValue(file);
+    read.mockImplementation(async () => header.toString('base64'));
+    memory.mockResolvedValue(snapshot({ freeBytes: reserve }));
+  });
+
+  it.each([uri, 'file:///files/chat-attachments/draft-12-abc123.wav'])(
+    'accounts for the actual bounded PCM frames and encoded buffers in %s', async url => {
+      await expect(assertAudioDecoderAdmission(messages({ format: 'wav', url }), jest.fn())).resolves.toBeUndefined();
+      expect(read).toHaveBeenCalledWith(url, { encoding: 'base64', position: 0, length: 44 });
+      expect(memory).toHaveBeenCalledTimes(1);
+    });
+  it('resamples below the exact bound and rejects a file modified during the wait', async () => {
+    memory.mockResolvedValueOnce(snapshot({ freeBytes: reserve - 1 }));
+    info.mockResolvedValueOnce(file).mockResolvedValueOnce(file).mockResolvedValueOnce({ ...file, modificationTime: 2 });
+    await expect(assertAudioDecoderAdmission(wav, jest.fn())).rejects.toMatchObject({ code: 'chat_attachment_corrupt' });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it('reports a missing attachment if the managed file disappears during validation', async () => {
+    info.mockResolvedValueOnce(file).mockRejectedValueOnce(new Error('gone'));
+    await expect(assertAudioDecoderAdmission(wav, jest.fn())).rejects.toMatchObject({ code: 'chat_attachment_missing' });
+    expect(memory).not.toHaveBeenCalled();
+  });
+  it.each([4, 20, 22, 24, 28, 32, 34, 36, 40])('keeps the full reserve for an invalid header at %s', async offset => {
+    header[offset] ^= 1;
+    memory.mockResolvedValueOnce(snapshot({ freeBytes: reserve })).mockResolvedValueOnce(null);
+    await expect(assertAudioDecoderAdmission(wav, jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+  });
+  it.each([
+    { lowMemory: true }, { pressureLevel: 'warning' as const }, { platform: 'ios' as const },
+    { processAvailableBytes: fileReserve - 1 }, { availableBytes: fileReserve, thresholdBytes: 1 },
+  ])('never discounts process, OS or pressure limits (%#)', async limits => {
+    memory.mockResolvedValue(snapshot({ freeBytes: reserve, ...limits }));
+    await expect(assertAudioDecoderAdmission(wav, jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+    expect(memory).toHaveBeenCalledTimes(1);
+  });
+  it('never discounts repeated inputs and respects cancellation after reading the header', async () => {
+    await expect(assertAudioDecoderAdmission(messages({ url: uri, format: 'wav' }, 2), jest.fn()))
+      .rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+    expect(read).not.toHaveBeenCalled();
+    await expect(assertAudioDecoderAdmission(wav, () => {
+      if (read.mock.calls.length) throw new Error('cancelled');
+    })).rejects.toThrow('cancelled');
+  });
 });
 it('bounds the Android wait even when normal pressure persists with too few free pages', async () => {
   jest.useFakeTimers();

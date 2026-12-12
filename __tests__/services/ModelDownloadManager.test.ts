@@ -3,6 +3,7 @@ jest.mock('../../src/services/ModelCatalogService', () => ({ modelCatalogService
 import {
   getModelDownloadManager,
   runWithIdleModelDownloads,
+  ModelDownloadManager,
   ModelFileLeaseBusyError,
   resetModelDownloadManagerForPrivateStorageReset,
   stopModelDownloadManagerForPrivateStorageBlocked,
@@ -309,7 +310,9 @@ describe('ModelDownloadManager Basic', () => {
   });
 
   it('blocks file deletion while another model owns download or verification I/O', async () => {
+    expect(ModelDownloadManager.hasPendingModelFileWork()).toBe(false);
     (modelDownloadManager as any).activeJob = { modelId: 'other/model', jobToken: 99, resumable: null, verificationCount: 1 };
+    expect(ModelDownloadManager.hasPendingModelFileWork()).toBe(true);
     const remove = jest.fn(async () => undefined);
     await expect(runWithIdleModelDownloads(remove)).rejects.toMatchObject({ code: 'action_failed' });
     expect(remove).not.toHaveBeenCalled();
@@ -319,10 +322,12 @@ describe('ModelDownloadManager Basic', () => {
   it('distinguishes an actual held file lease from ordinary action failures', async () => {
     const mutate = jest.fn(async () => undefined);
     await runWithIdleModelDownloads(async () => {
+      expect(ModelDownloadManager.hasPendingModelFileWork()).toBe(true);
       await expect(runWithIdleModelDownloads(mutate)).rejects.toBeInstanceOf(ModelFileLeaseBusyError);
       await expect(runWithIdleModelDownloads(mutate)).rejects.toMatchObject({ code: 'action_failed' });
     });
     expect(mutate).not.toHaveBeenCalled();
+    expect(ModelDownloadManager.hasPendingModelFileWork()).toBe(false);
     await expect(runWithIdleModelDownloads(async () => 'available')).resolves.toBe('available');
   });
 

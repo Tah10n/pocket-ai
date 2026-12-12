@@ -8,7 +8,8 @@ import { getAdvancedLoadProfileIdentity, type LoraProfileAdapter } from '../util
 import { compareProbabilityDistributions, firstTokenProbabilityDistribution } from '../utils/loraProbabilityProbe';
 import { ANDROID_QA_DOCUMENT_MODEL_ID, isAndroidQaDocumentModelBootstrapEnabled } from './AndroidQaDocumentModelBootstrap';
 import { getAndroidQaInferenceSmokeEvidence } from './AndroidQaInferenceSmoke';
-import { ANDROID_QA_EMBEDDING_REPO, getAndroidQaModelResourcesEvidence, prepareAndroidQaEmbeddingFixture } from './AndroidQaModelResources';
+import { ANDROID_QA_EMBEDDING_REPO, getAndroidQaModelResourcesEvidence, prepareAndroidQaEmbeddingFixture,
+  waitForAndroidQaModelIdle } from './AndroidQaModelResources';
 import { checkAuxiliaryModel, selectAuxiliaryModel } from './AuxiliaryModelService';
 import { llmEngineService } from './LLMEngineService';
 import { registry } from './LocalStorageRegistry';
@@ -296,7 +297,20 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     pendingStepReceipt = assertAndroidQaProbabilityReceipt(result, callbacks, !llmEngineService.hasActiveCompletion());
     return { distribution: firstTokenProbabilityDistribution(result.completion_probabilities), receipt: { ...pendingStepReceipt } };
   };
+  const waitForResources = (embeddingId?: string) => {
+    const contextIdentity = llmEngineService.getPromptContextIdentity();
+    return waitForAndroidQaModelIdle({
+      timeoutMs: operationTimeoutMs, timeoutError: () => new Stage3Failure('timeout', true),
+      assertCurrent: () => {
+        assertCpu();
+        check(ownedThread && useChatStore.getState().activeThreadId === ownedThread
+          && llmEngineService.getPromptContextIdentity() === contextIdentity);
+        if (embeddingId) check(getSettings().auxiliaryModels?.embedding?.modelId === embeddingId);
+      },
+    });
+  };
   const apply = async (profile: LoraProfileAdapter[]) => {
+    await waitForResources();
     const loaded = await bounded(llmEngineService.applyLoraConfiguration(ANDROID_QA_DOCUMENT_MODEL_ID, profile,
       { signal: abort.signal, isCurrent: () => useChatStore.getState().activeThreadId === ownedThread }), operationTimeoutMs);
     check(getAdvancedLoadProfileIdentity({ loraAdapters: loaded }) === getAdvancedLoadProfileIdentity({ loraAdapters: profile }));
@@ -445,6 +459,7 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     phase('lora_auxiliary_restore'); selectAuxiliaryModel('embedding', embedding);
     const before = getAndroidQaEffectiveProfileIdentity(llmEngineService.getEffectiveLoadParameters());
     const history = JSON.stringify(useChatStore.getState().threads[ownedThread]);
+    await waitForResources(embedding.id);
     const auxiliary = await bounded(checkAuxiliaryModel('embedding', { signal: abort.signal, verifyEmbedding: true }), operationTimeoutMs);
     check(auxiliary.dimensions === 384 && before === getAndroidQaEffectiveProfileIdentity(llmEngineService.getEffectiveLoadParameters()));
     check(history === JSON.stringify(useChatStore.getState().threads[ownedThread])); assertCpu();
@@ -454,6 +469,7 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     pass({ id: 'lora_auxiliary_restore', ...afterAuxiliary.receipt, ...auxiliaryRestored, threshold: Math.max(1e-6, baselineComparison.maxDelta * 3),
       dimensions: 384, profileRestored: true, historyUnchanged: true });
     phase('lora_delete_guard'); let rejected = false;
+    await waitForResources();
     try { await getModelDownloadManager().removeCompanion(ANDROID_QA_DOCUMENT_MODEL_ID, adapter.artifactId); }
     catch (error) { rejected = error !== null && typeof error === 'object' && 'code' in error && error.code === 'engine_busy'; }
     check(rejected && registry.getModel(ANDROID_QA_DOCUMENT_MODEL_ID)?.artifacts?.some(item => item.id === adapter.artifactId && item.installState === 'installed'));

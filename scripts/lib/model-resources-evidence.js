@@ -16,7 +16,8 @@ const IDENTITIES = {
 };
 function sanitizeModelResourcesEvidence(input) {
   const numericFields = ["callbacks", "tokensPredicted", "tokensEvaluated", "outputCharacters", "dimensions"];
-  const booleanFields = ["finite", "chatUnchanged", "settingsUnchanged", "contextChanged", "contextUnchanged", "fileRemoved"];
+  const booleanFields = ["finite", "chatUnchanged", "settingsUnchanged", "contextChanged", "contextUnchanged", "fileRemoved",
+    "waitedForContext", "waitedForFiles"];
   return {
     schemaVersion: input?.schemaVersion === 1 ? 1 : null,
     status: ["idle", "running", "passed", "failed"].includes(input?.status) ? input.status : "unknown",

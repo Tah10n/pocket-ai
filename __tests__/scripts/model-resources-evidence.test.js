@@ -18,6 +18,13 @@ describe('stage 2 native resource evidence', () => {
       value.steps.forEach(step => { delete step[field]; });
       expect(() => validateModelResourcesEvidence(value)).toThrow();
     });
+  it('allows boolean wait indicators without persisting arbitrary details', () => {
+    const value = fixture();
+    Object.assign(value.steps[3], { waitedForContext: true, waitedForFiles: 'private' });
+    const sanitized = sanitizeModelResourcesEvidence(value).steps[3];
+    expect(sanitized.waitedForContext).toBe(true);
+    expect(sanitized.waitedForFiles).toBeUndefined();
+  });
   it('preserves a known auxiliary failure but drops arbitrary suffixes', () => {
     const failure = { ...fixture(), status: 'failed', phase: 'embedding_check' };
     for (const failureCode of ['auxiliary_memory_insufficient', 'auxiliary_restore_failed']) {

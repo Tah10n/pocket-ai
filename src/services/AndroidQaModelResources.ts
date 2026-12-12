@@ -10,9 +10,10 @@ import { AuxiliaryModelError, checkAuxiliaryModel, selectAuxiliaryModel } from '
 import { ANDROID_QA_DOCUMENT_MODEL_ID, ANDROID_QA_DOCUMENT_MODEL_SHA256,
   isAndroidQaDocumentModelBootstrapEnabled } from './AndroidQaDocumentModelBootstrap';
 import { getAndroidQaInferenceSmokeEvidence } from './AndroidQaInferenceSmoke';
+import { waitForAndroidQaRetrievalIdle } from './AndroidQaRetrievalOperation';
 import { llmEngineService } from './LLMEngineService';
 import { registry } from './LocalStorageRegistry';
-import { getModelDownloadManager } from './ModelDownloadManager';
+import { getModelDownloadManager, ModelDownloadManager } from './ModelDownloadManager';
 import { getSettings, updateSettings } from './SettingsStore';
 import { getModelsDir } from './FileSystemSetup';
 import { offloadModel } from './StorageManagerService';
@@ -26,7 +27,7 @@ export const ANDROID_QA_EMBEDDING_SIZE = 25_008_064;
 type ResourceStep = { id: string; status: 'passed'; callbacks?: number; tokensPredicted?: number;
   tokensEvaluated?: number; outputCharacters?: number; dimensions?: number; finite?: boolean;
   chatUnchanged?: boolean; settingsUnchanged?: boolean; contextChanged?: boolean;
-  contextUnchanged?: boolean; fileRemoved?: boolean };
+  contextUnchanged?: boolean; fileRemoved?: boolean; waitedForContext?: boolean; waitedForFiles?: boolean };
 export type AndroidQaModelResourcesEvidence = {
   schemaVersion: 1; status: 'idle' | 'running' | 'passed' | 'failed'; phase: string;
   requiresForceStop: boolean; failureCode?: string; steps: ResourceStep[];
@@ -62,6 +63,22 @@ function resourceFailureCode(error: unknown): string {
 }
 function check(value: unknown, code: string): asserts value {
   if (!value) throw new ResourceFailure(code);
+}
+/** Registry updates can trigger passive prompt counting before the next exclusive action. */
+export async function waitForAndroidQaModelIdle(options: {
+  timeoutMs: number; timeoutError: () => Error; assertCurrent: () => void;
+}) {
+  let waitedForContext = false;
+  let waitedForFiles = false;
+  await waitForAndroidQaRetrievalIdle({ ...options, isIdle: () => {
+    const busy = llmEngineService.hasActiveContextOperation() || llmEngineService.hasActiveCompletion()
+      || llmEngineService.hasAuxiliaryContextOperation();
+    const files = ModelDownloadManager.hasPendingModelFileWork();
+    waitedForContext ||= busy;
+    waitedForFiles ||= files;
+    return !busy && !files;
+  } });
+  return { waitedForContext, waitedForFiles };
 }
 async function bounded<T>(promise: Promise<T>, milliseconds: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -179,14 +196,28 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     phase('prepare_embedding');
     const model = await prepareAndroidQaEmbeddingFixture(downloadTimeoutMs);
     pass({ id: 'prepare_embedding' });
+    const waitForResources = (contextIdentity: string) => waitForAndroidQaModelIdle({
+      timeoutMs: operationTimeoutMs, timeoutError: () => new ResourceFailure('timeout', true),
+      assertCurrent: () => {
+        assertCpu();
+        check(useChatStore.getState().activeThreadId === ownedThread, 'chat_changed');
+        check(llmEngineService.getPromptContextIdentity() === contextIdentity, 'chat_model_identity');
+        check(getSettings().auxiliaryModels?.embedding?.modelId === model.id, 'settings_changed');
+        const current = registry.getModel(model.id);
+        check(current?.localPath && current.localPath === model.localPath
+          && getModelFileIdentity(current) === getModelFileIdentity(model)
+          && current.downloadIntegrity?.sha256 === ANDROID_QA_EMBEDDING_SHA256, 'fixture_identity_conflict');
+      },
+    });
     selectAuxiliaryModel('embedding', model);
     const threadBefore = JSON.stringify(useChatStore.getState().threads[ownedThread]);
     const settingsBefore = chatSettings();
     const generationBefore = llmEngineService.getPromptContextIdentity();
     phase('embedding_check');
+    const embeddingWait = await waitForResources(generationBefore);
     const result = await bounded(checkAuxiliaryModel('embedding', { signal: abort.signal, verifyEmbedding: true }), operationTimeoutMs);
     check(result.operation === 'embedding' && result.dimensions === 384, 'embedding_invalid');
-    pass({ id: 'embedding_check', dimensions: result.dimensions, finite: true });
+    pass({ id: 'embedding_check', dimensions: result.dimensions, finite: true, ...embeddingWait });
     assertCpu();
     check(!llmEngineService.hasAuxiliaryContextOperation(), 'release_incomplete');
     check(useChatStore.getState().activeThreadId === ownedThread
@@ -209,6 +240,7 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     const contextBeforeOffload = llmEngineService.getPromptContextIdentity();
     const threadBeforeOffload = JSON.stringify(useChatStore.getState().threads[ownedThread]);
     const settingsBeforeOffload = chatSettings();
+    const offloadWait = await waitForResources(contextBeforeOffload);
     await bounded(offloadModel(installed.id), operationTimeoutMs);
     assertCpu();
     check(llmEngineService.getPromptContextIdentity() === contextBeforeOffload, 'context_changed_on_offload');
@@ -216,7 +248,7 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
       && JSON.stringify(useChatStore.getState().threads[ownedThread]) === threadBeforeOffload, 'chat_changed');
     check(chatSettings() === settingsBeforeOffload, 'settings_changed');
     check(!registry.getModel(installed.id)?.localPath && !(await FileSystem.getInfoAsync(fileUri)).exists, 'fixture_not_removed');
-    pass({ id: 'offload_unused_embedding', chatUnchanged: true, settingsUnchanged: true, contextUnchanged: true, fileRemoved: true });
+    pass({ id: 'offload_unused_embedding', chatUnchanged: true, settingsUnchanged: true, contextUnchanged: true, fileRemoved: true, ...offloadWait });
     const messagesBeforeNextAnswer = useChatStore.getState().threads[ownedThread].messages;
     const retainedMessageCount = messagesBeforeNextAnswer.length;
     const retainedMessagesSnapshot = JSON.stringify(messagesBeforeNextAnswer);

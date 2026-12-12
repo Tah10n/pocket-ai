@@ -468,11 +468,16 @@ export class ModelDownloadManager {
     void this.processQueue();
   }
 
-  public static async runWithIdleModelDownloads<T>(operation: () => Promise<T>): Promise<T> {
+  /** A published file or an empty queue does not guarantee that the last job has released its lease. */
+  public static hasPendingModelFileWork(): boolean {
     const instance = ModelDownloadManager.instance;
-    if (ModelDownloadManager.modelFileMutationCount > 0) throw new ModelFileLeaseBusyError();
-    if (instance?.activeJob || instance?.isProcessing
-      || (instance?.queueProcessingHoldCount ?? 0) > 0) {
+    return ModelDownloadManager.modelFileMutationCount > 0 || Boolean(instance?.activeJob || instance?.isProcessing)
+      || (instance?.queueProcessingHoldCount ?? 0) > 0;
+  }
+
+  public static async runWithIdleModelDownloads<T>(operation: () => Promise<T>): Promise<T> {
+    if (ModelDownloadManager.hasPendingModelFileWork()) {
+      if (ModelDownloadManager.modelFileMutationCount > 0) throw new ModelFileLeaseBusyError();
       throw new AppError('action_failed', 'Model files are in use by another operation. Retry after it finishes.');
     }
     ModelDownloadManager.modelFileMutationCount += 1;

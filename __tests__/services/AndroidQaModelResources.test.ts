@@ -37,8 +37,13 @@ const mockDownload = jest.fn((model: ModelMetadata) => {
     downloadIntegrity: { kind: 'sha256', sha256: model.sha256!, sizeBytes: model.size!, checkedAt: 1 } } as ModelMetadata;
 });
 const mockCancelDownload = jest.fn(async () => undefined);
+const mockFilesBusy = jest.fn(() => false);
+const mockContextBusy = jest.fn(() => false);
 jest.mock('../../src/store/downloadStore', () => ({ useDownloadStore: { getState: () => ({ queue: [], addToQueue: mockDownload }) } }));
-jest.mock('../../src/services/ModelDownloadManager', () => ({ getModelDownloadManager: () => ({ cancelDownload: mockCancelDownload }) }));
+jest.mock('../../src/services/ModelDownloadManager', () => ({
+  getModelDownloadManager: () => ({ cancelDownload: mockCancelDownload }),
+  ModelDownloadManager: { hasPendingModelFileWork: () => mockFilesBusy() },
+}));
 jest.mock('../../src/services/SettingsStore', () => ({
   getSettings: () => mockSettings,
   updateSettings: (patch: object) => { mockSettings = { ...mockSettings, ...patch }; },
@@ -67,6 +72,7 @@ jest.mock('../../src/services/LLMEngineService', () => ({ llmEngineService: {
   load: (...args: unknown[]) => (mockLoad as any)(...args), chatCompletion: (request: LlmChatCompletionOptions) => mockCompletion(request),
   getContextSize: () => 512, getPromptContextIdentity: () => `context-${mockGeneration}`,
   hasActiveCompletion: () => false, hasAuxiliaryContextOperation: () => mockAuxiliaryActive,
+  hasActiveContextOperation: () => mockContextBusy(),
   getState: () => ({ activeModelId: mockLoaded ? 'qa-chat' : undefined, status: mockLoaded ? 'ready' : 'idle',
     diagnostics: { backendMode: 'cpu', actualGpuAccelerated: false, loadedGpuLayers: 0,
       initNParallel: 1, stateCacheBudgetMb: 0, stateCacheMaxCheckpoints: 8 } }),
@@ -87,6 +93,8 @@ jest.mock('../../src/store/chatStore', () => ({ useChatStore: { getState: () => 
 describe('stage 2 Android scenario contract, separate from native proof', () => {
   beforeEach(() => {
     jest.clearAllMocks(); jest.useRealTimers(); resetAndroidQaModelResourcesForTests();
+    mockFilesBusy.mockReset().mockReturnValue(false);
+    mockContextBusy.mockReset().mockReturnValue(false);
     mockEvents.length = 0; mockGeneration = 0; mockLoaded = false; mockAuxiliaryActive = false;
     mockFixtureExists = false;
     mockOffload.mockImplementation(async (id: string) => {
@@ -100,6 +108,50 @@ describe('stage 2 Android scenario contract, separate from native proof', () => 
       return { operation: 'embedding', dimensions: 384, memoryConfidence: 'low' }; });
   });
   afterEach(() => jest.useRealTimers());
+  it('waits for file and prompt ownership to clear without repeating a model check or offload', async () => {
+    jest.useFakeTimers();
+    mockFilesBusy.mockReturnValueOnce(true);
+    mockContextBusy.mockReturnValueOnce(false).mockReturnValueOnce(true)
+      .mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const pending = runAndroidQaModelResources({ operationTimeoutMs: 250 });
+    await jest.advanceTimersByTimeAsync(49);
+    expect(mockCheck).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(2);
+    expect(mockCheck).toHaveBeenCalledTimes(1);
+    expect(mockOffload).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(50);
+    await pending;
+    expect(mockOffload).toHaveBeenCalledTimes(1);
+    expect(mockCheck).toHaveBeenCalledTimes(1);
+    const evidence = getAndroidQaModelResourcesEvidence();
+    expect(evidence.status).toBe('passed');
+    expect(evidence.steps.find(step => step.id === 'embedding_check')).toMatchObject({ waitedForContext: true, waitedForFiles: true });
+    expect(evidence.steps.find(step => step.id === 'offload_unused_embedding')).toMatchObject({ waitedForContext: true, waitedForFiles: false });
+  });
+  it('never starts another native operation when the prior work has not drained by the deadline', async () => {
+    jest.useFakeTimers();
+    mockContextBusy.mockReturnValue(true);
+    const pending = runAndroidQaModelResources({ operationTimeoutMs: 50 });
+    await jest.advanceTimersByTimeAsync(100);
+    await pending;
+    expect(getAndroidQaModelResourcesEvidence()).toMatchObject({ status: 'failed', phase: 'embedding_check',
+      failureCode: 'timeout', requiresForceStop: true });
+    expect(mockCheck).not.toHaveBeenCalled();
+    expect(mockOffload).not.toHaveBeenCalled();
+    expect(mockThreads.owned).toBeDefined();
+  });
+  it('stops if the selected chat changes during the wait for the model files', async () => {
+    jest.useFakeTimers();
+    mockFilesBusy.mockReturnValueOnce(true);
+    const pending = runAndroidQaModelResources();
+    await jest.advanceTimersByTimeAsync(10);
+    mockActiveThread = 'another-thread';
+    await jest.advanceTimersByTimeAsync(30);
+    await pending;
+    expect(getAndroidQaModelResourcesEvidence()).toMatchObject({ status: 'failed', failureCode: 'chat_changed' });
+    expect(mockCheck).not.toHaveBeenCalled();
+    expect(mockOffload).not.toHaveBeenCalled();
+  });
   it.each([
     [new AuxiliaryModelError('memory_insufficient'), 'auxiliary_memory_insufficient'],
     [new AuxiliaryModelError('restore_failed'), 'auxiliary_restore_failed'],

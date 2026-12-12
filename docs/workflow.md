@@ -25,6 +25,48 @@ Scopes are optional (`feat(ui): ...` is fine).
 
 ### CI expectations
 
+Source updates (`opened`, `reopened`, `synchronize`) and base-branch retargeting run
+the full CI policy. A newer source/base run cancels older CI for the same PR.
+Different PRs, optional QA and push/release workflows use independent groups.
+Ordinary title/body edits run a lightweight metadata job and the PR title check.
+Their skipped source jobs use distinct metadata check names, so they cannot replace
+an existing failed required `verify` result on the unchanged revision.
+
+Labels and optional Android checkboxes are handled by the separate **Android QA**
+workflow. Adding a request, changing its selected pack, reopening/retargeting the PR,
+or updating its source runs deterministic release verification before the requested
+Android pack. Both CI and Android QA run the native phonemizer and JNI tests
+before `verify:release`. Unrelated labels and prose edits leave running QA alone.
+The existing pack priority, release APK checks, and local-only destructive pack
+policy remain in force. Each requested QA job can supersede the older job for the
+same PR after its dependencies pass.
+
+Native Android jobs retain `latest-report.json` for one day when available.
+Screenshots, logcat and other bulky diagnostics are uploaded on failure,
+cancellation, or an explicit Android QA label/checked box. Requested optional QA
+retains diagnostics, and all/document labels still retain the APK for one day.
+Cancellation uploads depend on GitHub's cancellation grace period.
+
+Native scope still examines the whole PR. A docs/report-only push to a PR with
+native changes reruns Android API 32–35 and iOS. Each required Android job
+builds an isolated x86_64 release APK before booting the emulator and verifies
+that build before running scenarios. The iOS job checks the resolved phonemizer
+pod before compiling the unsigned simulator app.
+
+Native builds cache Rust dependencies separately for Android and iOS, keyed by
+the pinned toolchain, Cargo inputs and native build scripts. Workspace crates are
+rebuilt. Android native and requested QA jobs share only Gradle dependency downloads
+and wrapper distributions from the isolated QA Gradle home, restored after `npm ci`.
+Generated app/build outputs, APKs, provenance and prior verification results are
+not cached. A cold or missing cache still runs the complete build and verification.
+Docs/report edits leave these dependency keys unchanged. Lockfile and build-policy
+changes select new primary keys. Download-only Gradle fallback restores can still
+reuse content-addressed dependencies. Native patch and SDK/setup-script edits remain in native scope.
+
+The scope and QA request logs record the public action and head/base commit IDs
+without dumping PR prose or the full event payload. This distinguishes future
+source/base events from metadata events when diagnosing duplicate runs.
+
 PRs are expected to keep `main` green. Typical required checks include:
 
 - CI (typecheck + lint + tests)

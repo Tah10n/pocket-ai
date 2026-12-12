@@ -72,7 +72,7 @@ export async function assertAudioDecoderAdmission(
   // Android may still be reclaiming file cache immediately after model load.
   // Only wait for a transient MemFree shortfall. Every admission must pass
   // the full strict check on a fresh snapshot, including the process limit.
-  for (const delayMs of [0, 250, 500, 750]) {
+  for (const delayMs of [0, 250, 250, 500, 500, 500, 500, 500]) {
     if (delayMs) {
       await new Promise<void>(resolve => setTimeout(resolve, delayMs));
       assertCurrent();
@@ -83,7 +83,8 @@ export async function assertAudioDecoderAdmission(
     const available = resolveConservativeAvailableMemoryBudget(memory, { strictFreeCap: true });
     if (available === null) break;
     if (available >= required) return;
-    if (memory.platform !== 'android' || memory.pressureLevel !== 'normal'
+    if (inputs.length !== 1 || !inputs[0].url
+      || memory.platform !== 'android' || memory.pressureLevel !== 'normal'
       || memory.freeBytes !== available || memory.freeBytes >= required) break;
     const withoutFreeCap = resolveConservativeAvailableMemoryBudget(
       { ...memory, freeBytes: undefined }, { strictFreeCap: true },

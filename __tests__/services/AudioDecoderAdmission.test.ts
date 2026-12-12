@@ -53,6 +53,19 @@ it('waits for Android file cache reclaim and requires a fresh strict pass', asyn
   await expect(assertAudioDecoderAdmission(messages(), jest.fn())).resolves.toBeUndefined();
   expect(memory.mock.calls).toEqual([[0], [0]]);
 });
+it('bounds the Android wait even when normal pressure persists with too few free pages', async () => {
+  jest.useFakeTimers();
+  try {
+    memory.mockResolvedValue(snapshot({ freeBytes: 32 * mib }));
+    const result = expect(assertAudioDecoderAdmission(messages(), jest.fn()))
+      .rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+    await jest.advanceTimersByTimeAsync(3000);
+    await result;
+    expect(memory).toHaveBeenCalledTimes(8);
+  } finally {
+    jest.useRealTimers();
+  }
+});
 it('rechecks ownership before resampling memory and preserves cancellation', async () => {
   const cancelled = new Error('cancelled during reclaim');
   let checks = 0;
@@ -90,6 +103,7 @@ it('uses the file budget for a recording path but keeps the full inline budget i
   await expect(assertAudioDecoderAdmission(recorded, jest.fn())).resolves.toBeUndefined();
   expect(info).toHaveBeenCalledWith('file:///managed/audio.wav');
   await expect(assertAudioDecoderAdmission(inline, jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+  expect(memory).toHaveBeenCalledTimes(2);
   const history = [...recorded, ...inline];
   memory.mockResolvedValue(snapshot({ freeBytes: fileReserve + inlineReserve - 1 }));
   await expect(assertAudioDecoderAdmission(history, jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });

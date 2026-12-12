@@ -6091,14 +6091,15 @@ describe('ChatScreen', () => {
     expect(lastPresetSelectorProps?.activePresetId).toBe('preset-1');
   });
 
-  it('allows resetting the preset back to the default state', () => {
+  it('localizes the default preset label without changing the stored snapshot on reset', () => {
+    reactI18nextMock.__setTranslationOverride('common.default', 'По умолчанию');
     const { getByTestId, getByText, rerender } = render(React.createElement(ChatScreen));
 
     fireEvent.press(getByTestId('preset-button'));
     fireEvent.press(getByTestId('preset-option-default'));
     rerender(React.createElement(ChatScreen));
 
-    expect(getByText('Default')).toBeTruthy();
+    expect(getByText('По умолчанию')).toBeTruthy();
     expect(useChatStore.getState().getActiveThread()?.presetId).toBeNull();
     expect(useChatStore.getState().getActiveThread()?.presetSnapshot).toEqual(
       expect.objectContaining({

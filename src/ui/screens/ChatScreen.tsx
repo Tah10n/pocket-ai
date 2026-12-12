@@ -1712,7 +1712,9 @@ const ChatScreenContent = () => {
             : hasActiveModel
                 ? t('chat.warmingUpDescription')
                 : t('chat.loadModelDescription');
-    const activePresetLabel = activeThread?.presetSnapshot.name ?? (settings.activePresetId ? resolvePresetSnapshot(settings.activePresetId).name : t('common.default'));
+    const selectedPreset = activeThread?.presetSnapshot
+        ?? (settings.activePresetId ? resolvePresetSnapshot(settings.activePresetId) : null);
+    const activePresetLabel = selectedPreset?.id ? selectedPreset.name : t('common.default');
     const shouldShowModelRecovery = !isCurrentChatModelReady || isPendingModelSelectionForCurrentThread;
     const shouldShowRecoveryBanner = shouldShowModelRecovery && hasMessages;
     const shouldShowRecoveryCard = shouldShowModelRecovery && !hasMessages;

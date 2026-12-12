@@ -332,14 +332,16 @@ const SettingsScreenContent = () => {
     };
 
     const ramTotalBytes = metrics?.ram.totalBytes ?? 0;
-    const ramUsedBytes = metrics?.ram.usedBytes ?? 0;
-    const ramAvailableBudgetBytes = metrics?.ram.availableBudgetBytes;
-    const ramFreeBytes = metrics?.ram.freeBytes;
-    const ramAvailableBytes = metrics?.ram.availableBytes ?? 0;
+    const ramAvailableBytes = metrics?.ram.availableBytes;
+    const isSystemRamSource = metrics?.ram.source === 'system'
+        && Number.isFinite(ramTotalBytes) && ramTotalBytes > 0
+        && typeof ramAvailableBytes === 'number' && ramAvailableBytes >= 0 && ramAvailableBytes <= ramTotalBytes;
+    // Keep both sides of the meter on the OS definition of available RAM.
+    // Raw usage includes reclaimable cache, and the model budget reserves extra headroom.
+    const ramUsedBytes = isSystemRamSource ? ramTotalBytes - ramAvailableBytes : 0;
+    const ramUsedPercentage = ramTotalBytes > 0 ? (ramUsedBytes / ramTotalBytes) * 100 : 0;
     const ramAppUsedBytes = metrics?.ram.appUsedBytes ?? 0;
-    const ramUsedPercentage = metrics?.ram.usedPercentage ?? 0;
     const ramAppUsedPercentage = ramTotalBytes > 0 ? (ramAppUsedBytes / ramTotalBytes) * 100 : 0;
-    const isSystemRamSource = metrics?.ram.source === 'system';
 
     const storageTotalBytes = metrics?.storage.totalBytes ?? 0;
     const storageUsedBytes = metrics?.storage.usedBytes ?? 0;
@@ -355,11 +357,7 @@ const SettingsScreenContent = () => {
     const ramAsideLabel = isSystemRamSource
         ? t('settings.available')
         : t('settings.deviceTotal');
-    const ramAsideValue = formatSystemCapacity(
-        isSystemRamSource
-            ? (ramAvailableBudgetBytes ?? ramAvailableBytes ?? ramFreeBytes ?? 0)
-            : ramTotalBytes,
-    );
+    const ramAsideValue = formatSystemCapacity(isSystemRamSource ? ramAvailableBytes : ramTotalBytes);
     const ramSystemUsageSummary = formatPercent(ramUsedPercentage);
     const ramAppUsageSummary = formatSystemCapacity(ramAppUsedBytes);
     const ramUsedTrackPercentage = clampPercentage(ramUsedPercentage);

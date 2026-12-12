@@ -72,7 +72,7 @@ export function DocumentPreparationCard({ document, disabled, onPrepare, onCance
 
 /** Settings are explicit; mounting or expanding this view never prepares an index. */
 export function ChatDocumentRetrievalControl({ settings, onChange, disabled = false,
-  embeddingModelName, rerankerModelName, documents = [], onPrepare, onCancel, onExpand, actualMode, fallbackReason, cacheFailures,
+  embeddingModelName, rerankerModelName, documents = [], onPrepare, onCancel, onExpand, toolbarExpanded, actualMode, fallbackReason, cacheFailures,
 }: {
   settings: DocumentRetrievalSettings;
   onChange: (settings: DocumentRetrievalSettings) => void;
@@ -83,18 +83,21 @@ export function ChatDocumentRetrievalControl({ settings, onChange, disabled = fa
   onPrepare: (attachmentId: string) => void;
   onCancel: (attachmentId: string) => void;
   onExpand?: () => void;
+  toolbarExpanded?: boolean;
   actualMode?: ActualDocumentRetrievalMode;
   fallbackReason?: DocumentRetrievalIssue;
   cacheFailures?: readonly DocumentIndexCacheFailure[];
 }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const [localExpanded, setExpanded] = useState(false);
+  const expanded = toolbarExpanded ?? localExpanded;
   const requestedMode: ActualDocumentRetrievalMode = settings.rerank ? `${settings.mode}+rerank` : settings.mode;
   const preparingDocument = documents.find(document => document.status === 'preparing');
+  if (toolbarExpanded === false && !preparingDocument && !actualMode && !cacheFailures?.length) return null;
   return (
     <Surface material={{ role: 'content', variant: 'raised' }} className="mx-3 mb-1 px-3"
       testID="chat-document-retrieval-control">
-      <Pressable className="min-h-14 flex-row items-center justify-between gap-2" accessibilityRole="button"
+      {toolbarExpanded === undefined ? <Pressable className="min-h-14 flex-row items-center justify-between gap-2" accessibilityRole="button"
         accessibilityLabel={t('chat.retrieval.controls')} accessibilityState={{ expanded }}
         testID="chat-retrieval-expand" onPress={() => {
           if (!expanded) onExpand?.();
@@ -104,7 +107,7 @@ export function ChatDocumentRetrievalControl({ settings, onChange, disabled = fa
           {t('chat.retrieval.title')} · {t(`chat.retrieval.modes.${requestedMode}`)}
         </Text>
         <Text colorRole="accent" textRole="caption">{t(expanded ? 'chat.retrieval.hide' : 'chat.retrieval.controls')}</Text>
-      </Pressable>
+      </Pressable> : null}
       {!expanded && preparingDocument ? <Box className="flex-row items-center gap-2 pb-2">
         <Text colorRole="secondary" textRole="caption" className="min-w-0 flex-1" numberOfLines={2}
           accessibilityLiveRegion="polite">{t(preparingDocument.cancelling ? 'chat.retrieval.cancellingDocument' : 'chat.retrieval.preparingDocument', { name: preparingDocument.displayName })}</Text>
@@ -123,7 +126,7 @@ export function ChatDocumentRetrievalControl({ settings, onChange, disabled = fa
         accessibilityLiveRegion="polite" testID="chat-retrieval-cache-unsaved">
         {t('chat.retrieval.cacheUnsaved', { reason: t(`chat.retrieval.reasons.${cacheFailures[0].reason}`) })}
       </Text> : null}
-      {expanded ? <ScrollView className="max-h-80" keyboardShouldPersistTaps="handled"
+      {expanded ? <ScrollView className="max-h-80" nestedScrollEnabled keyboardShouldPersistTaps="handled"
         testID="chat-retrieval-details">
         <Box className="gap-2 pb-3">
           <Text colorRole="secondary" textRole="caption">{t('chat.retrieval.description')}</Text>

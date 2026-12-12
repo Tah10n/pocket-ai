@@ -19,6 +19,7 @@ import type { ModelLoadParameters } from '../services/SettingsStore';
 export type ComparisonState = 'admitting' | 'queued' | 'running' | 'cancelling' | 'completed' | 'cancelled' | 'error';
 export type ComparisonVariant = {
   state: ComparisonState;
+  errorCode?: AppErrorCode;
   content: string;
   thoughtContent: string;
   generation: GenerationParamsSnapshot;
@@ -210,6 +211,10 @@ export function useChatComparison() {
       outcomes.forEach((outcome, index) => {
         const current = owner.variants[index];
         current.state = outcome.status === 'success' ? 'completed' : outcome.status === 'cancelled' ? 'cancelled' : 'error';
+        if (outcome.status === 'error') {
+          // Keep native error details out of UI state. A slot error does not invalidate its sibling.
+          current.errorCode = toAppError(outcome.error).code;
+        }
         if (outcome.status === 'success') {
           const result = outcome.result;
           const raw = result.content ?? result.text ?? result.accumulated_text;

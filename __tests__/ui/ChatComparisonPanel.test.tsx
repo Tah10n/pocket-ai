@@ -30,6 +30,33 @@ it('shows separate statuses, stops only the chosen slot, and waits for drain bef
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+it('localizes a slot failure without blocking selection of the successful answer', () => {
+  const state = comparison(false);
+  state.variants[0].state = 'error';
+  state.variants[0].errorCode = 'model_memory_insufficient';
+  state.variants[0].content = '';
+  const choose = jest.fn();
+  const view = render(<ChatComparisonPanel comparison={state} onStop={jest.fn()} onChoose={choose} onClose={jest.fn()} />);
+  expect(view.getByTestId('chat-comparison-error-0').props.children).toBe('common.errors.modelMemoryInsufficient');
+  expect(view.queryByText('comparison.waiting')).toBeNull();
+  fireEvent.press(view.getByTestId('chat-comparison-choose-0'));
+  expect(choose).not.toHaveBeenCalled();
+  fireEvent.press(view.getByTestId('chat-comparison-choose-1'));
+  expect(choose).toHaveBeenCalledWith(1);
+});
+
+it('removes the waiting hint on cancellation even while the other slot drains', () => {
+  const state = comparison(true);
+  state.variants[0].content = '';
+  const props = { onStop: jest.fn(), onChoose: jest.fn(), onClose: jest.fn() };
+  const view = render(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.getByText('comparison.waiting')).toBeTruthy();
+  state.variants[0].state = 'cancelled';
+  view.rerender(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.queryByText('comparison.waiting')).toBeNull();
+  expect(view.getByText('comparison.states.cancelled')).toBeTruthy();
+});
+
 it('shows validation failures and prevents selecting constrained incomplete output', () => {
   const state = comparison(false);
   state.variants[1].generation.output = { mode: 'gbnf', grammar: 'root ::= "OK"' };

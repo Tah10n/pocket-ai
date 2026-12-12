@@ -526,6 +526,60 @@ describe('ModelsList', () => {
     expect(screen.queryByText('models.emptyDownloadedHint')).toBeNull();
   });
 
+  it('searches downloaded and queued models by name or ID and restores the list on clear', () => {
+    const local = createModel({ id: 'org/a', name: 'Small Phi', lifecycleStatus: LifecycleStatus.DOWNLOADED });
+    const queued = createModel({ id: 'another/qwen', name: 'Large', lifecycleStatus: LifecycleStatus.QUEUED });
+    mockDownloadQueue = [queued];
+    (registry.getModels as jest.Mock).mockReturnValue([local]);
+    const catalog = createCatalogData(null, jest.fn());
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, hasMore: false } as any);
+
+    const screen = render(<ModelsList activeTab="downloaded" searchQuery=" PHI " />);
+    expect(mockLastFlashListProps.data).toMatchObject([{ id: local.id }]);
+    screen.rerender(<ModelsList activeTab="downloaded" searchQuery="Another/Q" />);
+    expect(mockLastFlashListProps.data).toMatchObject([{ id: queued.id }]);
+    screen.rerender(<ModelsList activeTab="downloaded" searchQuery="none" />);
+    expect(screen.getByText('models.emptySearchHint')).toBeTruthy();
+    screen.rerender(<ModelsList activeTab="downloaded" searchQuery="" />);
+    expect(mockLastFlashListProps.data).toHaveLength(2);
+    expect(screen.queryByText('models.emptySearchHint')).toBeNull();
+    expect(catalog.handleLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('offers a refresh instead of a false empty result when the first page failed', () => {
+    const catalog = createCatalogData(null, jest.fn());
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, hasMore: false, warningMessage: 'Offline' } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="" />);
+    expect(screen.getByText('Offline')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
+    expect(screen.queryByText('models.clearFilters')).toBeNull();
+    fireEvent.press(screen.getByText('common.retry'));
+    expect(catalog.handlePullToRefresh).toHaveBeenCalledTimes(1);
+    expect(catalog.handleLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a filtered page with more results available from an exhausted search', () => {
+    const catalog = createCatalogData('https://huggingface.co/api/models?cursor=page-2', jest.fn());
+    const models = [createModel({ variants: undefined, memoryFitDecision: 'likely_oom', fitsInRam: false })];
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, models } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="model" />);
+    expect(screen.getByText('models.noMatchesOnLoadedPages')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
+    expect(screen.getByTestId('models-load-more')).toBeTruthy();
+    expect(catalog.handleLoadMore).not.toHaveBeenCalled();
+
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, models, isFetchingMore: true } as any);
+    screen.rerender(<ModelsList activeTab="all" searchQuery="model" />);
+    expect(screen.queryByText('models.noMatchesOnLoadedPages')).toBeNull();
+    expect(screen.queryByText('models.clearFilters')).toBeNull();
+
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, models, nextCursor: null, hasMore: false } as any);
+    screen.rerender(<ModelsList activeTab="all" searchQuery="model" />);
+    expect(screen.getByText('No models found')).toBeTruthy();
+    expect(screen.getByText('models.clearFilters')).toBeTruthy();
+    expect(screen.queryByTestId('models-load-more')).toBeNull();
+  });
+
   it('refreshes Glass for locally filtered empty results without refreshing every metadata update', () => {
     const catalog = {
       ...createCatalogData(null, jest.fn()),
@@ -1227,14 +1281,20 @@ describe('ModelsList', () => {
       requiresTreeProbe: true,
       sizeResolutionState: 'resolving',
     });
-    const catalog = createCatalogData(null, jest.fn());
+    const catalog = createCatalogData('https://huggingface.co/api/models?cursor=page-2', jest.fn());
     mockUseModelsCatalogData.mockReturnValue({ ...catalog, models: [summary] } as any);
     const screen = render(<ModelsList activeTab="all" searchQuery="phi" />);
     expect(mockLastFlashListProps.data).toHaveLength(0);
+    expect(screen.getByText('models.checkingCompatibility')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
+    expect(screen.queryByText('models.noMatchesOnLoadedPages')).toBeNull();
+    expect(screen.queryByText('models.clearFilters')).toBeNull();
+    expect(catalog.handleLoadMore).not.toHaveBeenCalled();
 
     mockUseModelsCatalogData.mockReturnValue({ ...catalog, models: [createModel()] } as any);
     screen.rerender(<ModelsList activeTab="all" searchQuery="phi" />);
     expect(mockLastFlashListProps.data).toHaveLength(1);
+    expect(screen.queryByText('models.checkingCompatibility')).toBeNull();
     expect(mockModelCardPropsLog.at(-1)?.model.id).toBe(summary.id);
   });
 
@@ -1448,7 +1508,7 @@ describe('ModelsList', () => {
       models: [createModel({ lifecycleStatus: LifecycleStatus.PAUSED })],
     } as any);
 
-    render(<ModelsList activeTab="downloaded" searchQuery="phi" />);
+    render(<ModelsList activeTab="downloaded" searchQuery="model" />);
 
     expect(mockLastFlashListProps.data).toHaveLength(1);
     expect(mockLastVariantPickerProps.visible).toBe(false);

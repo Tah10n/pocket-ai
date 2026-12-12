@@ -31,6 +31,7 @@ export function ChatComparisonPanel({ comparison, onStop, onChoose, onClose }: {
           {comparison.variants.map((variant, offset) => {
             const index = offset === 0 ? 0 : 1;
             const terminal = ['completed', 'cancelled', 'error'].includes(variant.state);
+            const waiting = comparison.running && !terminal && variant.state !== 'cancelling';
             return (
               <Box key={index} className="gap-2 rounded-xl bg-background-50 p-3" testID={`chat-comparison-${index}`}>
                 <Text colorRole="primary" className="font-semibold">{t('comparison.variant', { number: index + 1 })}</Text>
@@ -40,7 +41,14 @@ export function ChatComparisonPanel({ comparison, onStop, onChoose, onClose }: {
                 <Text colorRole="secondary" className="text-xs">{t('comparison.parameters', {
                   temperature: variant.generation.temperature, seed: variant.generation.seed,
                 })}</Text>
-                <Text colorRole="primary" selectable testID={`chat-comparison-content-${index}`}>{variant.content || t('comparison.waiting')}</Text>
+                {variant.errorCode ? (
+                  <Text colorRole="danger" accessibilityLiveRegion="polite" testID={`chat-comparison-error-${index}`}>
+                    {getErrorMessage(new AppError(variant.errorCode, variant.errorCode), t)}
+                  </Text>
+                ) : null}
+                {variant.content || waiting ? (
+                  <Text colorRole="primary" selectable testID={`chat-comparison-content-${index}`}>{variant.content || t('comparison.waiting')}</Text>
+                ) : null}
                 {variant.generation.output && variant.generation.output.mode !== 'text' ? (
                   <Text colorRole="secondary" className="text-xs" accessibilityLiveRegion="polite">
                     {t(`comparison.validation.${variant.structuredOutput?.status ?? (terminal ? 'unavailable' : 'pending')}`)}

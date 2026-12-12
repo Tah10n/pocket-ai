@@ -38,6 +38,8 @@ import { FlashList, FlashListRef } from '@shopify/flash-list';
 import { Box } from '@/components/ui/box';
 import { Button, ButtonText } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
+import { ChatActionBar, type ChatActionPanel } from '@/components/ui/ChatActionBar';
+import { ScrollView } from '@/components/ui/scroll-view';
 import { ChatHeader } from '@/components/ui/ChatHeader';
 import { ChatStatusBanner } from '@/components/ui/ChatStatusBanner';
 import { ChatMessageBubble } from '@/components/ui/ChatMessageBubble';
@@ -1147,6 +1149,7 @@ const ChatScreenContent = () => {
     const retrievalPreparationOwnerRef = useRef<string | null>(null);
     const isPreparingRetrieval = retrievalPreparationOwner !== null
         || retrievalStatus.preparation?.phase === 'preparing' || retrievalStatus.preparation?.phase === 'cancelling';
+    const [actionPanel, setActionPanel] = useState<ChatActionPanel>(null);
     const comparisonController = useChatComparison();
     const closeComparison = comparisonController.close;
     const comparisonReason = useMemo(() => comparisonUnavailableReason(activeThread), [activeThread]);
@@ -3332,7 +3335,8 @@ const ChatScreenContent = () => {
 
     useEffect(() => {
         if (Platform.OS !== 'android') {
-            return;
+            const show = Keyboard.addListener('keyboardWillShow', () => setActionPanel(null));
+            return () => show.remove();
         }
 
         baseWindowHeightRef.current = Dimensions.get('window').height;
@@ -3387,11 +3391,13 @@ const ChatScreenContent = () => {
         };
 
         const keyboardWillShowSubscription = Keyboard.addListener('keyboardWillShow', (event: KeyboardEvent) => {
+            setActionPanel(null);
             updateKeyboardMetrics(event);
             updateAndroidKeyboardInsetFromLayout();
         });
 
         const keyboardShowSubscription = Keyboard.addListener('keyboardDidShow', (event: KeyboardEvent) => {
+            setActionPanel(null);
             updateKeyboardMetrics(event);
             updateAndroidKeyboardInsetFromLayout();
         });
@@ -3443,6 +3449,7 @@ const ChatScreenContent = () => {
         clearForcedScrollTimeouts();
         setPendingRegenerateMessage(null);
         setComposerDraft('');
+        setActionPanel(null);
         setPresetSelectorOpen(false);
         setModelSelectorOpen(false);
         closeModelParameters();
@@ -3460,21 +3467,25 @@ const ChatScreenContent = () => {
                 return undefined;
             }
 
-            const subscription = BackHandler.addEventListener('hardwareBackPress', () => (
-                isGenerationBusy
+            const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+                if (actionPanel) {
+                    setActionPanel(null);
+                    return true;
+                }
+                return isGenerationBusy
                     ? true
                     : handleAndroidBackNavigation({
                         canGoBack: router.canGoBack(),
                         onGoBack: () => {
                             router.back();
                         },
-                    })
-            ));
+                    });
+            });
 
             return () => {
                 subscription.remove();
             };
-        }, [isGenerationBusy, router]),
+        }, [actionPanel, isGenerationBusy, router]),
     );
 
     useEffect(() => {
@@ -3578,55 +3589,89 @@ const ChatScreenContent = () => {
             />
 
             <Box testID="chat-document-controls-region" style={{ paddingTop: headerInset }}>
-                <Box className="px-4 py-2 gap-2">
-                    {comparisonController.comparison ? (
+                {comparisonController.comparison ? (
+                    <ScrollView className="max-h-96 mx-3 my-1" nestedScrollEnabled>
                         <ChatComparisonPanel comparison={comparisonController.comparison}
                             onStop={(index) => { void comparisonController.stop(index); }}
                             onChoose={comparisonController.choose} onClose={comparisonController.close} />
-                    ) : (
-                        <>
-                            <Button size="sm" action="secondary" testID="chat-compare-two-answers"
-                                disabled={Boolean(comparisonReason) || isInputDisabled || isTtsQaBusy || speechCleanupPending || Boolean(speechPreview)}
-                                onPress={() => { void comparisonController.start().catch((error) => {
-                                    showAlertForError('common.actionFailed', 'ChatScreen.compare', error);
-                                }); }}>
-                                <ButtonText>{t('comparison.title')}</ButtonText>
-                            </Button>
-                            <Text colorRole="secondary" className="text-xs">
-                                {t(comparisonReason ? `comparison.${comparisonReason}` : 'comparison.compatibility')}
-                            </Text>
-                        </>
-                    )}
-                    <Button size="sm" action="secondary" testID="chat-speech-preview"
-                        disabled={isGenerationBusy || isTtsQaBusy || speechCleanupPending || Boolean(speechUiError === 'storage_failed')}
-                        onPress={() => openSpeechPreview()}>
-                        <ButtonText>{t('tts.title')}</ButtonText>
-                    </Button>
-                    {speechUiError ? <Text colorRole="danger" accessibilityLiveRegion="polite">{t('tts.errors.' + speechUiError)}</Text> : null}
-                </Box>
-                <ChatToolsControl settings={toolSettings}
-                    disabled={isModelSelectionPending || isPreparingRetrieval || (isGenerationBusy && !toolSettings.enabled)}
-                    onChange={(next) => {
-                        if (activeThread) useChatStore.getState().updateThreadToolSettings(activeThread.id, next);
-                        else setDraftToolSettings({ owner: draftParametersOwner, settings: next });
-                    }} />
+                    </ScrollView>
+                ) : (
+                    <ChatActionBar
+                        panel={actionPanel}
+                        toolsEnabled={toolSettings.enabled}
+                        documentMode={retrievalSettings.rerank ? `${retrievalSettings.mode}+rerank` : retrievalSettings.mode}
+                        compareDisabled={isInputDisabled || isTtsQaBusy || speechCleanupPending || Boolean(speechPreview)}
+                        speechDisabled={isGenerationBusy || isTtsQaBusy || speechCleanupPending || speechUiError === 'storage_failed'}
+                        onCompare={() => {
+                            Keyboard.dismiss();
+                            if (comparisonReason) {
+                                setActionPanel(actionPanel === 'comparison' ? null : 'comparison');
+                                return;
+                            }
+                            setActionPanel(null);
+                            void comparisonController.start().catch((error) => {
+                                showAlertForError('common.actionFailed', 'ChatScreen.compare', error);
+                            });
+                        }}
+                        onSpeak={() => {
+                            Keyboard.dismiss();
+                            setActionPanel(null);
+                            openSpeechPreview();
+                        }}
+                        onTools={() => {
+                            Keyboard.dismiss();
+                            setActionPanel(actionPanel === 'tools' ? null : 'tools');
+                        }}
+                        onDocuments={() => {
+                            Keyboard.dismiss();
+                            if (actionPanel !== 'documents' && activeThread && useChatStore.getState().activeThreadId === activeThread.id) {
+                                void refreshDocumentRetrievalPreparationMetadata(activeThread.id);
+                            }
+                            setActionPanel(actionPanel === 'documents' ? null : 'documents');
+                        }}
+                    />
+                )}
+                {actionPanel === 'comparison' && comparisonReason ? (
+                    <Text colorRole="secondary" className="mx-4 mb-2 text-sm" accessibilityLiveRegion="polite">
+                        {t(`comparison.${comparisonReason}`)}
+                    </Text>
+                ) : null}
+                {speechUiError ? <Text className="mx-4 mb-2" colorRole="danger" accessibilityLiveRegion="polite">{t('tts.errors.' + speechUiError)}</Text> : null}
+                {actionPanel === 'tools' ? (
+                    <ScrollView className="max-h-64" keyboardShouldPersistTaps="handled">
+                        <ChatToolsControl settings={toolSettings}
+                            disabled={isModelSelectionPending || isPreparingRetrieval || (isGenerationBusy && !toolSettings.enabled)}
+                            onChange={(next) => {
+                                const chatState = useChatStore.getState();
+                                try {
+                                    if (activeThread) {
+                                        if (chatState.activeThreadId === activeThread.id) chatState.updateThreadToolSettings(activeThread.id, next);
+                                    } else if (chatState.activeThreadId === null && chatState.newThreadRevision === newThreadRevision) {
+                                        setDraftToolSettings({ owner: draftParametersOwner, settings: next });
+                                    }
+                                } catch (error) {
+                                    showAlertForError('common.actionFailed', 'ChatScreen.toolSettings', error);
+                                }
+                            }} />
+                    </ScrollView>
+                ) : null}
                 <ChatDocumentRetrievalControl key={activeThread?.id ?? draftParametersOwner}
+                    toolbarExpanded={actionPanel === 'documents'}
                     settings={retrievalSettings} disabled={isGenerationBusy || isModelSelectionPending}
                     embeddingModelName={embeddingModel?.name} rerankerModelName={rerankerModel?.name}
                     documents={retrievalDocuments} actualMode={retrievalStatus.lastSearch?.actualMode}
                     fallbackReason={retrievalStatus.lastSearch?.fallbackReason}
                     cacheFailures={retrievalStatus.cacheFailures}
-                    onExpand={() => {
-                        if (activeThread && useChatStore.getState().activeThreadId === activeThread.id) {
-                            void refreshDocumentRetrievalPreparationMetadata(activeThread.id);
-                        }
-                    }}
                     onChange={(next) => {
                         const chatState = useChatStore.getState();
-                        if (activeThread) {
-                            if (chatState.activeThreadId === activeThread.id) chatState.updateThreadDocumentRetrieval(activeThread.id, next);
-                        } else if (chatState.activeThreadId === null && chatState.newThreadRevision === newThreadRevision) {
-                            setDraftRetrievalSettings({ owner: draftParametersOwner, settings: next });
+                        try {
+                            if (activeThread) {
+                                if (chatState.activeThreadId === activeThread.id) chatState.updateThreadDocumentRetrieval(activeThread.id, next);
+                            } else if (chatState.activeThreadId === null && chatState.newThreadRevision === newThreadRevision) {
+                                setDraftRetrievalSettings({ owner: draftParametersOwner, settings: next });
+                            }
+                        } catch (error) {
+                            showAlertForError('common.actionFailed', 'ChatScreen.documentRetrieval', error);
                         }
                     }}
                     onPrepare={(attachmentId) => {

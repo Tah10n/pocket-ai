@@ -43,6 +43,7 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
   onControlsContentOffsetChange,
 }) => {
   const { t } = useTranslation();
+  const searchPlaceholder = t(activeTab === 'downloaded' ? 'models.searchDownloadedPlaceholder' : 'models.searchPlaceholder');
   const floatingHeaderInset = useFloatingHeaderInset();
   const hasFloatingControls = Boolean(floatingControls);
   const handleControlsBaseLayout = useCallback((event: LayoutChangeEvent) => {
@@ -128,8 +129,8 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
               embedded
               className="flex-1 border-0 bg-transparent dark:bg-transparent"
               style={styles.transparentInlineInput}
-              accessibilityLabel={t('models.searchPlaceholder')}
-              placeholder={t('models.searchPlaceholder')}
+              accessibilityLabel={searchPlaceholder}
+              placeholder={searchPlaceholder}
               value={searchQuery}
               onChangeText={onSearchChange}
               leadingAccessory={<MaterialSymbols colorRole="tertiary" name="search" size="sm" className=" " />}

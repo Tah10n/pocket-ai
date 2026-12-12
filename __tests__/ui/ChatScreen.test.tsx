@@ -1310,6 +1310,21 @@ describe('ChatScreen', () => {
     } finally { presetSpy.mockRestore(); }
   });
 
+  it('keeps the conversation clear and opens only one set of chat controls at a time', () => {
+    const view = render(React.createElement(ChatScreen));
+    expect(view.queryByTestId('chat-tools-toggle')).toBeNull();
+    expect(view.queryByTestId('chat-retrieval-details')).toBeNull();
+    fireEvent.press(view.getByTestId('chat-tools-expand'));
+    expect(view.getByTestId('chat-tools-expand').props.accessibilityState.expanded).toBe(true);
+    expect(view.getByTestId('chat-tools-toggle').props.accessibilityState.checked).toBe(false);
+    fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+    expect(view.queryByTestId('chat-tools-toggle')).toBeNull();
+    expect(view.getByTestId('chat-retrieval-details')).toBeTruthy();
+    fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+    expect(view.queryByTestId('chat-retrieval-details')).toBeNull();
+    expect(view.getByTestId('chat-retrieval-expand').props.accessibilityState.expanded).toBe(false);
+  });
+
   it('keeps document retrieval lexical for existing chats and scopes explicit new-chat options to their draft', async () => {
     const view = render(React.createElement(ChatScreen));
     fireEvent.press(view.getByTestId('chat-retrieval-expand'));
@@ -1365,7 +1380,10 @@ describe('ChatScreen', () => {
         preparation: { phase: 'preparing', attachmentId: 'doc-1', processed: 2, total: 4 },
       }); });
       expect(view.getByTestId('document-preparation-progress-doc-1').props.accessibilityValue.now).toBe(50);
-      fireEvent.press(view.getByTestId('document-preparation-cancel-doc-1'));
+      fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+      expect(view.queryByTestId('chat-retrieval-details')).toBeNull();
+      fireEvent.press(view.getByTestId('chat-retrieval-cancel-active'));
+      fireEvent.press(view.getByTestId('chat-retrieval-expand'));
       expect(cancel).toHaveBeenCalledWith('thread-1');
       await act(async () => { status.updateDocumentRetrievalStatus('thread-1', {
         preparation: { phase: 'cancelling', attachmentId: 'doc-1', processed: 2, total: 4 },
@@ -3040,7 +3058,12 @@ describe('ChatScreen', () => {
         });
       });
 
+      fireEvent.press(getByTestId('chat-tools-expand'));
+      expect(getByTestId('chat-tools-expand').props.accessibilityState.expanded).toBe(true);
+      expect(dismissKeyboardSpy).toHaveBeenCalledTimes(1);
+      dismissKeyboardSpy.mockClear();
       act(emitKeyboardShow);
+      expect(getByTestId('chat-tools-expand').props.accessibilityState.expanded).toBe(false);
       expect(getByTestId('model-warmup-banner-container').props.style.bottom)
         .toBeGreaterThan(hiddenKeyboardBannerBottom);
 

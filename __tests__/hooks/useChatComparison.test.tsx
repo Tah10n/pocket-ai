@@ -117,6 +117,28 @@ describe('ephemeral two-answer comparison through the real history store', () =>
     unmount();
   });
 
+  it('keeps only the error code for a failed slot and allows choosing its successful sibling', async () => {
+    const { result, unmount } = renderHook(() => useChatComparison());
+    const before = useChatStore.getState().threads[threadId];
+    let run!: Promise<void>;
+    act(() => { run = result.current.start(); });
+    await act(async () => {
+      pending.resolve([
+        { status: 'error', error: new Error('out of memory in /private/model.gguf') },
+        { status: 'success', result: { content: 'Usable answer' } },
+      ]);
+      await run;
+    });
+    expect(result.current.comparison?.errorCode).toBeUndefined();
+    expect(result.current.comparison?.variants[0]).toMatchObject({ state: 'error', errorCode: 'model_memory_insufficient' });
+    expect(JSON.stringify(result.current.comparison)).not.toContain('/private/model.gguf');
+    act(() => { result.current.choose(0); });
+    expect(useChatStore.getState().threads[threadId]).toBe(before);
+    act(() => { result.current.choose(1); });
+    expect(useChatStore.getState().threads[threadId].messages.at(-1)?.content).toBe('Usable answer');
+    unmount();
+  });
+
   it('close preserves old history and keeps native ownership until true settlement', async () => {
     const { result, unmount } = renderHook(() => useChatComparison());
     const before = useChatStore.getState().threads[threadId];

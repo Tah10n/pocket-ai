@@ -422,6 +422,12 @@
     "body": "Этот маршрут зарезервирован для компактных модальных экранов, которые должны наследовать общую тему, типографику и навигационный chrome."
   },
   "chat": {
+    "actions": {
+      "compare": "Сравнить",
+      "speech": "Озвучить",
+      "tools": "Функции",
+      "documents": "Документы"
+    },
     "retrieval": {
       "title": "Поиск в документах",
       "controls": "Параметры поиска",
@@ -942,7 +948,7 @@
     "privacyDisclosuresDescription": "Показывает, что остается на устройстве, когда нужен интернет и какие элементы управления доступны.",
     "resources": "Хранилище и ресурсы",
     "memoryTitle": "Память (RAM)",
-    "memoryDescription": "RAM Android с отдельным показом памяти приложения.",
+    "memoryDescription": "В доступную память входит кэш, который Android может освободить.",
     "memoryDescriptionFallback": "Только RAM процесса приложения. Общая RAM недоступна.",
     "memoryInUseOf": "Используется из {{total}}",
     "memoryAppUsage": "Память процесса приложения",
@@ -1105,6 +1111,9 @@
     "searchResults": "Результаты поиска",
     "searchPlaceholder": "Поиск по Hugging Face (GGUF)...",
     "clearSearch": "Очистить поиск",
+    "searchDownloadedPlaceholder": "Поиск по скачанным моделям",
+    "checkingCompatibility": "Проверяем размеры моделей и требования к памяти…",
+    "noMatchesOnLoadedPages": "На загруженных страницах совпадений нет.",
     "noResults": "Модели не найдены",
     "loadFailed": "Не удалось загрузить модели",
     "sizeUnknown": "Неизвестно",

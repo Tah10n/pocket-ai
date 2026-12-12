@@ -265,7 +265,7 @@ describe('SettingsScreen', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('renders the Android system RAM variant with conservative available memory and app memory breakdown', async () => {
+  it('shows OS available RAM independently of the model budget and app usage', async () => {
     const { getAllByText, getByText, getByTestId, queryByText } = await renderScreen();
 
     expect(getByText('settings.memoryDescription')).toBeTruthy();
@@ -274,7 +274,9 @@ describe('SettingsScreen', () => {
     expect(getByText('settings.appFilesUsage')).toBeTruthy();
     expect(getAllByText('settings.free')).toHaveLength(1);
     expect(getByText('settings.available')).toBeTruthy();
-    expect(getByText('2.2 GB')).toBeTruthy();
+    expect(getByText('5.0 GB')).toBeTruthy();
+    expect(getByText('3.0 GB')).toBeTruthy();
+    expect(queryByText('2.2 GB')).toBeNull();
     expect(getByTestId('settings-memory-track')).toBeTruthy();
     expect(getByTestId('settings-memory-used-fill')).toBeTruthy();
     expect(getByTestId('settings-memory-app-fill')).toBeTruthy();
@@ -290,7 +292,30 @@ describe('SettingsScreen', () => {
     expect(queryByText(/·/)).toBeNull();
   });
 
-  it('falls back to raw available memory when the conservative budget is unavailable', async () => {
+  it('keeps reclaimable cache out of the used figure, percentage and meter', async () => {
+    mockDeviceMetricsResult.metrics.ram = {
+      ...createSystemRamMetrics(),
+      totalBytes: 7_600_000_000,
+      freeBytes: 120_000_000,
+      usedBytes: 7_480_000_000,
+      usedPercentage: 98.42,
+      availableBytes: 2_900_000_000,
+      appUsedBytes: 684_000_000,
+    };
+
+    const { getByText, queryByText, getByTestId } = await renderScreen();
+
+    expect(getByText('4.7 GB')).toBeTruthy();
+    expect(getByText('2.9 GB')).toBeTruthy();
+    expect(getByText('684 MB')).toBeTruthy();
+    expect(getByText('62%')).toBeTruthy();
+    expect(queryByText('7.5 GB')).toBeNull();
+    expect(queryByText('98%')).toBeNull();
+    expect(parseFloat(flattenStyle(getByTestId('settings-memory-used-fill').props.style).width)).toBeCloseTo(61.84);
+    expect(flattenStyle(getByTestId('settings-memory-app-fill').props.style).width).toBe('9%');
+  });
+
+  it('shows OS available memory when the model budget is unavailable', async () => {
     mockDeviceMetricsResult = {
       metrics: {
         ram: {
@@ -307,6 +332,23 @@ describe('SettingsScreen', () => {
 
     expect(getByText('settings.available')).toBeTruthy();
     expect(getByText('3.0 GB')).toBeTruthy();
+  });
+
+  it.each([null, NaN, -1, 9_000_000_000])('falls back to the app when OS available RAM is invalid (%s)', async availableBytes => {
+    mockDeviceMetricsResult.metrics.ram = { ...createSystemRamMetrics(), availableBytes };
+    const { getByText, queryByTestId } = await renderScreen();
+
+    expect(getByText('settings.memoryDescriptionFallback')).toBeTruthy();
+    expect(queryByTestId('settings-memory-used-fill')).toBeNull();
+  });
+
+  it('keeps zero available RAM distinct from an unavailable reading', async () => {
+    mockDeviceMetricsResult.metrics.ram = { ...createSystemRamMetrics(), availableBytes: 0 };
+    const { getByText, getByTestId } = await renderScreen();
+
+    expect(getByText('100%')).toBeTruthy();
+    expect(getByText('0 MB')).toBeTruthy();
+    expect(flattenStyle(getByTestId('settings-memory-used-fill').props.style).width).toBe('100%');
   });
 
   it('renders the process-only RAM fallback without fabricated free or busy system metrics', async () => {

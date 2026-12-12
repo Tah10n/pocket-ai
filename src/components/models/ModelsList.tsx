@@ -525,7 +525,12 @@ export const ModelsList = ({
   }, [displayModels]);
 
   const filteredModels = useMemo(() => {
+    const localQuery = activeTab === 'downloaded' ? searchQuery.trim().toLowerCase() : '';
     const filtered = displayModels.filter((model) => {
+      if (localQuery && !model.name.toLowerCase().includes(localQuery) && !model.id.toLowerCase().includes(localQuery)) {
+        return false;
+      }
+
       const filterModel = getCatalogFilterModelForVariantState(
         model,
         activeTab,
@@ -568,7 +573,7 @@ export const ModelsList = ({
     }
 
     return sortModels(filtered, sort);
-  }, [activeTab, displayModels, filters, selectedVariantIds, serverSort, sort]);
+  }, [activeTab, displayModels, filters, searchQuery, selectedVariantIds, serverSort, sort]);
 
   const handleCatalogScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (activeTab !== 'all' || dataSessionIdentity !== sessionIdentity) {
@@ -1000,29 +1005,58 @@ export const ModelsList = ({
     && !hasFilters
     && searchQuery.trim().length === 0;
 
-  const emptyState = useMemo(() => (
-    <Box className="flex-1 justify-center py-6">
-      <ScreenCard dashed padding="compact" className="items-center">
-        <Text colorRole="secondary" className="text-center text-base font-semibold  ">
-          {isEmptyDownloadedCatalog
-            ? t('models.emptyDownloadedTitle')
-            : t('models.noResults', 'No models found')}
-        </Text>
-        <Text colorRole="tertiary" className="mt-2 text-center text-sm  ">
-          {hasFilters
-            ? t('models.emptyFiltered')
-            : isEmptyDownloadedCatalog
-              ? t('models.emptyDownloadedHint')
-              : t('models.emptySearchHint')}
-        </Text>
-        {hasFilters ? (
-          <Button size="sm" className="mt-4" onPress={() => clearFilters(activeTab)}>
-            <ButtonText>{t('models.clearFilters')}</ButtonText>
-          </Button>
-        ) : null}
-      </ScreenCard>
-    </Box>
-  ), [activeTab, clearFilters, hasFilters, isEmptyDownloadedCatalog, t]);
+  const hasEmptyWarning = Boolean(warningMessage) && displayModels.length === 0;
+  const checkingCompatibility = activeTab === 'all'
+    && filteredModels.length === 0
+    && (filters.fitsInRamOnly || filters.sizeRanges.length > 0)
+    && displayModels.some((model) => model.sizeResolutionState === 'resolving');
+  const hasMorePages = activeTab === 'all' && hasMore && Boolean(nextCursor);
+  const isSearchingPages = loading || isRefreshing || isFetchingMore || isFilteredLoadMoreBatching;
+
+  const emptyState = useMemo(() => {
+    if (hasEmptyWarning) {
+      return null;
+    }
+
+    if (checkingCompatibility || isSearchingPages) {
+      return (
+        <Box className="items-center justify-center gap-2 py-6">
+          <Spinner size="small" />
+          <Text colorRole="secondary" accessibilityLiveRegion="polite" className="text-center text-sm">
+            {checkingCompatibility ? t('models.checkingCompatibility') : t('common.loading')}
+          </Text>
+        </Box>
+      );
+    }
+
+    return (
+      <Box className="flex-1 justify-center py-6">
+        <ScreenCard dashed padding="compact" className="items-center">
+          <Text colorRole="secondary" className="text-center text-base font-semibold">
+            {hasMorePages
+              ? t('models.noMatchesOnLoadedPages')
+              : isEmptyDownloadedCatalog
+                ? t('models.emptyDownloadedTitle')
+                : t('models.noResults', 'No models found')}
+          </Text>
+          {!hasMorePages ? (
+            <Text colorRole="tertiary" className="mt-2 text-center text-sm">
+              {hasFilters
+                ? t('models.emptyFiltered')
+                : isEmptyDownloadedCatalog
+                  ? t('models.emptyDownloadedHint')
+                  : t('models.emptySearchHint')}
+            </Text>
+          ) : null}
+          {hasFilters ? (
+            <Button size="sm" className="mt-4" onPress={() => clearFilters(activeTab)}>
+              <ButtonText>{t('models.clearFilters')}</ButtonText>
+            </Button>
+          ) : null}
+        </ScreenCard>
+      </Box>
+    );
+  }, [activeTab, checkingCompatibility, clearFilters, hasEmptyWarning, hasFilters, hasMorePages, isEmptyDownloadedCatalog, isSearchingPages, t]);
 
   const discoveryBanner = useMemo(() => {
     if (activeTab !== 'all' || discoveryMode !== 'guided') {
@@ -1215,6 +1249,11 @@ export const ModelsList = ({
       {warningMessage ? (
         <ScreenCard padding="compact" tone="warning">
           <Text colorRole="warning" className="text-sm  ">{warningMessage}</Text>
+          {hasEmptyWarning ? (
+            <Button action="secondary" size="sm" className="mt-2 self-start" onPress={handlePullToRefresh}>
+              <ButtonText>{t('common.retry')}</ButtonText>
+            </Button>
+          ) : null}
         </ScreenCard>
       ) : null}
     </ScreenStack>

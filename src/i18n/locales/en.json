@@ -420,6 +420,12 @@
     "body": "This route is reserved for compact modal interactions that should inherit the shared theme, typography, and navigation chrome."
   },
   "chat": {
+    "actions": {
+      "compare": "Compare",
+      "speech": "Read aloud",
+      "tools": "Tools",
+      "documents": "Documents"
+    },
     "retrieval": {
       "title": "Document search",
       "controls": "Search options",
@@ -932,7 +938,7 @@
     "privacyDisclosuresDescription": "See what stays on-device, when the network is used, and which controls are available.",
     "resources": "Storage & Resources",
     "memoryTitle": "Memory (RAM)",
-    "memoryDescription": "Android RAM usage with app memory shown separately.",
+    "memoryDescription": "Available memory includes cache that Android can free up.",
     "memoryDescriptionFallback": "App-process RAM only. Device-wide RAM is unavailable.",
     "memoryInUseOf": "In use out of {{total}}",
     "memoryAppUsage": "App process usage",
@@ -1091,6 +1097,9 @@
     "searchResults": "Search results",
     "searchPlaceholder": "Search Hugging Face (GGUF)...",
     "clearSearch": "Clear search",
+    "searchDownloadedPlaceholder": "Search downloaded models",
+    "checkingCompatibility": "Checking model sizes and memory requirements…",
+    "noMatchesOnLoadedPages": "No matches on the pages loaded so far.",
     "noResults": "No models found",
     "loadFailed": "Failed to load models",
     "sizeUnknown": "Unknown",

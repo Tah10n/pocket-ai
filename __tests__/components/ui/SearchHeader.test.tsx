@@ -100,6 +100,16 @@ jest.mock('../../../src/components/ui/MaterialSymbols', () => {
 });
 
 describe('SearchHeader', () => {
+  it('labels the downloaded search as local, including for screen readers', () => {
+    const { getByTestId } = render(
+      <SearchHeader searchQuery="" activeTab="downloaded" onTabChange={jest.fn()} onSearchChange={jest.fn()} />,
+    );
+    expect(getByTestId('models-search-input').props).toMatchObject({
+      accessibilityLabel: 'models.searchDownloadedPlaceholder',
+      placeholder: 'models.searchDownloadedPlaceholder',
+    });
+  });
+
   it('keeps only the title and storage action in the blurred header', () => {
     const androidContentBlurTargetRef = { current: null };
     const onControlsContentOffsetChange = jest.fn();

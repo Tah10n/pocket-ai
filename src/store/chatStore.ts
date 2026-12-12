@@ -1,5 +1,6 @@
 import { sanitizeLocalToolRun, sanitizeLocalToolSettings, type LocalToolSettings } from '../types/localTools';
 import { sanitizeDocumentRetrievalSettings, type DocumentRetrievalSettings } from '../types/documentRetrieval';
+import { clearDocumentSearchResult } from '../services/DocumentRetrievalStatus';
 import { hasAssistantTurnProgress } from '../utils/localTools';
 import { sanitizeAdvancedGenerationParameters, advancedGenerationIdentity } from '../utils/generationControls';
 import { create } from 'zustand';
@@ -3080,6 +3081,7 @@ export const useChatStore = create<ChatStoreState>()(
         },
 
         updateThreadDocumentRetrieval: (threadId, settings) => {
+          const before = get().threads[threadId];
           setWhenPrivateStorageWritable((state) => {
             const thread = state.threads[threadId];
             if (!thread || thread.status === 'generating' || getActiveBranchReplacementRuntime(thread)) return state;
@@ -3087,6 +3089,12 @@ export const useChatStore = create<ChatStoreState>()(
               ...thread, documentRetrieval: sanitizeDocumentRetrievalSettings(settings),
             }) }, inferenceRevision: state.inferenceRevision + 1 };
           });
+          const after = get().threads[threadId];
+          if (before && after && before !== after) {
+            const previous = sanitizeDocumentRetrievalSettings(before.documentRetrieval);
+            const current = sanitizeDocumentRetrievalSettings(after.documentRetrieval);
+            if (previous.mode !== current.mode || previous.rerank !== current.rerank) clearDocumentSearchResult(threadId);
+          }
         },
 
         updateThreadLoraSnapshot: (threadId, adapters) => {

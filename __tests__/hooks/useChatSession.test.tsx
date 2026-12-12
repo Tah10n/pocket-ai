@@ -78,7 +78,7 @@ import { DocumentIndexStore, documentIndexStore, type PrivateDocumentIndex } fro
 import * as documentRetrievalRuntime from '../../src/services/DocumentRetrievalRuntime';
 import { VERIFIED_RETRIEVAL_PROFILES } from '../../src/services/DocumentRetrievalProfiles';
 import { DOCUMENT_RETRIEVAL_LIMITS, type DocumentIndexIdentity } from '../../src/types/documentRetrieval';
-import { getDocumentRetrievalStatus } from '../../src/services/DocumentRetrievalStatus';
+import { getDocumentRetrievalStatus, updateDocumentRetrievalStatus } from '../../src/services/DocumentRetrievalStatus';
 
 function expectNoStreamingProgressArtifacts(threadId: string): void {
   expect(listChatStreamingProgressStorageKeys(storage).filter(
@@ -1005,6 +1005,123 @@ describe('useChatSession', () => {
       expect(messages).not.toContain('LEXICAL-DECOY');
     });
 
+    it.each(['follow-up', 'regenerate', 'edit'] as const)(
+      'allows Stop before retrieval finishes for a %s using existing documents', async action => {
+        const getSession = renderHookHarness();
+        await act(async () => {
+          await getSession()?.appendUserMessage('What is the renewal date?', {
+            documentAttachmentDrafts: [createCopiedDocumentDraft('hybrid-existing')],
+          });
+          if (action === 'edit') await getSession()?.appendUserMessage('How much is due?');
+        });
+        const thread = useChatStore.getState().getActiveThread()!;
+        const lastUserId = thread.messages.filter(message => message.role === 'user').at(-1)!.id;
+        act(() => { useChatStore.getState().updateThreadDocumentRetrieval(thread.id, { mode: 'hybrid', rerank: true }); });
+        const pending = createDeferred<documentRetrievalService.DocumentRetrievalResult>();
+        retrievalSpy.mockImplementationOnce(() => pending.promise);
+        let operation: Promise<void | boolean> | undefined;
+        let stopped: Promise<void> | undefined;
+        const cancelled = jest.fn();
+        await act(async () => {
+          operation = action === 'follow-up'
+            ? getSession()?.appendUserMessage('What is the renewal date?', { onPreparationCancelled: cancelled })
+            : action === 'regenerate' ? getSession()?.regenerateLastResponse()
+              : getSession()?.regenerateFromUserMessage(lastUserId, 'What is the renewal date?');
+        });
+        try {
+          await waitFor(() => expect(retrievalSpy).toHaveBeenCalledTimes(1));
+          expect(retrievalSpy.mock.calls[0][3].prepareMissing).toBe(true);
+          expect(getSession()?.isGenerating).toBe(false);
+          expect(getSession()?.isPreparingDocuments).toBe(true);
+          expect(getSession()?.hasPendingDocumentPreparation()).toBe(true);
+          await act(async () => { stopped = getSession()?.stopGeneration(); });
+          expect(retrievalSpy.mock.calls[0][3].signal.aborted).toBe(true);
+          expect(hasActiveChatGenerationWork()).toBe(true);
+        } finally {
+          await act(async () => {
+            pending.resolve({ candidates: [], actualMode: 'hybrid', preparedIndexes: new Map() });
+            await operation;
+            await stopped;
+          });
+        }
+        expect(useChatStore.getState().getActiveThread()?.messages).toEqual(thread.messages);
+        expect(cancelled).toHaveBeenCalledTimes(action === 'follow-up' ? 1 : 0);
+        expect(getSession()?.isPreparingDocuments).toBe(false);
+        expect(getSession()?.hasPendingDocumentPreparation()).toBe(false);
+        expect(hasActiveChatGenerationWork()).toBe(false);
+      },
+    );
+
+    it('keeps the previous search when a new document is cancelled during exact prompt counting', async () => {
+      const getSession = renderHookHarness();
+      await act(async () => { await getSession()?.appendUserMessage('What is the renewal date?', {
+        documentAttachmentDrafts: [createCopiedDocumentDraft('existing-status')],
+      }); });
+      const thread = useChatStore.getState().getActiveThread()!;
+      act(() => { useChatStore.getState().updateThreadDocumentRetrieval(thread.id, { mode: 'hybrid', rerank: true }); });
+      updateDocumentRetrievalStatus(thread.id, {
+        lastSearch: { actualMode: 'lexical', fallbackReason: 'model_unavailable' },
+        searchedAttachmentIds: ['existing-status'],
+      });
+      const previous = getDocumentRetrievalStatus(thread.id);
+      const count = createDeferred<number>();
+      const counter = llmEngineService.countPromptTokens as jest.Mock;
+      counter.mockClear().mockImplementation(() => count.promise);
+      let send: Promise<void> | undefined;
+      await act(async () => { send = getSession()?.appendUserMessage('When is the fee due?', {
+        documentAttachmentDrafts: [createCopiedDocumentDraft('uncommitted-status')],
+      }); });
+      try {
+        await waitFor(() => expect(counter).toHaveBeenCalled());
+        expect(retrievalSpy.mock.calls[0][3].deferSearchStatus).toBe(true);
+        expect(getDocumentRetrievalStatus(thread.id)).toEqual(previous);
+      } finally {
+        await act(async () => {
+          const stopped = getSession()?.stopGeneration();
+          count.resolve(500);
+          await send;
+          await stopped;
+        });
+      }
+      expect(getDocumentRetrievalStatus(thread.id)).toEqual(previous);
+      expect(useChatStore.getState().getActiveThread()?.messages).toEqual(thread.messages);
+    });
+
+    it('clears stale search results on mode changes and legacy or overview requests', async () => {
+      const getSession = renderHookHarness();
+      await act(async () => { await getSession()?.appendUserMessage('What is the renewal date?', {
+        documentAttachmentDrafts: [createCopiedDocumentDraft('status-existing')],
+      }); });
+      const thread = useChatStore.getState().getActiveThread()!;
+      const setHybrid = (enabled: boolean) => act(() => {
+        useChatStore.getState().updateThreadDocumentRetrieval(thread.id,
+          { mode: enabled ? 'hybrid' : 'lexical', rerank: enabled });
+      });
+      const setStaleSearch = () => updateDocumentRetrievalStatus(thread.id, {
+        lastSearch: { actualMode: 'hybrid', fallbackReason: 'native_failed' },
+        cacheFailures: [{ attachmentId: 'status-existing', reason: 'quota_exceeded' }],
+        preparation: { phase: 'ready', processed: 4, total: 4 },
+      });
+      const assertCleared = () => {
+        const status = getDocumentRetrievalStatus(thread.id);
+        expect(status.lastSearch).toBeUndefined();
+        expect(status.cacheFailures ?? []).toEqual([]);
+        expect(status.preparation?.phase).toBe('ready');
+      };
+      setHybrid(true);
+      setStaleSearch();
+      setHybrid(false);
+      assertCleared();
+      setStaleSearch();
+      await act(async () => { await getSession()?.appendUserMessage('When is the renewal?'); });
+      assertCleared();
+      setHybrid(true);
+      setStaleSearch();
+      await act(async () => { await getSession()?.appendUserMessage('summarize the document'); });
+      assertCleared();
+      expect(retrievalSpy).not.toHaveBeenCalled();
+    });
+
     it('waits for an aborted retrieval to drain without committing a message, vectors or answer', async () => {
       const pending = createDeferred<documentRetrievalService.DocumentRetrievalResult>();
       retrievalSpy.mockImplementation(() => pending.promise);
@@ -1866,6 +1983,7 @@ describe('useChatSession', () => {
         pending.resolve({ content: '', text: '<raw protocol>', tokens_predicted: 0, tool_calls: [], interrupted: true });
         await replacement;
       });
+      if (operation === 'branch') await expect(replacement).resolves.toBe(false);
       expect(useChatStore.getState().getThread(original.id)?.messages).toEqual(originalMessages);
       expect(readPersistedThreadRecord(original.id).thread?.messages).toEqual(originalMessages);
     });

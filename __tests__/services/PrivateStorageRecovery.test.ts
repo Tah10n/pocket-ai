@@ -14,11 +14,14 @@ import { llmEngineService } from '../../src/services/LLMEngineService';
 import { documentSessionContextCache } from '../../src/services/DocumentSessionContextCache';
 import { referenceVoiceStore } from '../../src/services/ReferenceVoiceStore';
 import { cleanupPreparedAudioAfterDrain } from '../../src/services/AudioPreparationService';
+import { audioRecordingService } from '../../src/services/AudioRecordingService';
 
 jest.mock('../../src/services/TtsService', () => ({
   ttsService: { cancelAndClear: jest.fn(async () => undefined) },
 }));
-jest.mock('../../src/services/AudioRecordingService', () => ({ audioRecordingService: { cancelAndClear: jest.fn(async () => undefined) } }));
+jest.mock('../../src/services/AudioRecordingService', () => ({ audioRecordingService: {
+  cancelAndClear: jest.fn(async () => undefined), cleanupCold: jest.fn(async () => undefined),
+} }));
 jest.mock('../../src/services/AudioSamplePreviewService', () => ({ audioSamplePreviewService: { stop: jest.fn(async () => undefined) } }));
 jest.mock('../../src/services/AudioPreparationService', () => ({ cleanupPreparedAudioAfterDrain: jest.fn(async () => undefined) }));
 
@@ -53,6 +56,7 @@ describe('PrivateStorageRecovery', () => {
     jest.restoreAllMocks();
     jest.mocked(ttsService.cancelAndClear).mockReset().mockResolvedValue(undefined);
     jest.mocked(cleanupPreparedAudioAfterDrain).mockReset().mockResolvedValue(undefined);
+    jest.mocked(audioRecordingService.cleanupCold).mockReset().mockResolvedValue(undefined);
     jest.spyOn(registry, 'preserveExistingModelFilesForPrivateStorageReset').mockResolvedValue([]);
     jest.spyOn(chatAttachmentStorageService, 'deleteAllAttachmentFilesForPrivateStorageReset').mockResolvedValue(undefined);
     jest.spyOn(referenceVoiceStore, 'cleanupCold').mockResolvedValue(undefined);
@@ -73,6 +77,15 @@ describe('PrivateStorageRecovery', () => {
       },
     });
     registry.invalidatePrivateStorageRuntimeState();
+  });
+
+  it('keeps private storage blocked if an orphaned recording cannot be deleted', async () => {
+    jest.mocked(audioRecordingService.cleanupCold).mockRejectedValueOnce(new Error('cleanup failed'));
+    const wipe = jest.spyOn(privateStorage, 'resetPrivateAppStorageAfterConfirmation');
+    await expect(resetPrivateAppStorageAndRuntimeStateAfterConfirmation()).resolves.toMatchObject({
+      status: 'blocked', reason: 'reset_failed',
+    });
+    expect(wipe).not.toHaveBeenCalled();
   });
 
   it('keeps reset health blocked when prepared audio cleanup cannot confirm plaintext deletion', async () => {

@@ -112,6 +112,47 @@ it('waits for a late materialization write and removes its plaintext before rele
   expect(FileSystem.deleteAsync).toHaveBeenCalledWith(writtenUri, { idempotent: true });
 });
 
+it.each(['delete', 'reset'])('retries a failed plaintext release on %s after the consumer has gone', async operation => {
+  const { storage } = privateStore();
+  const store = new ReferenceVoiceStore(() => storage);
+  const voice = await store.save(sample);
+  const lease = store.acquire(voice.id);
+  const { uri } = await lease.materialize();
+  jest.mocked(FileSystem.deleteAsync).mockRejectedValueOnce(new Error('busy'));
+  await expect(lease.release()).rejects.toThrow('busy');
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: false, isDirectory: false, uri });
+  if (operation === 'reset') {
+    store.invalidate();
+    await store.drainForPrivateReset();
+  } else {
+    await store.delete(voice.id);
+  }
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(2);
+  expect(FileSystem.deleteAsync).toHaveBeenLastCalledWith(uri, { idempotent: true });
+  await lease.release();
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(2);
+});
+
+it('rejects an unconfirmed deletion instead of hanging a concurrent reset, and allows retry', async () => {
+  const { storage } = privateStore();
+  const store = new ReferenceVoiceStore(() => storage);
+  const voice = await store.save(sample);
+  const lease = store.acquire(voice.id);
+  const { uri } = await lease.materialize();
+  store.invalidate();
+  const reset = store.drainForPrivateReset();
+  await Promise.resolve();
+  expect(FileSystem.deleteAsync).not.toHaveBeenCalled();
+  // getInfoAsync keeps reporting that the copy still exists after deletion.
+  await Promise.all([
+    expect(reset).rejects.toMatchObject({ code: 'storage_failed' }),
+    expect(lease.release()).rejects.toMatchObject({ code: 'storage_failed' }),
+  ]);
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: false, isDirectory: false, uri });
+  await store.drainForPrivateReset();
+  expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(3);
+});
+
 it('private reset invalidates a late save and drains it without publishing a resurrected record', async () => {
   const { data, storage } = privateStore();
   const store = new ReferenceVoiceStore(() => storage);

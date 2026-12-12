@@ -22,6 +22,7 @@ export interface AudioRecordingSheetProps {
   onCleanupFailure?: () => void;
 }
 let sheetSequence = 0;
+const capturePhases = ['requesting-permission', 'preparing', 'starting', 'recording'];
 
 function recordingTime(durationMillis: number): string {
   const seconds = Math.floor(Number.isFinite(durationMillis) ? Math.max(0, durationMillis) / 1000 : 0);
@@ -41,6 +42,7 @@ export function AudioRecordingSheet({ ownerKey, purpose, isCurrent, onAttach, on
   const mounted = useRef(true);
   const current = useRef(true);
   const generation = useRef(0);
+  const captureGeneration = useRef(0);
   const activeWork = useRef<Promise<void> | null>(null);
   const controller = useRef<AbortController | null>(null);
   const prepared = useRef<PreparedAudio | null>(null);
@@ -55,19 +57,24 @@ export function AudioRecordingSheet({ ownerKey, purpose, isCurrent, onAttach, on
   const source = ownsRecording ? recorder.recording : undefined;
   const phase = ownsRecording ? recorder.phase : 'idle';
 
-  const flowCurrent = useCallback(() => current.current && mounted.current && AppState.currentState === 'active'
-    && currentCheck.current?.() !== false, []);
+  // Backgrounding cancels UI actions, but the same sheet still owns the interrupted take.
+  const ownsFlow = useCallback(() => current.current && mounted.current && currentCheck.current?.() !== false, []);
+  const flowCurrent = useCallback(() => AppState.currentState === 'active' && ownsFlow(), [ownsFlow]);
   const clear = useCallback((): Promise<void> => {
     current.current = false;
     ++generation.current;
     controller.current?.abort();
     if (cleanup.current) return cleanup.current;
     const work = (async () => {
-      // The current predicate already invalidates pending capture. Retain its file until preprocessing drains.
+      // Tombstone queued native starts immediately. A ready file, on the other hand,
+      // must outlive any preview, preparation or attachment copy that is reading it.
+      const state = audioRecordingService.getState();
+      const cancelCapture = state.ownerKey === nativeOwnerKey && capturePhases.includes(state.phase);
+      if (cancelCapture) await audioRecordingService.cancelAndClear(nativeOwnerKey);
       await audioSamplePreviewService.stop(nativeOwnerKey);
       try { await activeWork.current; } catch { /* The action's sanitized failure is already shown. */ }
       if (prepared.current) { await discardPreparedAudio(prepared.current); prepared.current = null; }
-      await audioRecordingService.cancelAndClear(nativeOwnerKey);
+      if (!cancelCapture) await audioRecordingService.cancelAndClear(nativeOwnerKey);
     })();
     cleanup.current = work;
     void work.catch(() => {
@@ -136,11 +143,16 @@ export function AudioRecordingSheet({ ownerKey, purpose, isCurrent, onAttach, on
     await audioSamplePreviewService.stop();
     check(captured);
     previewRequested.current = false;
-    await audioRecordingService.start({ ownerKey: nativeOwnerKey, purpose, isCurrent: () => captured === generation.current && flowCurrent() });
+    const take = ++captureGeneration.current;
+    await audioRecordingService.start({ ownerKey: nativeOwnerKey, purpose,
+      isCurrent: () => take === captureGeneration.current && ownsFlow() });
   };
   const stopRecording = () => {
+    const state = audioRecordingService.getState();
+    if (state.ownerKey !== nativeOwnerKey || !capturePhases.includes(state.phase)) return;
     if (activeWork.current) {
       ++generation.current;
+      if (state.phase !== 'recording') ++captureGeneration.current;
       controller.current?.abort();
       void audioRecordingService.stop().catch(() => { if (mounted.current) setError('stop_failed'); });
       return;
@@ -156,7 +168,7 @@ export function AudioRecordingSheet({ ownerKey, purpose, isCurrent, onAttach, on
     void clear().then(onClose, () => { cleanupFailure.current?.(); onClose(); });
   };
   const ready = phase === 'ready' && Boolean(source);
-  const captureActive = ['requesting-permission', 'preparing', 'recording', 'starting'].includes(phase);
+  const captureActive = capturePhases.includes(phase);
   const finalizing = phase === 'finalizing';
   const previewActive = previewRequested.current && ['playing', 'starting'].includes(preview.phase);
   const displayedError = error ?? (ownsRecording ? recorder.errorCode : undefined);

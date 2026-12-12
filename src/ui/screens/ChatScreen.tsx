@@ -1102,6 +1102,7 @@ const ChatScreenContent = () => {
         isGenerating,
         isStoppingGeneration,
         isPreparingDocuments,
+        hasPendingDocumentPreparation,
         shouldOfferSummary,
         truncatedMessageCount,
         appendUserMessage,
@@ -1557,14 +1558,17 @@ const ChatScreenContent = () => {
         onAudioCleanupFailure: onSpeechCleanupFailure,
     });
     const [recordingOwner, setRecordingOwner] = useState<string | null>(null);
+    const recordingDisabledReason = speechUiError === 'storage_failed'
+        ? 'audioRecording.errors.storage_failed'
+        : speechCleanupPending ? 'audioRecording.cleanupPending' : undefined;
     useEffect(() => {
         if (!isScreenFocused || (recordingOwner && recordingOwner !== mediaAttachmentOwnerKey)) setRecordingOwner(null);
     }, [isScreenFocused, mediaAttachmentOwnerKey, recordingOwner]);
     const openAudioRecording = useCallback(() => {
-        if (audioAttachmentsEnabled && !speechCleanupFailed.current && !speechCleanupPending) {
+        if (audioAttachmentsEnabled && !speechCleanupFailed.current && !recordingDisabledReason) {
             setRecordingOwner(mediaAttachmentOwnerKey);
         }
-    }, [audioAttachmentsEnabled, mediaAttachmentOwnerKey, speechCleanupPending]);
+    }, [audioAttachmentsEnabled, mediaAttachmentOwnerKey, recordingDisabledReason]);
     const retainedRegenerateAttachments = pendingRegenerateMessage?.attachments ?? [];
     const canSendRetainedRegenerateAttachments = retainedRegenerateAttachments.length > 0
         && !isInputDisabled
@@ -2837,10 +2841,17 @@ const ChatScreenContent = () => {
                 setComposerDraft('');
 
                 try {
-                    if (hasRetainedAttachments) {
-                        await regenerateFromUserMessage(targetMessage.messageId, content, { multimodalReadiness });
-                    } else {
-                        await regenerateFromUserMessage(targetMessage.messageId, content);
+                    const accepted = hasRetainedAttachments
+                        ? await regenerateFromUserMessage(targetMessage.messageId, content, { multimodalReadiness })
+                        : await regenerateFromUserMessage(targetMessage.messageId, content);
+                    if (accepted === false) {
+                        const current = useChatStore.getState().getActiveThread();
+                        if (current?.id === activeThreadId && current.messages.some(message => (
+                            message.id === targetMessage.messageId && message.content === targetMessage.originalContent
+                        ))) {
+                            setPendingRegenerateMessage(targetMessage);
+                            setComposerDraft(content);
+                        }
                     }
                 } catch (error) {
                     setPendingRegenerateMessage(targetMessage);
@@ -2980,6 +2991,15 @@ const ChatScreenContent = () => {
                             );
                         },
                         onPreparationCancelled: () => {
+                            const current = useChatStore.getState();
+                            if (current.activeThreadId !== activeThreadId
+                                || (!activeThreadId && current.newThreadRevision !== newThreadRevision)) {
+                                // Only the original conversation can receive a cancelled draft.
+                                if (attachmentDrafts.length) imageAttachmentDrafts.discardDrafts(attachmentDrafts, 'cancelled send after chat change');
+                                if (documentDrafts.length) documentAttachmentDrafts.discardDrafts(documentDrafts, 'cancelled send after chat change');
+                                if (mediaDrafts.length) mediaAttachmentDrafts.discardDrafts(mediaDrafts, 'cancelled send after chat change');
+                                return;
+                            }
                             setComposerDraft(content);
                             restoreAttachmentDraftsForRetry(attachmentDrafts);
                             restoreDocumentDraftsForRetry(documentDrafts);
@@ -3172,7 +3192,7 @@ const ChatScreenContent = () => {
                 autoModelLoadTargetKeyRef.current = null;
                 performanceMonitor.incrementCounter('chat.modelSelection.invalidated');
                 setPendingModelSelection(null);
-                if (documentPreparationInFlightRef.current) {
+                if (documentPreparationInFlightRef.current || hasPendingDocumentPreparation()) {
                     // A tab or route transition must invalidate document preparation before its
                     // late native result can be attached to whichever conversation becomes active.
                     void stopGeneration().catch(() => {
@@ -3180,7 +3200,7 @@ const ChatScreenContent = () => {
                     });
                 }
             };
-        }, [stopGeneration]),
+        }, [hasPendingDocumentPreparation, stopGeneration]),
     );
 
     useEffect(() => {
@@ -3315,15 +3335,15 @@ const ChatScreenContent = () => {
     }, [activeThreadId, currentChatActiveModelId, pendingModelSelection]);
 
     useEffect(() => {
+        if (!isScreenFocused) {
+            if (Platform.OS === 'android') resetAndroidKeyboardState();
+            return;
+        }
         if (Platform.OS !== 'android') {
             const show = Keyboard.addListener('keyboardWillShow', () => setActionPanel(null));
             return () => show.remove();
         }
 
-        if (!isScreenFocused) {
-            resetAndroidKeyboardState();
-            return;
-        }
         baseWindowHeightRef.current = Dimensions.get('window').height;
 
         const dimensionsSubscription = Dimensions.addEventListener('change', ({ window }) => {
@@ -3907,6 +3927,7 @@ const ChatScreenContent = () => {
                                 onAttachDocuments={handleAttachDocuments}
                                 onAttachAudio={mediaAttachmentDrafts.attachAudio}
                                 onRecordAudio={openAudioRecording}
+                                recordingDisabledReason={recordingDisabledReason}
                                 onRemoveAttachmentDraft={imageAttachmentDrafts.removeDraft}
                                 onRemoveDocumentAttachmentDraft={documentAttachmentDrafts.removeDraft}
                                 onRemoveMediaAttachmentDraft={mediaAttachmentDrafts.removeDraft}
@@ -3956,6 +3977,7 @@ const ChatScreenContent = () => {
                                 onAttachDocuments={handleAttachDocuments}
                                 onAttachAudio={mediaAttachmentDrafts.attachAudio}
                                 onRecordAudio={openAudioRecording}
+                                recordingDisabledReason={recordingDisabledReason}
                                 onRemoveAttachmentDraft={imageAttachmentDrafts.removeDraft}
                                 onRemoveDocumentAttachmentDraft={documentAttachmentDrafts.removeDraft}
                                 onRemoveMediaAttachmentDraft={mediaAttachmentDrafts.removeDraft}

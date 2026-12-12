@@ -57,7 +57,11 @@ export interface TemporaryReferenceSource {
   isCurrent(): boolean;
   release(): Promise<void>;
 }
-interface OwnedLease { readonly drained: Promise<void>; invalidate(): void; releaseTemporary?: () => Promise<void> }
+interface OwnedLease {
+  invalidate(): void;
+  waitForRelease(): Promise<void>;
+  releaseTemporary?: () => Promise<void>;
+}
 
 function parseManifest(raw: string | undefined, id: string): VoiceManifest | null {
   if (!raw || raw.length > 4096) return null;
@@ -177,7 +181,8 @@ export class ReferenceVoiceStore {
     let releaseWork: Promise<void> | null = null;
     const isCurrent = () => !invalidated && !released && epoch === this.epoch && !options.signal?.aborted;
     const check = () => { assertPrivateStorageWritable(); options.assertCurrent?.(); if (!isCurrent()) throw new ReferenceVoiceError('cancelled'); };
-    const owned: OwnedLease = { drained: new Promise(resolve => { finishDrain = resolve; }), invalidate: () => { invalidated = true; },
+    const drained = new Promise<void>(resolve => { finishDrain = resolve; });
+    const owned: OwnedLease = { waitForRelease: () => drained, invalidate: () => { invalidated = true; },
       releaseTemporary: () => release() };
     const owners = new Set([owned]);
     this.leases.set(id, owners);
@@ -317,8 +322,14 @@ export class ReferenceVoiceStore {
     let uri: string | null = null;
     let work: Promise<{ uri: string; release(): Promise<void> }> | null = null;
     let releaseWork: Promise<void> | null = null;
-    let finishDrain!: () => void;
-    const owned: OwnedLease = { drained: new Promise(resolve => { finishDrain = resolve; }), invalidate: () => { invalidated = true; } };
+    // Deletion must wait until the consumer has stopped reading the plaintext.
+    // Its first filesystem cleanup can fail after the consumer has already gone.
+    let finishConsumer!: () => void;
+    const consumerFinished = new Promise<void>(resolve => { finishConsumer = resolve; });
+    const owned: OwnedLease = {
+      invalidate: () => { invalidated = true; },
+      waitForRelease: async () => { await consumerFinished; await release(); },
+    };
     const owners = this.leases.get(id) ?? new Set<OwnedLease>();
     owners.add(owned);
     this.leases.set(id, owners);
@@ -338,10 +349,12 @@ export class ReferenceVoiceStore {
         released = true;
         owners.delete(owned);
         if (!owners.size) this.leases.delete(id);
-        finishDrain();
       })();
       releaseWork = operation;
-      void operation.catch(() => { if (releaseWork === operation) releaseWork = null; });
+      void operation.then(finishConsumer, () => {
+        if (releaseWork === operation) releaseWork = null;
+        finishConsumer();
+      });
       return operation;
     };
     const materialize = (): Promise<{ uri: string; release(): Promise<void> }> => {
@@ -389,7 +402,7 @@ export class ReferenceVoiceStore {
     if (this.state.selectedVoiceId === id || storage.getString(SELECTION_KEY) === id) storage.remove(SELECTION_KEY);
     this.publish({ voices: this.state.voices.filter(voice => voice.id !== id),
       selectedVoiceId: this.state.selectedVoiceId === id ? null : this.state.selectedVoiceId });
-    await Promise.all(Array.from(this.leases.get(id) ?? [], lease => lease.drained));
+    await Promise.all(Array.from(this.leases.get(id) ?? [], lease => lease.waitForRelease()));
     assertPrivateStorageWritable();
     for (const key of storage.getAllKeys()) if (key.startsWith(`${PREFIX}${id}:`)) storage.remove(key);
     this.deleted.delete(id);
@@ -405,7 +418,7 @@ export class ReferenceVoiceStore {
     await Promise.all([consumersDrained, this.activeSaveDrain]);
     await Promise.all(Array.from(this.leases.values()).flatMap(owners => Array.from(owners,
       owner => owner.releaseTemporary?.())));
-    await Promise.all(Array.from(this.leases.values()).flatMap(owners => Array.from(owners, owner => owner.drained)));
+    await Promise.all(Array.from(this.leases.values()).flatMap(owners => Array.from(owners, owner => owner.waitForRelease())));
   }
   resetRuntime(): void { this.invalidate(); this.deleted.clear(); }
   async cleanupCold(): Promise<void> {

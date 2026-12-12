@@ -626,6 +626,8 @@ for (const recorder of require('./expo-audio-recorder-55.0.18')) {
   const upgrade = previous.upgrade;
   previous.acceptedAfter = previous.after;
   previous.recorderUpgrade = recorder.transform;
+  previous.previousRecorder = recorder.previousRecorder;
+  previous.upgradeRecorder = recorder.upgradeRecorder;
   previous.after = recorder.after;
   previous.transform = text => recorder.transform(transform(text));
   if (upgrade) previous.upgrade = text => recorder.transform(upgrade(text));
@@ -641,9 +643,12 @@ function prepare(packageRoot) {
     const original = normalize(fs.readFileSync(target, 'utf8'));
     const originalHash = hash(original);
     if (originalHash === patch.after) return { target, text: original, changed: false, file: patch.file };
-    if (originalHash !== patch.before && originalHash !== patch.legacyAfter && originalHash !== patch.acceptedAfter) throw new Error(`expo-audio patch source hash mismatch: ${patch.file}`);
-    const updated = originalHash === patch.acceptedAfter ? patch.recorderUpgrade(original)
-      : originalHash === patch.legacyAfter ? patch.upgrade(original) : patch.transform(original);
+    const transform = originalHash === patch.before ? patch.transform
+      : originalHash === patch.legacyAfter ? patch.upgrade
+      : originalHash === patch.acceptedAfter ? patch.recorderUpgrade
+      : originalHash === patch.previousRecorder ? patch.upgradeRecorder : undefined;
+    if (!transform) throw new Error(`expo-audio patch source hash mismatch: ${patch.file}`);
+    const updated = transform(original);
     if (hash(updated) !== patch.after) throw new Error(`expo-audio patch result hash mismatch: ${patch.file}`);
     return { target, text: updated, changed: true, file: patch.file };
   });

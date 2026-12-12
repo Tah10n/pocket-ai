@@ -67,6 +67,7 @@ export async function stopPrivateRuntimeWorkForStorageBlocked(): Promise<void> {
     stopActiveChatGenerationForPrivateStorageBlocked(),
   ]));
   await documentSessionContextCache.clearAll();
+  await audioRecordingService.cleanupCold();
   await cleanupPreparedAudioAfterDrain();
   await referenceVoiceStore.cleanupCold();
 }
@@ -87,6 +88,7 @@ export async function resetPrivateAppStorageAndRuntimeStateAfterConfirmation(): 
   try {
     await referenceVoiceStore.drainForPrivateReset(consumersDrained);
     await documentSessionContextCache.clearAll();
+    await audioRecordingService.cleanupCold();
     await cleanupPreparedAudioAfterDrain();
     await referenceVoiceStore.cleanupCold();
   } catch {

@@ -118,10 +118,14 @@ export async function publishPreparedDocumentIndexes(
     current();
     if (result.publishedAttachmentIds.length || result.cacheFailures.length) {
       const settledIds = new Set([...result.publishedAttachmentIds, ...result.cacheFailures.map(item => item.attachmentId)]);
-      updateDocumentRetrievalStatus(threadId, { cacheFailures: [
-        ...(getDocumentRetrievalStatus(threadId).cacheFailures ?? []).filter(item => !settledIds.has(item.attachmentId)),
-        ...result.cacheFailures,
-      ] });
+      const { preparation, cacheFailures = [] } = getDocumentRetrievalStatus(threadId);
+      const replacedFailure = preparation?.attachmentId
+        && (preparation.phase === 'cancelled' || preparation.phase === 'error')
+        && result.publishedAttachmentIds.includes(preparation.attachmentId);
+      updateDocumentRetrievalStatus(threadId, {
+        ...(replacedFailure ? { preparation: undefined } : {}),
+        cacheFailures: [...cacheFailures.filter(item => !settledIds.has(item.attachmentId)), ...result.cacheFailures],
+      });
     }
     return result;
   } finally {
@@ -135,6 +139,8 @@ export interface DocumentRetrievalOptions extends RetrievalRuntimeOptions {
   prepareMissing: boolean;
   /** An explicit prepare action indexes documents without inventing a search query. */
   preparationOnly?: boolean;
+  /** Chat publishes search feedback only after the corresponding message or branch commits. */
+  deferSearchStatus?: boolean;
   /** Only the chat preparation transaction may authorize its not-yet-committed drafts. */
   assertProvisionalEntryCurrent?: (entry: DocumentRetrievalEntry) => void;
   onProgress?: (progress: { attachmentId: string; processed: number; totalStructuralChunks: number }) => void;
@@ -175,10 +181,14 @@ export async function retrieveDocumentCandidates(
     canonicalFormat: entry.result.canonicalFormat, chunks: entry.result.chunks,
   })));
   check();
-  const baseline: DocumentRetrievalResult = { candidates: lexical.slice(0, LIMITS.candidateCount), actualMode: 'lexical', preparedIndexes: new Map() };
+  const baseline: DocumentRetrievalResult = {
+    candidates: distributeDocumentCandidates(lexical, LIMITS.candidateCount),
+    actualMode: 'lexical', preparedIndexes: new Map(),
+  };
   const report = (result: DocumentRetrievalResult): DocumentRetrievalResult => {
-    if (options.threadId && !options.preparationOnly) updateDocumentRetrievalStatus(options.threadId, {
+    if (options.threadId && !options.preparationOnly && !options.deferSearchStatus) updateDocumentRetrievalStatus(options.threadId, {
       lastSearch: { actualMode: result.actualMode, fallbackReason: result.fallbackReason },
+      searchedAttachmentIds: entries.map(entry => entry.attachment.id),
       cacheFailures: result.cacheFailures ?? [],
     });
     return result;

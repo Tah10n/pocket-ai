@@ -1,4 +1,5 @@
 import { searchAttachedDocuments } from '../../src/services/DocumentToolSearch';
+import { LOCAL_TOOL_LIMITS, utf8Bytes } from '../../src/services/LocalToolLimits';
 import type { ChatAttachment } from '../../src/types/attachments';
 import type { DocumentRetrievalSettings } from '../../src/types/documentRetrieval';
 import * as retrievalService from '../../src/services/DocumentRetrievalService';
@@ -52,6 +53,70 @@ describe('DocumentToolSearch', () => {
   });
   it('returns an empty result when no lexical terms match', async () => {
     expect(await searchAttachedDocuments('absent', undefined, context())).toMatchObject({ matches: [] });
+  });
+  it('marks an incomplete search even when no chunk from the truncated source matched', async () => {
+    mockProcess.mockResolvedValue({ ...result(), truncated: true });
+    expect(await searchAttachedDocuments('absent', ['doc'], context())).toEqual({ untrusted: true, matches: [], truncated: true });
+  });
+  it.each(['a'.repeat(1320), 'ﬃ'.repeat(1320), 'e\u0301'.repeat(1320), '😀'.repeat(1320)])(
+    'includes a late normalized match and reports the exact original UTF-16 range (case %#)', async prefix => {
+      const text = prefix + ' ＯﬃＣＥ ' + '😀'.repeat(1400);
+      mockProcess.mockResolvedValue(result(text));
+      const response = await searchAttachedDocuments('office', ['doc'], context());
+      expect(response.truncated).toBe(true);
+      expect(response.matches).toHaveLength(1);
+      const match = response.matches[0] as { text: string; sourceStart: number; sourceEnd: number };
+      expect(match.text).toContain('ＯﬃＣＥ');
+      expect(Array.from(match.text)).toHaveLength(LOCAL_TOOL_LIMITS.documentExcerptCharacters);
+      expect(match.text).not.toMatch(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/u);
+      expect(text.slice(match.sourceStart - 50, match.sourceEnd - 50)).toEqual(match.text);
+    },
+  );
+  it('keeps page locators but never uses subchunk offsets as source coordinates', async () => {
+    const chunk = { index: 7, pageNumber: 3, text: 'sample '.repeat(200) + 'target' };
+    jest.spyOn(retrievalService, 'retrieveDocumentCandidates').mockResolvedValueOnce({
+      candidates: [{ attachmentId: 'doc', start: 30, end: 30 + chunk.text.length, chunk }],
+      actualMode: 'lexical', fallbackReason: 'model_unavailable', preparedIndexes: new Map(),
+    });
+    mockState.threads.thread.documentRetrieval = { mode: 'hybrid', rerank: false };
+    const response = await searchAttachedDocuments('target', ['doc'], context());
+    expect(response).toEqual({ untrusted: true, retrievalMode: 'lexical', fallbackReason: 'model_unavailable',
+      truncated: true, matches: [{ documentId: 'doc', chunkIndex: 7, pageNumber: 3, text: expect.stringContaining('target') }] });
+  });
+  it('reserves a matching source before the chunk ceiling and shares the byte budget across ranked excerpts', async () => {
+    mockState.threads.thread.messages[0].attachments.push({ ...attachment, id: 'other', localUri: 'file:///documents/chat-attachments/other.txt' });
+    const text = '😀'.repeat(1320) + ' target';
+    const parsed = result(text);
+    mockProcess.mockResolvedValueOnce({ ...parsed, chunks: Array.from({ length: 4 }, (_, index) => ({ ...parsed.chunks[0], index })) })
+      .mockResolvedValueOnce({ ...parsed, attachmentId: 'other' });
+    const response = await searchAttachedDocuments('target', undefined, context());
+    expect(response.truncated).toBe(true);
+    expect(response.matches).toMatchObject([
+      { documentId: 'doc', chunkIndex: 0 }, { documentId: 'doc', chunkIndex: 1 },
+      { documentId: 'doc', chunkIndex: 2 }, { documentId: 'other', chunkIndex: 7 },
+    ]);
+    for (const match of response.matches) {
+      expect(match).toMatchObject({ text: expect.stringContaining('target'), sourceEnd: 50 + text.length });
+    }
+    expect(utf8Bytes(JSON.stringify({ ok: true, result: response }))).toBeLessThanOrEqual(LOCAL_TOOL_LIMITS.resultBytes);
+  });
+  it('removes redundant hits before a distinct source when sheet names exhaust the byte budget', async () => {
+    mockState.threads.thread.messages[0].attachments.push({ ...attachment, id: 'other', localUri: 'file:///documents/chat-attachments/other.txt' });
+    mockProcess.mockResolvedValueOnce(result()).mockResolvedValueOnce({ ...result(), attachmentId: 'other' });
+    const sheetName = '漢'.repeat(400);
+    const candidates = ['doc', 'doc', 'doc', 'other'].map((attachmentId, index) => ({
+      attachmentId, chunk: { index, sheetName, text: '😀'.repeat(1000) + ' target' },
+    }));
+    jest.spyOn(retrievalService, 'retrieveDocumentCandidates').mockResolvedValueOnce({
+      candidates, actualMode: 'hybrid', preparedIndexes: new Map(),
+    });
+    mockState.threads.thread.documentRetrieval = { mode: 'hybrid', rerank: false };
+    const response = await searchAttachedDocuments('target', undefined, context());
+    expect(response.truncated).toBe(true);
+    expect(response.matches).toMatchObject([
+      { documentId: 'doc', chunkIndex: 0 }, { documentId: 'doc', chunkIndex: 1 }, { documentId: 'other', sheetName },
+    ]);
+    expect(utf8Bytes(JSON.stringify({ ok: true, result: response }))).toBeLessThanOrEqual(LOCAL_TOOL_LIMITS.resultBytes);
   });
   it('returns a semantic source without shared words and forwards the genuine retained run owner', async () => {
     const parsed = result('Passengers may reserve assistance a day before departure.');

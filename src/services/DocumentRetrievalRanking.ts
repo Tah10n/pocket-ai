@@ -19,11 +19,8 @@ export function fuseDocumentCandidates(
 ): DocumentRetrievalCandidate[] {
   const fused = new Map<string, { candidate: DocumentRetrievalCandidate; score: number; order: number }>();
   for (const list of [lexical, semantic]) {
-    const seen = new Set<string>();
-    list.slice(0, LIMITS.candidateCount).forEach((candidate, position) => {
+    distributeDocumentCandidates(list, LIMITS.candidateCount).forEach((candidate, position) => {
       const id = key(candidate);
-      if (seen.has(id)) return;
-      seen.add(id);
       const existing = fused.get(id);
       if (existing) {
         existing.score += 1 / (60 + position + 1);
@@ -33,8 +30,8 @@ export function fuseDocumentCandidates(
       else fused.set(id, { candidate, score: 1 / (60 + position + 1), order: fused.size });
     });
   }
-  return [...fused.values()].sort((a, b) => b.score - a.score || a.order - b.order)
-    .slice(0, LIMITS.candidateCount).map(value => value.candidate);
+  return distributeDocumentCandidates([...fused.values()].sort((a, b) => b.score - a.score || a.order - b.order)
+    .map(value => value.candidate), LIMITS.candidateCount);
 }
 
 export function semanticDocumentCandidates(
@@ -54,8 +51,8 @@ export function semanticDocumentCandidates(
       if (!existing || score > existing.score) best.set(id, { candidate, score, order: existing?.order ?? best.size });
     }
   }
-  return [...best.values()].sort((a, b) => b.score - a.score || a.order - b.order)
-    .slice(0, LIMITS.candidateCount).map(value => value.candidate);
+  return distributeDocumentCandidates([...best.values()].sort((a, b) => b.score - a.score || a.order - b.order)
+    .map(value => value.candidate), LIMITS.candidateCount);
 }
 
 /** Validate native IDs against the original candidate list before applying any native ordering. */
@@ -75,22 +72,28 @@ export function mapDocumentRerankResults(
   return ranked.sort((a, b) => b.score - a.score || a.index - b.index).map(result => result.candidate);
 }
 
-/** Reserve one source per document before spending remaining slots in relevance order. */
-export function distributeDocumentCandidates(
-  candidates: readonly DocumentRetrievalCandidate[], limit: number,
-): DocumentRetrievalCandidate[] {
+/** Reserve one slot per source, then keep the remaining best hits without changing their relative ranks. */
+export function distributeDocumentCandidates<T extends DocumentRetrievalCandidate>(
+  candidates: readonly T[], limit: number,
+): T[] {
   const budget = Math.max(0, Math.min(LIMITS.candidateCount, Math.floor(limit)));
+  const documents = new Set<string>();
   const chosen = new Set<string>();
-  const firstByDocument = new Map<string, DocumentRetrievalCandidate>();
-  for (const candidate of candidates) if (!firstByDocument.has(candidate.attachmentId)) firstByDocument.set(candidate.attachmentId, candidate);
-  const selected: DocumentRetrievalCandidate[] = [];
-  for (const candidate of [...firstByDocument.values(), ...candidates]) {
-    if (selected.length >= budget) break;
-    if (chosen.has(key(candidate))) continue;
+  const positions: number[] = [];
+  for (let i = 0; i < candidates.length && positions.length < budget; i++) {
+    const candidate = candidates[i];
+    if (documents.has(candidate.attachmentId)) continue;
+    documents.add(candidate.attachmentId);
     chosen.add(key(candidate));
-    selected.push(candidate);
+    positions.push(i);
   }
-  return selected;
+  for (let i = 0; i < candidates.length && positions.length < budget; i++) {
+    const id = key(candidates[i]);
+    if (chosen.has(id)) continue;
+    chosen.add(id);
+    positions.push(i);
+  }
+  return positions.sort((a, b) => a - b).map(i => candidates[i]);
 }
 
 /** Every piece is checked with the loaded embedding tokenizer and required prefix/specials. */

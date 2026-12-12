@@ -107,13 +107,15 @@ export function getDocumentRetrievalPreparationDocuments(threadId: string): Docu
         && identity.runtimeIdentity === getDocumentRetrievalRuntimeIdentity(profile) ? 'ready' : 'stale';
     } catch { status = 'error'; issue = 'ownership_changed'; }
     if (!profile) issue = selected ? 'profile_unverified' : 'model_unavailable';
-    if (progress?.attachmentId === attachment.id) {
+    const showProgress = progress?.attachmentId === attachment.id
+      && (status !== 'ready' || progress.phase === 'preparing' || progress.phase === 'cancelling');
+    if (showProgress) {
       if (progress.phase === 'preparing' || progress.phase === 'cancelling') status = 'preparing';
       if (progress.phase === 'error') { status = 'error'; issue = progress.reason; }
       if (progress.phase === 'cancelled') status = 'cancelled';
     }
     return { attachmentId: attachment.id, displayName: attachment.displayName ?? attachment.fileName, status,
-      ...(progress?.attachmentId === attachment.id ? { processed: progress.processed, total: progress.total } : {}), issue };
+      ...(showProgress ? { processed: progress.processed, total: progress.total } : {}), issue };
   });
 }
 
@@ -121,7 +123,10 @@ export function cancelDocumentRetrievalPreparation(threadId: string): void {
   if (active?.threadId !== threadId) return;
   active.controller.abort();
   const previous = getDocumentRetrievalStatus(threadId).preparation;
-  if (previous) updateDocumentRetrievalStatus(threadId, { preparation: { ...previous, phase: 'cancelling' } });
+  // The owner remains active while releasing files after a terminal result.
+  if (previous?.phase === 'preparing') {
+    updateDocumentRetrievalStatus(threadId, { preparation: { ...previous, phase: 'cancelling' } });
+  }
 }
 
 /** Private reset waits for real native and document release, rather than dropping the job. */
@@ -140,8 +145,15 @@ function recordPreparationFailure(
   try {
     // A removed chat or reset must not regain a late UI record.
     if (isPrivateStorageWritable() && useChatStore.getState().getThread(threadId)) {
+      const failedAttachment = previous?.attachmentId ?? attachmentId;
+      if (failedAttachment && !getOwnedRetrievalDocuments(threadId).some(item => item.id === failedAttachment)) {
+        if (previous?.phase === 'preparing' || previous?.phase === 'cancelling') {
+          updateDocumentRetrievalStatus(threadId, { preparation: undefined });
+        }
+        return;
+      }
       updateDocumentRetrievalStatus(threadId, { preparation: {
-        ...previous, attachmentId: previous?.attachmentId ?? attachmentId,
+        ...previous, attachmentId: failedAttachment,
         phase: reason === 'cancelled' ? 'cancelled' : 'error', reason,
         processed: previous?.processed ?? 0, total: previous?.total ?? 0,
       } });
@@ -190,6 +202,10 @@ export async function prepareDocumentRetrieval(threadId: string, attachmentIds?:
     try {
       unsubscribe = useChatStore.subscribe(() => { try { check(); } catch { controller.abort(); } });
       check();
+      if (attachmentIds?.length) {
+        const owned = new Set(getOwnedRetrievalDocuments(threadId).map(document => document.id));
+        if (attachmentIds.some(id => !owned.has(id))) throw new DocumentRetrievalError('ownership_changed');
+      }
       documentIndexStore.reconcile();
       updateDocumentRetrievalStatus(threadId, { preparation: { phase: 'preparing', attachmentId: attachmentIds?.[0], processed: 0, total: 0 } });
       hasRecordedPreparation = true;
@@ -200,9 +216,13 @@ export async function prepareDocumentRetrieval(threadId: string, attachmentIds?:
       const result = await retrieveDocumentCandidates('', loaded.entries, { mode: 'hybrid', rerank: false }, {
         threadId, signal: controller.signal, assertCurrent: check, assertSelectionCurrent: checkSelection,
         prepareMissing: true, preparationOnly: true,
-        onProgress: progress => updateDocumentRetrievalStatus(threadId, { preparation: {
-          phase: 'preparing', attachmentId: progress.attachmentId, processed: progress.processed, total: progress.totalStructuralChunks,
-        } }),
+        onProgress: progress => {
+          if (active?.controller !== controller || controller.signal.aborted
+            || getDocumentRetrievalStatus(threadId).preparation?.phase !== 'preparing') return;
+          updateDocumentRetrievalStatus(threadId, { preparation: {
+            phase: 'preparing', attachmentId: progress.attachmentId, processed: progress.processed, total: progress.totalStructuralChunks,
+          } });
+        },
       });
       check();
       if (result.fallbackReason) throw new DocumentRetrievalError(result.fallbackReason);

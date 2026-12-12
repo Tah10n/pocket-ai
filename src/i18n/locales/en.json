@@ -1571,6 +1571,7 @@
     },
     "cancel": "Cancel recording",
     "cancelHint": "Close and discard this recording. Nothing is attached.",
+    "cleanupPending": "Finishing audio cleanup. Recording will be available shortly.",
     "chatHint": "Record a short message, then listen or attach it.",
     "referenceHint": "Record a clear sample to use as a voice.",
     "limit": "Up to {{seconds}} seconds",

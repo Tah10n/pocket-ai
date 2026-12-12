@@ -104,6 +104,22 @@ it('shows native Starting separately and Stop invalidates a pending real recorde
   await act(async () => { start.resolve(); });
 });
 
+it('cancels a queued native start synchronously when the sheet closes', async () => {
+  const start = deferred<void>();
+  jest.mocked(audioRecordingService.start).mockImplementationOnce(() => { emit('starting'); return start.promise; });
+  const options = props();
+  const view = render(<AudioRecordingSheet {...options} />);
+  fireEvent.press(view.getByTestId('audio-record'));
+  await waitFor(() => expect(audioRecordingService.start).toHaveBeenCalled());
+  const request = jest.mocked(audioRecordingService.start).mock.calls[0][0];
+  fireEvent.press(view.getByTestId('audio-record-discard'));
+  expect(request.isCurrent?.()).toBe(false);
+  expect(audioRecordingService.cancelAndClear).toHaveBeenCalledWith(request.ownerKey);
+  expect(options.onClose).not.toHaveBeenCalled();
+  await act(async () => { start.resolve(); });
+  await waitFor(() => expect(options.onClose).toHaveBeenCalled());
+});
+
 it('waits for actual Stop/finalization before preparation, then Preview and Attach remain explicit', async () => {
   const stopped = deferred<RecordedAudio | null>();
   jest.mocked(audioRecordingService.stop).mockReturnValue(stopped.promise);

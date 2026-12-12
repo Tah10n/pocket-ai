@@ -31,6 +31,7 @@ import { stopPrivateRuntimeWorkForStorageBlocked } from './PrivateStorageRecover
 import { ttsService } from './TtsService';
 import { referenceVoiceStore } from './ReferenceVoiceStore';
 import { cleanupColdPreparedAudio } from './AudioPreparationService';
+import { audioRecordingService } from './AudioRecordingService';
 import { EngineStatus } from '../types/models';
 import { isHighConfidenceLikelyOomMemoryFit } from '../utils/modelMemoryFitState';
 import { safeJoinModelPath } from '../utils/safeFilePath';
@@ -522,6 +523,7 @@ export async function bootstrapAppCritical(): Promise<BootstrapCriticalResult> {
     try { await ttsService.cleanupCold(); } catch { /* Sanitized failure remains in TTS state. */ }
     try { await referenceVoiceStore.cleanupCold(); } catch { /* A later reference action fails closed on leftover files. */ }
     try { await cleanupColdPreparedAudio(); } catch { /* Audio preparation retains a fail-closed cleanup error. */ }
+    try { await audioRecordingService.cleanupCold(); } catch { /* Failed source cleanup blocks new recordings only. */ }
     const encryptionSpan = performanceMonitor.startSpan('bootstrap.initializePrivateStorageEncryption');
     try {
       const currentStorageHealth = getPrivateStorageHealthSnapshot();

@@ -154,6 +154,7 @@ let lastChatHeaderProps: any = null;
 let lastChatInputBarProps: any = null;
 let mockIsStoppingGeneration = false;
 let mockIsPreparingDocuments = false;
+const mockHasPendingDocumentPreparation = () => mockIsPreparingDocuments;
 const mockStartNewChat = jest.fn(() => {
   require('../../src/store/chatStore').useChatStore.getState().setActiveThread(null);
 });
@@ -644,6 +645,7 @@ jest.mock('../../src/hooks/useChatSession', () => ({
     isGenerating: require('../../src/store/chatStore').useChatStore.getState().getActiveThread()?.status === 'generating',
     isStoppingGeneration: mockIsStoppingGeneration,
     isPreparingDocuments: mockIsPreparingDocuments,
+    hasPendingDocumentPreparation: mockHasPendingDocumentPreparation,
     shouldOfferSummary: Boolean(
       require('../../src/store/chatStore').useChatStore
         .getState()
@@ -1325,6 +1327,69 @@ describe('ChatScreen', () => {
     fireEvent.press(view.getByTestId('chat-retrieval-expand'));
     expect(view.queryByTestId('chat-retrieval-details')).toBeNull();
     expect(view.getByTestId('chat-retrieval-expand').props.accessibilityState.expanded).toBe(false);
+  });
+
+  it('only closes the iOS document panel for a keyboard opened on the focused chat', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'ios' });
+    const navigation = jest.requireMock('@react-navigation/native');
+    navigation.__setIsFocused(true);
+    const listeners = new Set<() => void>();
+    const keyboard = jest.spyOn(Keyboard, 'addListener').mockImplementation((event, handler) => {
+      const show = () => handler({} as never);
+      if (event === 'keyboardWillShow') listeners.add(show);
+      return { remove: () => { listeners.delete(show); } } as ReturnType<typeof Keyboard.addListener>;
+    });
+    try {
+      const view = render(React.createElement(ChatScreen));
+      fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+      navigation.__setIsFocused(false);
+      view.rerender(React.createElement(ChatScreen));
+      act(() => listeners.forEach(show => show()));
+      navigation.__setIsFocused(true);
+      view.rerender(React.createElement(ChatScreen));
+      expect(view.getByTestId('chat-retrieval-details')).toBeTruthy();
+      act(() => listeners.forEach(show => show()));
+      expect(view.queryByTestId('chat-retrieval-details')).toBeNull();
+    } finally {
+      keyboard.mockRestore();
+      navigation.__setIsFocused(true);
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
+    }
+  });
+
+  it('reports pending and failed cleanup to the recorder even when the audio model is ready', async () => {
+    const { AppState } = require('react-native') as typeof import('react-native');
+    const { ttsService } = require('../../src/services/TtsService') as typeof import('../../src/services/TtsService');
+    const listeners = new Set<(next: import('react-native').AppStateStatus) => void>();
+    const events = jest.spyOn(AppState, 'addEventListener');
+    const sharedImplementation = events.getMockImplementation();
+    events.mockImplementation((_event, listener) => {
+      listeners.add(listener);
+      return { remove: () => { listeners.delete(listener); } };
+    });
+    const cleanup = createDeferred<void>();
+    const cancel = jest.spyOn(ttsService, 'cancelAndClear').mockReturnValue(cleanup.promise);
+    const projector = createVisionProjector();
+    registry.saveModels([createVisionModel({
+      chatModalities: ['text', 'audio'], selectedProjectorId: projector.id, projectorCandidates: [projector],
+      multimodalReadiness: {
+        modelId: 'author/model-q4', status: 'ready', projectorId: projector.id,
+        support: ['audio'], requestedSupport: ['audio'], checkedAt: 1,
+      },
+    })]);
+    try {
+      render(React.createElement(ChatScreen));
+      expect(lastChatInputBarProps.audioAttachmentsEnabled).toBe(true);
+      expect(lastChatInputBarProps.recordingDisabledReason).toBeUndefined();
+      act(() => listeners.forEach(listener => listener('background')));
+      expect(lastChatInputBarProps.recordingDisabledReason).toBe('audioRecording.cleanupPending');
+      await act(async () => { cleanup.reject(new Error('cleanup failed')); });
+      expect(lastChatInputBarProps.recordingDisabledReason).toBe('audioRecording.errors.storage_failed');
+    } finally {
+      events.mockRestore();
+      if (sharedImplementation) events.mockImplementation(sharedImplementation);
+      cancel.mockRestore();
+    }
   });
 
   it('keeps document retrieval lexical for existing chats and scopes explicit new-chat options to their draft', async () => {
@@ -4946,6 +5011,22 @@ describe('ChatScreen', () => {
     expect(mockRouterNavigate).not.toHaveBeenCalled();
   });
 
+  it('exposes Stop and cancels a pending search on existing documents when the screen loses focus', async () => {
+    const navigation = jest.requireMock('@react-navigation/native');
+    mockIsPreparingDocuments = true;
+    const view = render(React.createElement(ChatScreen));
+    try {
+      expect(lastChatInputBarProps.isSending).toBe(true);
+      expect(lastChatInputBarProps.onStopGeneration).toBe(mockStop);
+      navigation.__setIsFocused(false);
+      view.rerender(React.createElement(ChatScreen));
+      await waitFor(() => expect(mockStop).toHaveBeenCalledTimes(1));
+    } finally {
+      mockIsPreparingDocuments = false;
+      navigation.__setIsFocused(true);
+    }
+  });
+
   it('stops in-flight document preparation when the chat screen loses focus', async () => {
     const documentDraft: ChatDocumentAttachmentDraft = {
       id: 'blur-document',
@@ -5574,6 +5655,40 @@ describe('ChatScreen', () => {
 
     expect(lastChatHeaderProps.modelSelectable).toBe(true);
     expect(lastChatHeaderProps.canOpenModelSelector).toBe(false);
+  });
+
+  it('preserves the edit when Stop cancels preparation before replacement', async () => {
+    mockRegenerateFromUserMessage.mockResolvedValueOnce(false);
+    const view = render(React.createElement(ChatScreen));
+    fireEvent.press(view.getByTestId('regenerate-message-message-1'));
+    await act(async () => { await lastChatInputBarProps.onSendMessage('Keep this edit'); });
+    expect(view.getByText('chat.editEarlierMessage')).toBeTruthy();
+    expect(lastChatInputBarProps.draft).toBe('Keep this edit');
+  });
+
+  it('only restores a cancelled follow-up in the original conversation', async () => {
+    const view = render(React.createElement(ChatScreen));
+    const cancel = async () => {
+      mockAppendUserMessage.mockImplementationOnce(async (_content, options) => options?.onPreparationCancelled?.());
+      await lastChatInputBarProps.onSendMessage('Keep this question');
+    };
+    await act(cancel);
+    expect(lastChatInputBarProps.draft).toBe('Keep this question');
+    const gate = createDeferred<void>();
+    mockAppendUserMessage.mockImplementationOnce(async (_content, options) => {
+      await gate.promise;
+      options?.onPreparationCancelled?.();
+    });
+    let pending!: Promise<void>;
+    await act(async () => { pending = lastChatInputBarProps.onSendMessage('Previous chat'); });
+    await act(async () => { useChatStore.setState({ activeThreadId: null }); });
+    view.rerender(React.createElement(ChatScreen));
+    await act(async () => {
+      lastChatInputBarProps.onDraftChange('New chat');
+      gate.resolve();
+      await pending;
+    });
+    expect(lastChatInputBarProps.draft).toBe('New chat');
   });
 
   it('starts message-scoped regenerate flow from a user bubble', async () => {

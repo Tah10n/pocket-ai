@@ -89,6 +89,11 @@ jest.mock('../../src/services/ModelCatalogService', () => ({
 
 const mockStopPrivateRuntimeWorkForStorageBlocked = jest.fn();
 const mockCleanupColdTtsClips = jest.fn();
+const mockCleanupColdRecordings = jest.fn();
+
+jest.mock('../../src/services/AudioRecordingService', () => ({
+  audioRecordingService: { cleanupCold: () => mockCleanupColdRecordings() },
+}));
 
 jest.mock('../../src/services/TtsService', () => ({
   ttsService: { cleanupCold: (...args: unknown[]) => mockCleanupColdTtsClips(...args) },
@@ -196,6 +201,7 @@ describe('AppBootstrap', () => {
     (initializePrivateStorageEncryption as jest.Mock).mockResolvedValue(readyStorageHealth);
     mockStopPrivateRuntimeWorkForStorageBlocked.mockResolvedValue(undefined);
     mockCleanupColdTtsClips.mockReset().mockResolvedValue(undefined);
+    mockCleanupColdRecordings.mockReset().mockResolvedValue(undefined);
     mockRefreshHuggingFaceTokenState.mockResolvedValue({
       hasToken: false,
       updatedAt: 1_700_000_000_000,
@@ -353,11 +359,15 @@ describe('AppBootstrap', () => {
       expect(mockCleanupColdTtsClips.mock.invocationCallOrder[0]).toBeLessThan(
         (getPrivateStorageHealthSnapshot as jest.Mock).mock.invocationCallOrder[0],
       );
+      expect(mockCleanupColdRecordings.mock.invocationCallOrder[0]).toBeLessThan(
+        (getPrivateStorageHealthSnapshot as jest.Mock).mock.invocationCallOrder[0],
+      );
     } finally { finishCleanup(); await work; }
   });
 
   it('keeps text chat bootstrap available after sanitized cold speech cleanup failure', async () => {
     mockCleanupColdTtsClips.mockRejectedValueOnce(new Error('file:///private/tts-clips/clip.wav'));
+    mockCleanupColdRecordings.mockRejectedValueOnce(new Error('cleanup failed'));
     (getSettings as jest.Mock).mockReturnValue({ language: 'en', activePresetId: null,
       activeModelId: null, temperature: 0.7, topP: 0.9, maxTokens: 2048,
       theme: 'system', chatRetentionDays: null });

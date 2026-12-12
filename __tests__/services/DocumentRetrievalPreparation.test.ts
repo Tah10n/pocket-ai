@@ -193,6 +193,51 @@ describe('explicit document preparation ownership', () => {
     expect(mockListeners.size).toBe(0);
   });
 
+  it('rejects a late press on a removed document without blocking another preparation', async () => {
+    await expect(prepareDocumentRetrieval('thread', ['removed'])).rejects.toMatchObject({ code: 'ownership_changed' });
+    expect(getDocumentRetrievalStatus('thread').preparation).toBeUndefined();
+    expect(mockLoad).not.toHaveBeenCalled();
+    await prepareDocumentRetrieval('thread', ['doc']);
+    expect(getDocumentRetrievalStatus('thread').preparation?.phase).toBe('ready');
+  });
+
+  it('retires in-flight progress when only the attachment is removed', async () => {
+    const native = deferred<object>();
+    const started = deferred<void>();
+    mockRetrieve.mockImplementationOnce(() => { started.resolve(); return native.promise; });
+    const outcome = prepareDocumentRetrieval('thread', ['doc']).catch(error => error);
+    await started.promise;
+    mockState.thread!.messages[0].attachments = [];
+    mockState.inferenceRevision++;
+    mockListeners.forEach(listener => listener());
+    native.resolve({ candidates: [], preparedIndexes: new Map(), actualMode: 'lexical' });
+    expect(await outcome).toMatchObject({ code: 'cancelled' });
+    expect(getDocumentRetrievalStatus('thread').preparation).toBeUndefined();
+    expect(mockFinish).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['ready', 'error'] as const)('keeps a terminal %s result on blur during file release', async phase => {
+    const releasing = deferred<void>();
+    const release = deferred<void>();
+    mockRelease.mockImplementationOnce(() => { releasing.resolve(); return release.promise; });
+    if (phase === 'error') mockRetrieve.mockRejectedValueOnce(new Error('retrieval rejected'));
+    const outcome = prepareDocumentRetrieval('thread', ['doc']).catch(error => error);
+    await releasing.promise;
+    try {
+      expect(getDocumentRetrievalStatus('thread').preparation?.phase).toBe(phase);
+      cancelDocumentRetrievalPreparation('thread');
+      expect(getDocumentRetrievalStatus('thread').preparation?.phase).toBe(phase);
+      expect(mockFinish).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      await outcome;
+    }
+    expect(mockFinish).toHaveBeenCalledTimes(1);
+    expect(getDocumentRetrievalStatus('thread').preparation?.phase).toBe(phase);
+    await prepareDocumentRetrieval('thread', ['doc']);
+    expect(getDocumentRetrievalStatus('thread').preparation?.phase).toBe('ready');
+  });
+
   it('holds admission through cancellation until native settlement and retained-source release', async () => {
     const native = deferred<object>(); const release = deferred<void>(); const started = deferred<void>();
     mockRetrieve.mockImplementation(async () => { started.resolve(); return native.promise; });
@@ -224,6 +269,22 @@ describe('explicit document preparation ownership', () => {
     expect(await outcome).toMatchObject({ code: 'cancelled' });
     expect(getDocumentRetrievalStatus('thread')).toEqual({});
     expect(mockRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['cancelled', 'error'] as const)('prefers a verified index to an old %s result', phase => {
+    updateDocumentRetrievalStatus('thread', {
+      preparation: { phase, attachmentId: 'doc', processed: 2, total: 4, reason: 'native_failed' },
+    });
+    expect(getDocumentRetrievalPreparationDocuments('thread')[0].status).toBe(phase);
+    mockInspect.mockReturnValue(identity());
+    const item = getDocumentRetrievalPreparationDocuments('thread')[0];
+    expect(item.status).toBe('ready');
+    expect(item.issue).toBeUndefined();
+    expect(item.processed).toBeUndefined();
+    updateDocumentRetrievalStatus('thread', {
+      preparation: { phase: 'cancelling', attachmentId: 'doc', processed: 3, total: 4 },
+    });
+    expect(getDocumentRetrievalPreparationDocuments('thread')[0]).toMatchObject({ status: 'preparing', processed: 3 });
   });
 
   it('keeps a saved manifest ready only for the exact document, extraction and selected profile', () => {

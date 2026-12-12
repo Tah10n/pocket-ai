@@ -7,6 +7,15 @@ const replace = (text, before, after, count = 1) => {
   return text.split(before).join(after);
 };
 
+function releaseRecorderSession(text) {
+  // Reuse the player's guarded deactivation. A new owner may acquire the session
+  // before the delayed check runs, including another recorder still preparing.
+  text = replace(text, '        try recorder.disposeExplicit()\n',
+    '        try recorder.disposeExplicit()\n        self.deactivateSession()\n');
+  return replace(text, '$0.preventAutomaticResume && !$0.disposalStarted',
+    '$0.isRecording || ($0.preventAutomaticResume && !$0.disposalStarted)');
+}
+
 const statusType = 'RecorderState & { recordingRequestId: number; isFinished?: boolean; hasError?: boolean; interrupted?: boolean }';
 const upgrades = [
   ...['src/AudioModule.types.ts', 'build/AudioModule.types.d.ts'].map(file => ({
@@ -208,7 +217,9 @@ const upgrades = [
   func remove(_ recorder: AudioRecorder) {`),
   },
   {
-    file: 'ios/AudioModule.swift', after: '8ad196fe10027b6cb0a7d3e14d7f7b8941f887b3befade1b94384c4f5323d088',
+    file: 'ios/AudioModule.swift', after: '0839aa50f8e5c629e6d8b8d00ea38b21e43878eb7ef491cc17b00532c69d1113',
+    previousRecorder: '8ad196fe10027b6cb0a7d3e14d7f7b8941f887b3befade1b94384c4f5323d088',
+    upgradeRecorder: releaseRecorderSession,
     transform(text) {
       text = replace(text, '  private var allowsBackgroundRecording = false',
         '  private var allowsBackgroundRecording = false\n  private var captureForeground = true');
@@ -251,7 +262,7 @@ const upgrades = [
       // The Stage 6 deferred deactivation must not deactivate a recorder that acquired the next lease.
       text = replace(text, '      if !hasActivePlayers && !hasActivePlaylists {',
         '      if !hasActivePlayers && !hasActivePlaylists && !self.registry.allRecorders.values.contains(where: { $0.preventAutomaticResume && !$0.disposalStarted }) {');
-      return text;
+      return releaseRecorderSession(text);
     },
   },
   {

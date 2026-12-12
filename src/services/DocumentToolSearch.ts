@@ -1,5 +1,6 @@
 import { useChatStore } from '../store/chatStore';
 import { loadOwnedRetrievalDocuments } from './DocumentRetrievalDocuments';
+import { distributeDocumentCandidates, type DocumentRetrievalCandidate } from './DocumentRetrievalRanking';
 import { retrieveDocumentCandidates } from './DocumentRetrievalService';
 import { getOwnedRetrievalDocuments, retrievalDocumentOwnershipIdentity } from './DocumentRetrievalOwnership';
 import { LOCAL_TOOL_LIMITS, utf8Bytes } from './LocalToolLimits';
@@ -19,6 +20,48 @@ export class DocumentToolSearchError extends Error {
     super(category === 'cancelled' ? 'Tool operation was cancelled.' : 'Attached document is unavailable.');
     this.name = 'DocumentToolSearchError';
   }
+}
+
+const normalizeForSearch = (text: string) => text.normalize('NFKC').toLowerCase();
+
+function firstTermCenter(text: string, terms: ReadonlySet<string>): number | undefined {
+  for (const match of normalizeForSearch(text).matchAll(/[\p{L}\p{N}]+/gu)) {
+    if (terms.has(match[0])) return match.index + Math.floor(match[0].length / 2);
+  }
+  return undefined;
+}
+
+// A normalized match index is in UTF-16 units and can shift after ligature
+// expansion or accent composition. Locate it on the original code point boundaries.
+function sourcePointAt(points: readonly string[], normalizedOffset: number): number {
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (normalizeForSearch(points.slice(0, mid).join('')).length <= normalizedOffset) low = mid;
+    else high = mid - 1;
+  }
+  return low;
+}
+
+function buildMatch({ attachmentId, chunk, center }: DocumentRetrievalCandidate & { center?: number }) {
+  const points = Array.from(chunk.text);
+  let focus: number | undefined;
+  return (limit: number) => {
+    if (points.length > limit && center !== undefined) focus ??= sourcePointAt(points, center);
+    const start = Math.max(0, Math.min(points.length - limit, (focus ?? 0) - Math.floor(limit / 2)));
+    const text = points.slice(start, start + limit).join('');
+    const sourceStart = chunk.sourceStart !== undefined && chunk.sourceEnd !== undefined
+      && Number.isSafeInteger(chunk.sourceStart) && chunk.sourceStart >= 0 && Number.isSafeInteger(chunk.sourceEnd)
+      && chunk.sourceEnd - chunk.sourceStart === chunk.text.length
+      ? chunk.sourceStart + points.slice(0, start).join('').length : undefined;
+    return { documentId: attachmentId, chunkIndex: chunk.index, text,
+      ...(chunk.pageNumber === undefined ? {} : { pageNumber: chunk.pageNumber }),
+      ...(chunk.slideNumber === undefined ? {} : { slideNumber: chunk.slideNumber }),
+      ...(chunk.sheetName === undefined ? {} : { sheetName: chunk.sheetName }),
+      ...(sourceStart === undefined ? {} : { sourceStart, sourceEnd: sourceStart + text.length }),
+    };
+  };
 }
 
 export async function searchAttachedDocuments(
@@ -59,31 +102,30 @@ export async function searchAttachedDocuments(
       runOwner: context.runOwner, prepareMissing: false,
     });
     assertCurrent();
-    const queryTerms = new Set(query.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
-    const matches: object[] = [];
-    let truncated = loaded.truncated;
+    const queryTerms = new Set(normalizeForSearch(query).match(/[\p{L}\p{N}]+/gu) ?? []);
+    const eligible = retrieval.candidates.map(candidate => ({
+      ...candidate, center: firstTermCenter(candidate.chunk.text, queryTerms),
+    })).filter(candidate => retrieval.actualMode !== 'lexical' || candidate.center !== undefined);
+    const selected = distributeDocumentCandidates(eligible, LOCAL_TOOL_LIMITS.documentChunks);
+    const excerpts = selected.map(buildMatch);
+    let limit: number = LOCAL_TOOL_LIMITS.documentExcerptCharacters;
+    let matches = excerpts.map(excerpt => excerpt(limit));
+    let truncated = loaded.truncated || loaded.entries.some(entry => entry.result.truncated)
+      || eligible.length > selected.length || matches.some((match, i) => match.text.length < selected[i].chunk.text.length);
     const metadata = settings.mode === 'hybrid' || settings.rerank
       ? { retrievalMode: retrieval.actualMode, ...(retrieval.fallbackReason ? { fallbackReason: retrieval.fallbackReason } : {}) } : {};
-    for (const candidate of retrieval.candidates) {
-      const chunk = candidate.chunk;
-      if (retrieval.actualMode === 'lexical') {
-        const terms = chunk.text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-        if (!terms.some(term => queryTerms.has(term))) continue;
+    // Share the byte budget across sources before dropping any whole result.
+    while (matches.length && utf8Bytes(JSON.stringify({ untrusted: true, matches, truncated, ...metadata })) > LOCAL_TOOL_LIMITS.resultBytes - 64) {
+      truncated = true;
+      if (limit > LOCAL_TOOL_LIMITS.documentQueryCharacters) {
+        limit = Math.max(LOCAL_TOOL_LIMITS.documentQueryCharacters, Math.floor(limit / 2));
+        matches = excerpts.map(excerpt => excerpt(limit));
+      } else {
+        // Large sheet labels can exhaust the budget even with short excerpts.
+        const ids = matches.map(match => match.documentId);
+        const extra = ids.findLastIndex((id, index) => ids.indexOf(id) < index);
+        matches.splice(extra, 1); // -1 drops the last hit only when every source is distinct.
       }
-      if (matches.length >= LOCAL_TOOL_LIMITS.documentChunks) { truncated = true; break; }
-      const text = Array.from(chunk.text).slice(0, LOCAL_TOOL_LIMITS.documentExcerptCharacters).join('');
-      const match = { documentId: candidate.attachmentId, chunkIndex: chunk.index, text,
-        ...(chunk.pageNumber === undefined ? {} : { pageNumber: chunk.pageNumber }),
-        ...(chunk.slideNumber === undefined ? {} : { slideNumber: chunk.slideNumber }),
-        ...(chunk.sheetName === undefined ? {} : { sheetName: chunk.sheetName }),
-        ...(chunk.sourceStart === undefined ? {} : { sourceStart: chunk.sourceStart }),
-        ...(chunk.sourceEnd === undefined ? {} : { sourceEnd: chunk.sourceEnd }),
-      };
-      if (utf8Bytes(JSON.stringify({ untrusted: true, matches: [...matches, match], truncated: true, ...metadata })) > LOCAL_TOOL_LIMITS.resultBytes - 64) {
-        truncated = true; break;
-      }
-      matches.push(match);
-      truncated ||= text.length < chunk.text.length || Boolean(loaded.entries.find(entry => entry.attachment.id === candidate.attachmentId)?.result.truncated);
     }
     assertCurrent();
     return { untrusted: true, matches, truncated, ...metadata };

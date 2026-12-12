@@ -1,4 +1,5 @@
 import { AppState, Platform } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
 import type { AudioRecorder, RecorderState } from 'expo-audio';
 import type { File } from 'expo-file-system';
 import { acquireAudioSession, type AudioSessionLease } from './AudioSessionCoordinator';
@@ -17,6 +18,8 @@ export const AUDIO_RECORDING_LIMITS = Object.freeze({
 // Native stop/container finalization can exceed its scheduled capture duration.
 // Keep that delay inside the unchanged decoder admission limit.
 const CAPTURE_FINALIZATION_RESERVE_SECONDS = 0.5;
+// Expo generates a v4 UUID in the app's private recorder directory on both platforms.
+const RECORDER_FILENAME = /^recording-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.m4a$/iu;
 export interface RecordedAudio {
   readonly uri: string;
   readonly byteSize: number;
@@ -69,6 +72,8 @@ export class AudioRecordingService {
   private poll: ReturnType<typeof setInterval> | null = null;
   private startPending = false;
   private finalizePending = false;
+  private cleaning = false;
+  private cleanupBlocked = false;
   private backgroundSubscription: { remove(): void } | null = null;
 
   getState = (): AudioRecordingState => this.state;
@@ -138,8 +143,40 @@ export class AudioRecordingService {
   }
   private async clear(): Promise<void> { await this.disposeRecorder(); await this.removeSource(); }
 
+  /** Cold start or confirmed private reset only. A process kill bypasses normal sheet disposal. */
+  async cleanupCold(): Promise<void> {
+    if (this.cleaning || this.startPending || this.finalizePending || this.owned || this.sourceFile || this.lease) {
+      throw new AudioRecordingError('busy');
+    }
+    if (Platform.OS !== 'android' && Platform.OS !== 'ios') return;
+    this.cleaning = true;
+    try {
+      const root = FileSystem.cacheDirectory;
+      if (!root) throw new AudioRecordingError('storage_failed');
+      const directory = root.replace(/\/?$/u, '/') + (Platform.OS === 'ios' ? 'ExpoAudio/' : 'Audio/');
+      const info = await FileSystem.getInfoAsync(directory);
+      if (info.exists) {
+        if (!info.isDirectory) throw new AudioRecordingError('storage_failed');
+        for (const name of await FileSystem.readDirectoryAsync(directory)) {
+          if (!RECORDER_FILENAME.test(name)) continue;
+          const uri = directory + name;
+          const source = await FileSystem.getInfoAsync(uri);
+          if (!source.exists) continue;
+          if (source.isDirectory) throw new AudioRecordingError('storage_failed');
+          await FileSystem.deleteAsync(uri, { idempotent: true });
+          if ((await FileSystem.getInfoAsync(uri)).exists) throw new AudioRecordingError('storage_failed');
+        }
+      }
+      this.cleanupBlocked = false;
+    } catch {
+      this.cleanupBlocked = true;
+      throw new AudioRecordingError('storage_failed');
+    } finally { this.cleaning = false; }
+  }
+
   start(options: StartOptions): Promise<void> {
-    if (this.startPending || this.finalizePending || this.owned || this.lease
+    if (this.cleanupBlocked) return Promise.reject(new AudioRecordingError('storage_failed'));
+    if (this.cleaning || this.startPending || this.finalizePending || this.owned || this.lease
       || !options.ownerKey || !AUDIO_RECORDING_LIMITS[options.purpose]) return Promise.reject(new AudioRecordingError('busy'));
     this.startPending = true;
     this.invalidate();
@@ -244,7 +281,14 @@ export class AudioRecordingService {
         if (!this.statusCurrent(status, owned) || !status.isFinished || status.isRecording || status.hasError || !status.url
           || status.url !== this.sourceFile?.uri) throw new AudioRecordingError('finalize_failed');
         await this.disposeRecorder();
-        if (!this.current(generation)) { await this.removeSource(); return null; }
+        if (!this.current(generation)) {
+          await this.removeSource();
+          if (this.generation === generation) {
+            this.options = null;
+            this.publish({ phase: 'idle', durationMillis: 0 });
+          }
+          return null;
+        }
         const file = this.sourceFile;
         const limits = this.options && AUDIO_RECORDING_LIMITS[this.options.purpose];
         if (!file || !limits || !file.exists || file.size < 16 || file.size > limits.sourceBytes

@@ -1,5 +1,20 @@
-import { AppState, type AppStateStatus } from 'react-native';
-import { AudioRecordingService, AUDIO_RECORDING_LIMITS } from '../../src/services/AudioRecordingService';
+import React from 'react';
+import { act, fireEvent, render } from '@testing-library/react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
+import * as FileSystem from 'expo-file-system/legacy';
+import { AudioRecordingService, audioRecordingService, AUDIO_RECORDING_LIMITS } from '../../src/services/AudioRecordingService';
+import { AudioRecordingSheet } from '../../src/components/ui/AudioRecordingSheet';
+
+jest.mock('react-native-css-interop', () => ({ createInteropElement: require('react').createElement }));
+jest.mock('../../src/components/ui/ScreenShell', () => {
+  const { View, Pressable } = require('react-native');
+  return { ScreenModalOverlay: View, ScreenSheet: View, ScreenCard: View, ScreenIconButton: Pressable };
+});
+jest.mock('../../src/components/ui/MaterialSymbols', () => ({ MaterialSymbols: () => null }));
+jest.mock('../../src/services/AudioSamplePreviewService', () => {
+  const stopped = { phase: 'stopped', position: 0, duration: 0 };
+  return { audioSamplePreviewService: { getState: () => stopped, subscribe: () => () => {}, stop: async () => {} } };
+});
 
 const mockGetPermission = jest.fn();
 const mockPermission = jest.fn();
@@ -13,7 +28,10 @@ const mockPreparationDrain = jest.fn();
 let mockRecorder: ReturnType<typeof makeRecorder>;
 
 jest.mock('../../src/services/AudioSessionCoordinator', () => ({ acquireAudioSession: (...args: unknown[]) => mockAcquire(...args) }));
-jest.mock('../../src/services/AudioPreparationService', () => ({ waitForAudioPreparationDrain: () => mockPreparationDrain() }));
+jest.mock('../../src/services/AudioPreparationService', () => ({
+  ...jest.requireActual('../../src/services/AudioPreparationService'),
+  waitForAudioPreparationDrain: () => mockPreparationDrain(),
+}));
 jest.mock('expo-audio', () => ({ getRecordingPermissionsAsync: () => mockGetPermission(),
   requestRecordingPermissionsAsync: () => mockPermission(), setAudioModeAsync: () => mockMode(),
   AudioQuality: { HIGH: 96 }, IOSOutputFormat: { MPEG4AAC: 'aac' },
@@ -220,6 +238,101 @@ it('background finalizes a real capture into an interrupted explicit draft witho
   await start(); writeContainer(); await service.onBackground();
   expect(service.getState()).toMatchObject({ phase: 'ready', interrupted: true });
   expect(mockRecorder.startAsync).toHaveBeenCalledTimes(1);
+});
+
+it.each(['recording', 'finalizing'])('keeps the sheet-owned take when backgrounded during %s', async phase => {
+  const listeners = new Set<(state: AppStateStatus) => void>();
+  const events = jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
+    listeners.add(listener);
+    return { remove: () => { listeners.delete(listener); } };
+  });
+  const changeState = (state: AppStateStatus) => {
+    Object.defineProperty(AppState, 'currentState', { configurable: true, value: state });
+    listeners.forEach(listener => listener(state));
+  };
+  const onAttach = jest.fn();
+  const view = render(React.createElement(AudioRecordingSheet, {
+    ownerKey: 'chat-a', purpose: 'chat', onAttach, onClose: jest.fn(),
+  }));
+  const finish = deferred<ReturnType<typeof finalized>>();
+  try {
+    await act(async () => { fireEvent.press(view.getByTestId('audio-record')); await flush(); });
+    expect(audioRecordingService.getState().phase).toBe('recording');
+    writeContainer();
+    const requestId = mockRecorder.prepareAsync.mock.calls[0][0];
+    mockRecorder.finishAsync.mockReturnValueOnce(finish.promise);
+    if (phase === 'finalizing') {
+      const lateStop = view.UNSAFE_getAllByProps({ testID: 'audio-record-stop' })
+        .find(node => typeof node.props.onPress === 'function')!.props.onPress;
+      await act(async () => { fireEvent.press(view.getByTestId('audio-record-stop')); await flush(); });
+      expect(audioRecordingService.getState().phase).toBe('finalizing');
+      // A queued second tap can still be delivered after React has removed the button.
+      await act(async () => { lateStop(); await flush(); });
+    }
+    await act(async () => { changeState('background'); await flush(); });
+    await act(async () => { finish.resolve({ ...finalized(), recordingRequestId: requestId }); await flush(); });
+    await act(async () => { changeState('active'); await flush(); });
+    expect(mockRecorder.finishAsync).toHaveBeenCalledTimes(1);
+    expect(mockRecorder.startAsync).toHaveBeenCalledTimes(1);
+    expect(audioRecordingService.getState()).toMatchObject({ phase: 'ready', interrupted: true });
+    expect(mockFiles.has(sourceUri)).toBe(true);
+    expect(view.getByTestId('audio-record-attach')).toBeEnabled();
+    expect(onAttach).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.press(view.getByTestId('audio-record-discard')); await flush(); });
+    expect(mockFiles.has(sourceUri)).toBe(false);
+  } finally {
+    finish.resolve(finalized());
+    view.unmount();
+    await audioRecordingService.dispose();
+    events.mockRestore();
+  }
+});
+
+it('clears the source and exits finalizing if the caller lost ownership', async () => {
+  let current = true;
+  await service.start({ ownerKey: 'chat-a', purpose: 'chat', isCurrent: () => current });
+  writeContainer();
+  const stop = service.stop();
+  current = false;
+  await expect(stop).resolves.toBeNull();
+  expect(service.getState().phase).toBe('idle');
+  expect(mockFiles.has(sourceUri)).toBe(false);
+});
+
+it.each([['android', 'Audio'], ['ios', 'ExpoAudio']] as const)(
+  'cleans only orphaned native recorder files on %s and excludes live starts', async (os, folder) => {
+    const original = Platform.OS;
+    const name = 'recording-84F0FDD0-24B8-4366-A26F-09969064F9CA.m4a';
+    const directory = FileSystem.cacheDirectory + folder + '/';
+    const exists = { exists: true as const, size: 128, modificationTime: 1 };
+    try {
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: os });
+      jest.mocked(FileSystem.getInfoAsync)
+        .mockResolvedValueOnce({ ...exists, uri: directory, isDirectory: true })
+        .mockResolvedValueOnce({ ...exists, uri: directory + name, isDirectory: false })
+        .mockResolvedValueOnce({ exists: false, uri: directory + name, isDirectory: false });
+      jest.mocked(FileSystem.readDirectoryAsync).mockResolvedValueOnce([name, '../' + name, 'recording-other.m4a', 'sample.wav']);
+      const cleanup = service.cleanupCold();
+      await expect(start()).rejects.toMatchObject({ code: 'busy' });
+      await cleanup;
+      expect(FileSystem.readDirectoryAsync).toHaveBeenCalledWith(directory);
+      expect(FileSystem.deleteAsync).toHaveBeenCalledTimes(1);
+      expect(FileSystem.deleteAsync).toHaveBeenCalledWith(directory + name, { idempotent: true });
+      expect(mockGetPermission).not.toHaveBeenCalled();
+      await start();
+      await expect(service.cleanupCold()).rejects.toMatchObject({ code: 'busy' });
+    } finally { Object.defineProperty(Platform, 'OS', { configurable: true, value: original }); }
+  });
+
+it('blocks new captures after uncertain cleanup and recovers after a confirmed retry', async () => {
+  jest.mocked(FileSystem.getInfoAsync).mockRejectedValueOnce(new Error('unavailable'));
+  await expect(service.cleanupCold()).rejects.toMatchObject({ code: 'storage_failed' });
+  await expect(start()).rejects.toMatchObject({ code: 'storage_failed' });
+  expect(mockGetPermission).not.toHaveBeenCalled();
+  jest.mocked(FileSystem.getInfoAsync).mockResolvedValueOnce({ exists: false, uri: 'test-cache/Audio/', isDirectory: false });
+  await service.cleanupCold();
+  await start();
+  expect(service.getState().phase).toBe('recording');
 });
 
 it('stale completion events do not finalize the active request', async () => {

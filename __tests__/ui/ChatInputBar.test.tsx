@@ -269,6 +269,20 @@ describe('ChatInputBar', () => {
     });
   });
 
+  it('allows Stop during a pending submit as soon as document preparation starts', async () => {
+    let resolveSend!: () => void;
+    const onSendMessage = jest.fn(() => new Promise<void>(resolve => { resolveSend = resolve; }));
+    const onStopGeneration = jest.fn(() => resolveSend());
+    const view = render(<ChatInputBar onSendMessage={onSendMessage} onStopGeneration={onStopGeneration} />);
+    fireEvent.changeText(view.getByTestId('chat-message-input'), 'What is the deadline?');
+    fireEvent.press(view.getByTestId('chat-primary-action-send'));
+    view.rerender(<ChatInputBar onSendMessage={onSendMessage} onStopGeneration={onStopGeneration} disabled isSending />);
+    expect(view.getByTestId('chat-primary-action-stop')).toBeEnabled();
+    fireEvent.press(view.getByTestId('chat-primary-action-stop'));
+    await waitFor(() => expect(onStopGeneration).toHaveBeenCalledTimes(1));
+    expect(onSendMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks duplicate submits while the first attachment send is still pending', async () => {
     let resolveSend!: () => void;
     const onSendMessage = jest.fn().mockImplementation(() => new Promise<void>((resolve) => {
@@ -498,9 +512,8 @@ describe('ChatInputBar', () => {
     });
   });
 
-  it('blocks media attachment-only sends while preserving text fallback when the draft modality is disabled', async () => {
-    const onSendMessage = jest.fn().mockResolvedValue(undefined);
-    const audioDraft: ChatMediaAttachmentDraft = {
+  function copiedAudioDraft(): ChatMediaAttachmentDraft {
+    return {
       id: 'audio-1',
       kind: 'audio',
       pickerUri: 'content://audio/audio-1.mp3',
@@ -517,6 +530,40 @@ describe('ChatInputBar', () => {
         format: 'mp3',
       },
     };
+  }
+
+  it('explains the one-audio limit for both import and recording', () => {
+    const record = jest.fn();
+    const view = render(<ChatInputBar onSendMessage={jest.fn()} onAttachAudio={jest.fn()} onRecordAudio={record}
+      audioAttachmentsSupported audioAttachmentsEnabled mediaAttachmentDrafts={[copiedAudioDraft()]} />);
+    fireEvent.press(view.getByTestId('chat-attach-menu-button'));
+    for (const id of ['chat-attach-audio-button', 'chat-record-audio-button']) {
+      expect(view.getByTestId(id).props.accessibilityState.disabled).toBe(true);
+      expect(view.getByTestId(id).props.accessibilityHint).toBe('chat.attachments.audioLimitReached');
+    }
+    expect(view.queryByText('chat.attachments.audioModelUnsupported')).toBeNull();
+    fireEvent.press(view.getByTestId('chat-record-audio-button'));
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it.each(['audioRecording.cleanupPending', 'audioRecording.errors.storage_failed'])(
+    'explains %s on the recorder without blocking file selection', reason => {
+      const record = jest.fn();
+      const view = render(<ChatInputBar onSendMessage={jest.fn()} onAttachAudio={jest.fn()} onRecordAudio={record}
+        audioAttachmentsSupported audioAttachmentsEnabled recordingDisabledReason={reason} />);
+      fireEvent.press(view.getByTestId('chat-attach-menu-button'));
+      expect(view.getByTestId('chat-attach-audio-button').props.accessibilityState.disabled).toBe(false);
+      const item = view.getByTestId('chat-record-audio-button');
+      expect(item.props.accessibilityHint).toBe(reason);
+      expect(item.props.accessibilityState.disabled).toBe(true);
+      fireEvent.press(item);
+      expect(record).not.toHaveBeenCalled();
+      expect(view.getByTestId('chat-attachment-menu-sheet')).toBeTruthy();
+    });
+
+  it('blocks media attachment-only sends while preserving text fallback when the draft modality is disabled', async () => {
+    const onSendMessage = jest.fn().mockResolvedValue(undefined);
+    const audioDraft = copiedAudioDraft();
 
     const { getByPlaceholderText, getByLabelText } = render(
       <ChatInputBar

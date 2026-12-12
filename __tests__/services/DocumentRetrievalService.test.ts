@@ -5,6 +5,7 @@ import {
   type DocumentRetrievalOptions,
 } from '../../src/services/DocumentRetrievalService';
 import { DocumentIndexStore, documentIndexStore } from '../../src/services/DocumentIndexStore';
+import { clearDocumentRetrievalStatus, getDocumentRetrievalStatus, updateDocumentRetrievalStatus } from '../../src/services/DocumentRetrievalStatus';
 import { VERIFIED_RETRIEVAL_PROFILES } from '../../src/services/DocumentRetrievalProfiles';
 import { rankDocumentContextCandidates, type DocumentContextChunk } from '../../src/services/DocumentContextService';
 import { getAuxiliarySelection, validateAuxiliaryFile, claimNativePooledEmbeddingDimension } from '../../src/services/AuxiliaryModelService';
@@ -117,6 +118,7 @@ let ownedDocuments: Map<string, DocumentRetrievalEntry['attachment']>;
 
 beforeEach(() => {
   jest.restoreAllMocks(); jest.clearAllMocks();
+  clearDocumentRetrievalStatus();
   storage = makeStorage();
   ownedDocuments = new Map();
   jest.mocked(useChatStore.getState).mockReturnValue({ getThread: (id: string) => id === 'chat-a'
@@ -156,6 +158,35 @@ beforeEach(() => {
 });
 
 describe('DocumentRetrievalService production routing', () => {
+  it.each([
+    ['lexical+rerank', lexicalRank, false],
+    ['hybrid', hybrid, false],
+    ['hybrid+rerank', hybridRank, false],
+    ['lexical', lexicalRank, true],
+  ] satisfies [string, DocumentRetrievalSettings, boolean][])('keeps a document ranked below the first 16 in %s', async (mode, settings, unavailable) => {
+    const main = entry('main', Array.from({ length: LIMITS.candidateCount }, (_, index) => ({ index, text: 'water' })));
+    const otherChunk = { index: 0, text: 'A longer passage about water and plants.', pageNumber: 4 };
+    const other = entry('other', [otherChunk]);
+    if (unavailable) delete selected.reranker;
+    const entries = [main, other];
+    const result = await retrieveDocumentCandidates('water', entries, settings, options());
+    expect(result.actualMode).toBe(mode);
+    expect(result.fallbackReason).toBe(unavailable ? 'model_unavailable' : undefined);
+    expect(result.candidates).toHaveLength(LIMITS.candidateCount);
+    const applied = applyDocumentRetrievalCandidates(entries, result);
+    expect(applied[0].result.chunks).toHaveLength(LIMITS.candidateCount - 1);
+    expect(applied[0].result.truncated).toBe(true);
+    expect(applied[1].result.chunks).toEqual([otherChunk]);
+    if (settings.rerank && !unavailable) {
+      const texts = contexts.reranker.rerank.mock.calls[0][1];
+      expect(texts).toHaveLength(LIMITS.rerankCandidates);
+      expect(texts).toContain(otherChunk.text);
+    } else {
+      expect(result.candidates[0]).toMatchObject({ attachmentId: 'main', chunk: { index: 0 } });
+      expect(result.candidates[LIMITS.candidateCount - 1].attachmentId).toBe('other');
+    }
+  });
+
   it('runs B then C serially and sends exact prefixed embedding and raw rerank API arguments', async () => {
     const source = entry(); const onRestored = jest.fn();
     const result = await retrieveDocumentCandidates('car servicing', [source], hybridRank, options({ onRestored }));
@@ -192,6 +223,30 @@ describe('DocumentRetrievalService production routing', () => {
     expect(applied[0].result.chunks.some(chunk => chunk.index === 31 && chunk.pageNumber === 9)).toBe(true);
     expect(applied[0].result.retrievalOrder).toContain(31);
     expect(applied[0].result.retrieval).toEqual({ actualMode: 'hybrid', fallbackReason: undefined });
+  });
+
+  it('does not replace the last committed search while the chat is preparing a new question', async () => {
+    updateDocumentRetrievalStatus('chat-a', {
+      lastSearch: { actualMode: 'lexical', fallbackReason: 'model_unavailable' }, searchedAttachmentIds: ['old'],
+    });
+    const result = await retrieveDocumentCandidates('water', [entry('new')], hybrid, options({ deferSearchStatus: true }));
+    expect(result.actualMode).toBe('hybrid');
+    expect(getDocumentRetrievalStatus('chat-a')).toMatchObject({
+      lastSearch: { actualMode: 'lexical', fallbackReason: 'model_unavailable' }, searchedAttachmentIds: ['old'],
+    });
+  });
+
+  it('retires previous cancellation only when the matching source was successfully indexed', async () => {
+    updateDocumentRetrievalStatus('chat-a', { preparation: {
+      phase: 'cancelled', attachmentId: 'retry', processed: 1, total: 2,
+    } });
+    await retrieveDocumentCandidates('water', [entry('unrelated')], hybrid, options());
+    expect(getDocumentRetrievalStatus('chat-a').preparation?.phase).toBe('cancelled');
+    await retrieveDocumentCandidates('water', [entry('retry')], hybrid, options());
+    const status = getDocumentRetrievalStatus('chat-a');
+    expect(status.preparation).toBeUndefined();
+    expect(status.searchedAttachmentIds).toEqual(['retry']);
+    expect(status.lastSearch?.actualMode).toBe('hybrid');
   });
 
   it('reuses persisted exact-identity document vectors after index-store restart without document recomputation', async () => {

@@ -99,6 +99,30 @@ describe('DocumentRetrievalRanking', () => {
     expect(fuseDocumentCandidates(Array.from({ length: 40 }, (_, index) => candidate('a', index)), [])).toHaveLength(16);
   });
 
+  it('keeps rank order and unique structural chunks when a low-ranked document needs the last slot', () => {
+    const first = candidate('a', 0);
+    const next = candidate('a', 1);
+    const last = candidate('b', 0);
+    const ranked = [first, next, first, candidate('a', 2), last];
+    expect(distributeDocumentCandidates(ranked, 3)).toEqual([first, next, last]);
+    expect(distributeDocumentCandidates(ranked, 1)).toEqual([first]);
+  });
+
+  it('reserves distinct sources before trimming semantic ranks, both fusion inputs and the merged ranks', () => {
+    const dominant = Array.from({ length: 16 }, (_, index) => candidate('a', index));
+    const lexicalOnly = candidate('b', 0);
+    const semanticOnly = candidate('c', 0);
+    const row = ({ chunk }: DocumentRetrievalCandidate, vector: number[]) => ({ chunk, start: 0, end: chunk.text.length, vector });
+    const semantic = semanticDocumentCandidates([1, 0], [
+      { attachmentId: 'a', rows: dominant.map(hit => row(hit, [1, 0])) },
+      { attachmentId: 'c', rows: [row(semanticOnly, [0, 1])] },
+    ]);
+    expect(semantic).toHaveLength(16);
+    expect(semantic[15]).toMatchObject(semanticOnly);
+    expect(fuseDocumentCandidates([...dominant, lexicalOnly], [...dominant, semanticOnly]))
+      .toEqual([...dominant.slice(0, 14), lexicalOnly, semanticOnly]);
+  });
+
   it('uses the real tokenizer contract with document prefix and reserved service tokens before splitting', async () => {
     const context = tokenizer();
     const chunk: DocumentContextChunk = { index: 4, text: 'The car needs service. 😀 Repeat regularly.', kind: 'paragraph',

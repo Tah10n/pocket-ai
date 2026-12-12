@@ -128,6 +128,7 @@ function createMockChatSession(overrides: Partial<ChatSessionState> = {}): ChatS
     isGenerating: false,
     isStoppingGeneration: false,
     isPreparingDocuments: false,
+    hasPendingDocumentPreparation: () => false,
     shouldOfferSummary: false,
     truncatedMessageCount: 0,
     appendUserMessage: jest.fn(),

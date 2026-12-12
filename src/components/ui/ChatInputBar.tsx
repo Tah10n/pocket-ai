@@ -66,6 +66,7 @@ interface ChatInputBarProps {
     imageAttachmentsDisabledReason?: string;
     documentAttachmentsDisabledReason?: string;
     audioAttachmentsDisabledReason?: string;
+    recordingDisabledReason?: string;
     isImageAttachmentActionBusy?: boolean;
     isDocumentAttachmentActionBusy?: boolean;
     isAudioAttachmentActionBusy?: boolean;
@@ -258,6 +259,7 @@ export const ChatInputBar = ({
     imageAttachmentsDisabledReason,
     documentAttachmentsDisabledReason,
     audioAttachmentsDisabledReason,
+    recordingDisabledReason,
     isImageAttachmentActionBusy = false,
     isDocumentAttachmentActionBusy = false,
     isAudioAttachmentActionBusy = false,
@@ -379,14 +381,15 @@ export const ChatInputBar = ({
         && !isSubmitting
         && !isDocumentAttachmentActionBusy
         && !documentAttachmentLimitReached;
-    const canAttachAudio = Boolean(onAttachAudio)
-        && audioAttachmentsSupported
+    const canAddAudio = audioAttachmentsSupported
         && audioAttachmentsEnabled
         && !disabled
         && !isSending
         && !isSubmitting
         && !isAudioAttachmentActionBusy
         && !audioAttachmentLimitReached;
+    const canAttachAudio = Boolean(onAttachAudio) && canAddAudio;
+    const canRecordAudio = canAddAudio && !recordingDisabledReason;
     const setMessage = (value: string) => {
         if (isControlled) {
             onDraftChange?.(value);
@@ -626,6 +629,13 @@ export const ChatInputBar = ({
     ]
         .filter((entry): entry is string => Boolean(entry))
         .join(' ');
+    const recordingHint = (() => {
+        if (canRecordAudio) return undefined;
+        if (recordingDisabledReason) return t(recordingDisabledReason);
+        if (attachAudioDisabledContext) return attachAudioDisabledContext;
+        if (audioAttachmentsDisabledReason) return t(audioAttachmentsDisabledReason);
+        return audioAttachmentsSupported ? undefined : t('chat.attachments.audioModelUnsupported');
+    })();
     const attachImageAccessibilityState = isImageAttachmentActionBusy
         ? { disabled: !canAttachImages, busy: true }
         : { disabled: !canAttachImages };
@@ -706,13 +716,13 @@ export const ChatInputBar = ({
         onRecordAudio ? {
             key: 'record-audio',
             title: t('audioRecording.record'),
-            description: !canAttachAudio ? t(audioAttachmentsDisabledReason ?? 'chat.attachments.audioModelUnsupported') : undefined,
+            description: recordingHint,
             iconName: 'mic',
-            disabled: !canAttachAudio,
+            disabled: !canRecordAudio,
             onPress: () => selectAttachmentMenuAction(async () => { await onRecordAudio(); }),
             accessibilityLabel: t('audioRecording.record'),
-            accessibilityHint: !canAttachAudio ? t(audioAttachmentsDisabledReason ?? 'chat.attachments.audioModelUnsupported') : undefined,
-            accessibilityState: attachAudioAccessibilityState,
+            accessibilityHint: recordingHint,
+            accessibilityState: { ...attachAudioAccessibilityState, disabled: !canRecordAudio },
             testID: 'chat-record-audio-button',
         } : null,
     ] as (ListPickerSheetItem | null)[]).filter((item): item is ListPickerSheetItem => item !== null);

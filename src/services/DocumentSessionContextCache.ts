@@ -1,7 +1,7 @@
 import type { ChatAttachment } from '../types/attachments';
 import { AppError, getPrivacySafeErrorLogDetails, toAppError } from './AppError';
 import { documentIndexStore } from './DocumentIndexStore';
-import { clearDocumentRetrievalStatus } from './DocumentRetrievalStatus';
+import { clearDocumentRetrievalStatus, retainDocumentRetrievalStatus } from './DocumentRetrievalStatus';
 import type {
   ChatDocumentSessionContextSource,
   ChatDocumentTextProcessorResult,
@@ -313,6 +313,7 @@ class DocumentSessionContextCache {
     }
     this.invalidateThread(normalizedThreadId);
     documentIndexStore.retain(normalizedThreadId, attachmentIds);
+    retainDocumentRetrievalStatus(normalizedThreadId, attachmentIds);
     const removed = [...this.entries.values()].filter((entry) => (
       entry.threadId === normalizedThreadId && !attachmentIds.has(entry.attachment.id)
     ));

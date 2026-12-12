@@ -41,6 +41,19 @@ it('verifies every installed native/type byte and is idempotent with CRLF input'
   expect(contents()).toEqual(before);
 });
 
+it('upgrades the exact older iOS recorder and only deactivates after confirmed disposal', () => {
+  const target = path.join(fixtureRoot, 'ios/AudioModule.swift');
+  const upgraded = normalized(fs.readFileSync(target, 'utf8'));
+  expect(upgraded).toContain('try recorder.disposeExplicit()\n        self.deactivateSession()');
+  expect(upgraded).toContain('$0.isRecording || ($0.preventAutomaticResume && !$0.disposalStarted)');
+  const previous = upgraded.replace('try recorder.disposeExplicit()\n        self.deactivateSession()', 'try recorder.disposeExplicit()')
+    .replace('$0.isRecording || ($0.preventAutomaticResume && !$0.disposalStarted)', '$0.preventAutomaticResume && !$0.disposalStarted');
+  fs.writeFileSync(target, previous);
+  expect(applyExpoAudioTtsPatch(fixtureRoot)).toEqual(['ios/AudioModule.swift']);
+  expect(fs.readFileSync(target, 'utf8')).toEqual(upgraded);
+  expect(applyExpoAudioTtsPatch(fixtureRoot)).toEqual([]);
+});
+
 it('rejects a changed package version without writing any source', () => {
   fs.writeFileSync(path.join(fixtureRoot, 'package.json'), JSON.stringify({ version: '55.0.19' }));
   const before = contents();

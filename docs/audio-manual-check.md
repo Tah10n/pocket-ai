@@ -4,6 +4,13 @@ Use a local Android QA build with downloaded, compatible model resources. Record
 
 ## Record and send
 
+Before counting tokens or sending audio, the app checks free memory for each
+audio occurrence. A local recording reserves 210 MiB because only its path
+crosses the bridge. Inline audio reserves 310 MiB for additional encoded
+copies. Both paths keep the same PCM limits and codec workspace. These are
+admission estimates, not measured peaks. When the check fails, verify that
+the message identifies audio decoding and that retrying keeps the attachment.
+
 1. Select a chat model and its matching audio projector. Open the attachment menu and **Record audio**. Opening the sheet must not activate the microphone.
 2. Tap **Record audio**, say “The parcel is orange, and the code is seven”, then **Stop recording** after 3–5 seconds. Wait for the file-ready state. The timer must reflect actual recording.
 3. Preview the take, stop preview, then **Record again**. The prior take must stop before the next recording begins. Record a different sentence and attach it. Attachment does not send automatically.

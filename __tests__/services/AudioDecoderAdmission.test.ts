@@ -1,5 +1,9 @@
 import * as FileSystem from 'expo-file-system/legacy';
-import { assertAudioDecoderAdmission, AUDIO_DECODER_RESERVE_PER_INPUT } from '../../src/services/AudioDecoderAdmission';
+import {
+  assertAudioDecoderAdmission,
+  AUDIO_DECODER_FILE_RESERVE_PER_INPUT as fileReserve,
+  AUDIO_DECODER_RESERVE_PER_INPUT as inlineReserve,
+} from '../../src/services/AudioDecoderAdmission';
 import { getFreshMemorySnapshot, type SystemMemorySnapshot } from '../../src/services/SystemMetricsService';
 import { MAX_CHAT_AUDIO_ATTACHMENT_BYTES } from '../../src/utils/chatAttachments';
 import type { LlmChatMessage, LlmInputAudioContentPart } from '../../src/types/chat';
@@ -28,30 +32,46 @@ it('leaves text-only requests independent of audio memory and file probes', asyn
 });
 it('admits the actual maximum file at the conservative memory boundary', async () => {
   info.mockResolvedValue({ exists: true, isDirectory: false, size: MAX_CHAT_AUDIO_ATTACHMENT_BYTES, uri: 'file:///managed/audio.wav', modificationTime: 1 });
-  memory.mockResolvedValue(snapshot({ availableBytes: AUDIO_DECODER_RESERVE_PER_INPUT, freeBytes: AUDIO_DECODER_RESERVE_PER_INPUT }));
+  expect(fileReserve).toBe(210 * mib);
+  memory.mockResolvedValue(snapshot({ availableBytes: fileReserve, freeBytes: fileReserve }));
   await expect(assertAudioDecoderAdmission(messages(), jest.fn())).resolves.toBeUndefined();
   expect(memory).toHaveBeenCalledWith(0); expect(info).toHaveBeenCalledWith('file:///managed/audio.wav');
 });
 it.each([
   null, snapshot({ lowMemory: true }), snapshot({ pressureLevel: 'critical' }),
-  snapshot({ freeBytes: AUDIO_DECODER_RESERVE_PER_INPUT - 1, reclaimableBytes: 4 * 1024 ** 3 }),
-  snapshot({ availableBytes: AUDIO_DECODER_RESERVE_PER_INPUT - 1 }),
-  snapshot({ processAvailableBytes: AUDIO_DECODER_RESERVE_PER_INPUT - 1 }),
-  snapshot({ availableBytes: AUDIO_DECODER_RESERVE_PER_INPUT, thresholdBytes: 1 }),
+  snapshot({ freeBytes: fileReserve - 1, reclaimableBytes: 4 * 1024 ** 3 }),
+  snapshot({ availableBytes: fileReserve - 1 }),
+  snapshot({ processAvailableBytes: fileReserve - 1 }),
+  snapshot({ availableBytes: fileReserve, thresholdBytes: 1 }),
 ])('rejects unverified or insufficient decoder memory (%#)', async value => {
   memory.mockResolvedValue(value);
-  await expect(assertAudioDecoderAdmission(messages(), jest.fn())).rejects.toMatchObject({ code: 'model_memory_insufficient' });
+  await expect(assertAudioDecoderAdmission(messages(), jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
 });
 it('fails closed when the fresh memory bridge rejects', async () => {
   memory.mockRejectedValueOnce(new Error('unavailable memory snapshot'));
-  await expect(assertAudioDecoderAdmission(messages(), jest.fn())).rejects.toMatchObject({ code: 'model_memory_insufficient' });
+  await expect(assertAudioDecoderAdmission(messages(), jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
 });
 it('charges repeated inputs independently instead of deduplicating decoder allocation by URL', async () => {
-  memory.mockResolvedValue(snapshot({ availableBytes: AUDIO_DECODER_RESERVE_PER_INPUT, freeBytes: AUDIO_DECODER_RESERVE_PER_INPUT }));
-  await expect(assertAudioDecoderAdmission(messages(undefined, 2), jest.fn())).rejects.toMatchObject({ code: 'model_memory_insufficient' });
+  memory.mockResolvedValue(snapshot({ freeBytes: 2 * fileReserve - 1 }));
+  await expect(assertAudioDecoderAdmission(messages(undefined, 2), jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
   expect(info).toHaveBeenCalledTimes(2);
-  memory.mockResolvedValue(snapshot({ availableBytes: 2 * AUDIO_DECODER_RESERVE_PER_INPUT, freeBytes: 2 * AUDIO_DECODER_RESERVE_PER_INPUT }));
+  memory.mockResolvedValue(snapshot({ freeBytes: 2 * fileReserve }));
   await expect(assertAudioDecoderAdmission(messages(undefined, 2), jest.fn())).resolves.toBeUndefined();
+});
+it('uses the file budget for a recording path but keeps the full inline budget in mixed history', async () => {
+  const recorded = messages({ format: 'wav', url: '/managed/audio.wav' });
+  const inline = messages({ format: 'mp3', data: 'data:audio/mpeg;base64,QUJD' });
+  info.mockResolvedValue({ exists: true, isDirectory: false, size: 410944, uri: 'file:///managed/audio.wav', modificationTime: 1 });
+  expect(inlineReserve).toBe(310 * mib);
+  memory.mockResolvedValue(snapshot({ freeBytes: fileReserve }));
+  await expect(assertAudioDecoderAdmission(recorded, jest.fn())).resolves.toBeUndefined();
+  expect(info).toHaveBeenCalledWith('file:///managed/audio.wav');
+  await expect(assertAudioDecoderAdmission(inline, jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+  const history = [...recorded, ...inline];
+  memory.mockResolvedValue(snapshot({ freeBytes: fileReserve + inlineReserve - 1 }));
+  await expect(assertAudioDecoderAdmission(history, jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+  memory.mockResolvedValue(snapshot({ freeBytes: fileReserve + inlineReserve }));
+  await expect(assertAudioDecoderAdmission(history, jest.fn())).resolves.toBeUndefined();
 });
 it('rejects actual oversized files before fetching memory', async () => {
   info.mockResolvedValue({ exists: true, isDirectory: false, size: MAX_CHAT_AUDIO_ATTACHMENT_BYTES + 1, uri: 'file:///managed/audio.wav', modificationTime: 1 });
@@ -70,7 +90,42 @@ it('bounds inline encoded data before native allocation without reading a fabric
   expect(info).not.toHaveBeenCalled(); expect(memory).not.toHaveBeenCalled();
   await expect(assertAudioDecoderAdmission(messages({ format: 'mp3', data: 'QUJD' }), jest.fn())).resolves.toBeUndefined();
 });
-it.each(['https://example.com/audio.wav', 'content://unmanaged/audio'])('rejects a nonlocal decoder source %s', async url => {
+it('checks decoded bytes at the final base64 quartet even with a data URI prefix', async () => {
+  const prefix = 'data:audio/wav;base64,' + 'A'.repeat(4 * Math.floor(MAX_CHAT_AUDIO_ATTACHMENT_BYTES / 3));
+  for (const suffix of ['AAA=', 'AAAA']) {
+    await expect(assertAudioDecoderAdmission(messages({ format: 'wav', data: prefix + suffix }), jest.fn()))
+      .rejects.toMatchObject({ code: 'audio_decoder_size_limit' });
+  }
+  expect(memory).not.toHaveBeenCalled();
+  await expect(assertAudioDecoderAdmission(messages({ format: 'wav', data: prefix + 'AA==' }), jest.fn())).resolves.toBeUndefined();
+});
+it.each(['A', 'AA=', 'AA=A', '===', 'data:audio/wav;base64,', 'file:///managed/audio.wav'])('rejects malformed audio data %s', async data => {
+  await expect(assertAudioDecoderAdmission(messages({ format: 'wav', data }), jest.fn()))
+    .rejects.toMatchObject({ code: 'chat_attachment_corrupt' });
+  expect(info).not.toHaveBeenCalled(); expect(memory).not.toHaveBeenCalled();
+});
+it.each([
+  ['QUJD', '/managed/audio.wav'], ['QUJD', ' '], [' ', '/managed/audio.wav'],
+])('rejects conflicting raw data and URL before the bridge can prefer a different source (%#)', async (data, url) => {
+  await expect(assertAudioDecoderAdmission(messages({ format: 'wav', data, url }), jest.fn()))
+    .rejects.toMatchObject({ code: 'chat_attachment_corrupt' });
+  expect(info).not.toHaveBeenCalled(); expect(memory).not.toHaveBeenCalled();
+});
+it('checks the original inline size before stripping whitespace', async () => {
+  const data = 'QUJD' + ' '.repeat(4 * Math.ceil(MAX_CHAT_AUDIO_ATTACHMENT_BYTES / 3));
+  await expect(assertAudioDecoderAdmission(messages({ format: 'wav', data }), jest.fn()))
+    .rejects.toMatchObject({ code: 'audio_decoder_size_limit' });
+  expect(memory).not.toHaveBeenCalled();
+});
+it.each(['file:///Pocket%20AI/audio.wav', '/Pocket%20AI/audio.wav'])('preserves URI-escaped spaces for the file probe %s', async url => {
+  await expect(assertAudioDecoderAdmission(messages({ format: 'wav', url }), jest.fn())).resolves.toBeUndefined();
+  expect(info).toHaveBeenCalledWith('file:///Pocket%20AI/audio.wav');
+});
+it.each([
+  'https://example.com/audio.wav', 'content://unmanaged/audio', 'file://host/audio.wav',
+  'file://data:audio/wav;base64,QUJD', 'file:////host/audio.wav', '/managed/../audio.wav',
+  '/managed/audio.wav?other', '/managed/encoded%2Faudio.wav', '/managed/audio.wav\0extra',
+])('rejects a nonlocal or ambiguous decoder source %s', async url => {
   await expect(assertAudioDecoderAdmission(messages({ format: 'wav', url }), jest.fn()))
     .rejects.toMatchObject({ code: 'chat_attachment_unsupported_type' });
   expect(info).not.toHaveBeenCalled(); expect(memory).not.toHaveBeenCalled();

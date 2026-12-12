@@ -268,8 +268,14 @@ function normalizeLlmContentParts(value: unknown, messageIndex: number): RNLlama
         throw new Error(`[LLMEngine] Invalid chat message at index ${messageIndex}: contentParts[${partIndex}].input_audio.format must be wav or mp3`);
       }
 
-      const url = readTrimmedString(inputAudio.url);
-      const data = readTrimmedString(inputAudio.data);
+      // AudioDecoderAdmission probes an Expo URI. llama.rn strips file://
+      // without decoding spaces before passing the path to fopen.
+      const url = readTrimmedString(inputAudio.url)?.replace(/%20/gu, ' ');
+      // rn-mtmd treats values without a data URI scheme as file paths.
+      const payload = readTrimmedString(inputAudio.data);
+      const data = payload && !payload.startsWith('data:audio/')
+        ? `data:audio/${format === 'mp3' ? 'mpeg' : 'wav'};base64,${payload}`
+        : payload;
       if ((url ? 1 : 0) + (data ? 1 : 0) !== 1) {
         throw new Error(`[LLMEngine] Invalid chat message at index ${messageIndex}: contentParts[${partIndex}].input_audio must include exactly one of url or data`);
       }

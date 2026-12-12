@@ -307,7 +307,9 @@ describe('LlamaRuntimeAdapter', () => {
         contentParts: [
           { type: 'image_url', image_url: { url: ' file:///document/image.jpg ' } },
           { type: 'input_audio', input_audio: { format: 'wav', url: ' file:///document/audio.wav ' } },
-          { type: 'input_audio', input_audio: { format: 'mp3', data: 'base64-audio-payload' } },
+          { type: 'input_audio', input_audio: { format: 'wav', url: 'file:///Pocket%20AI/audio.wav' } },
+          { type: 'input_audio', input_audio: { format: 'mp3', data: 'QUJD' } },
+          { type: 'input_audio', input_audio: { format: 'wav', data: 'data:audio/wav;base64,REVG' } },
         ],
       },
     ])).toEqual([
@@ -317,7 +319,9 @@ describe('LlamaRuntimeAdapter', () => {
           { type: 'text', text: 'Use these attachments' },
           { type: 'image_url', image_url: { url: 'file:///document/image.jpg' } },
           { type: 'input_audio', input_audio: { format: 'wav', url: 'file:///document/audio.wav' } },
-          { type: 'input_audio', input_audio: { format: 'mp3', data: 'base64-audio-payload' } },
+          { type: 'input_audio', input_audio: { format: 'wav', url: 'file:///Pocket AI/audio.wav' } },
+          { type: 'input_audio', input_audio: { format: 'mp3', data: 'data:audio/mpeg;base64,QUJD' } },
+          { type: 'input_audio', input_audio: { format: 'wav', data: 'data:audio/wav;base64,REVG' } },
         ],
       },
     ]);

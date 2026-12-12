@@ -14,6 +14,17 @@ import {
 } from '../../src/services/AppError';
 
 describe('AppError', () => {
+  it.each(['en', 'ru'] as const)('distinguishes decoder memory refusal from model load failure in %s', async language => {
+    const translator = createInstance();
+    await translator.init({ lng: language, resources: { en: { translation: en }, ru: { translation: ru } }, initAsync: false });
+    const error = new AppError('audio_decoder_memory_insufficient', 'PRIVATE_NATIVE_ERROR');
+    const message = getErrorMessage(error, translator.t.bind(translator));
+    const { errors } = { en, ru }[language].common;
+    expect(message).toBe(errors.audioDecoderMemoryInsufficient);
+    expect(message).not.toBe(errors.modelMemoryInsufficient);
+    expect(getPrivacySafeErrorLogDetails(error)).toMatchObject({ errorCode: 'audio_decoder_memory_insufficient' });
+  });
+
   it.each([
     ['audio_decoder_size_limit', 'audio_decoder_size_limit'],
     ['audio_decoder_duration_limit', 'audio_decoder_duration_limit'],

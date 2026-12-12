@@ -257,6 +257,7 @@
       "chatAttachmentCopyFailed": "The image could not be copied into app storage. Try a different image.",
       "chatAttachmentLimitExceeded": "You can attach up to 4 images.",
       "audioDecoderSizeLimit": "Audio exceeds the 25 MiB decoder input limit.",
+      "audioDecoderMemoryInsufficient": "Couldn’t confirm enough free memory to decode the audio. Close other apps and try again.",
       "audioDecoderDurationLimit": "This audio is too long for the selected decoder. The attachment is preserved; use a shorter file.",
       "chatAttachmentMissing": "One attached image is no longer available on device.",
       "chatAttachmentNotReady": "Finish preparing or remove failed attachments before sending.",

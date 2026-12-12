@@ -21,7 +21,7 @@ import { getFreshMemorySnapshot } from '../../src/services/SystemMetricsService'
 import { performanceMonitor } from '../../src/services/PerformanceMonitor';
 import { buildPerformanceExportJson } from '../../src/services/PerformanceExport';
 import type { LlmChatMessage } from '../../src/types/chat';
-import { AUDIO_DECODER_RESERVE_PER_INPUT } from '../../src/services/AudioDecoderAdmission';
+import { AUDIO_DECODER_FILE_RESERVE_PER_INPUT } from '../../src/services/AudioDecoderAdmission';
 import { MAX_CHAT_AUDIO_ATTACHMENT_BYTES } from '../../src/utils/chatAttachments';
 import { exactPromptTokenCache } from '../../src/services/ExactPromptTokenCache';
 import { EngineStatus, LifecycleStatus } from '../../src/types/models';
@@ -4481,7 +4481,7 @@ describe('LLMEngineService', () => {
     getMultimodalSupportMock().mockResolvedValue({ vision: false, audio: true });
     await llmEngineService.load('test/model');
     (getFreshMemorySnapshot as jest.Mock).mockResolvedValue(failure === 'unknown' ? null : {
-      ...audioDecodeMemory(), freeBytes: failure === 'insufficient' ? AUDIO_DECODER_RESERVE_PER_INPUT - 1 : 1024 ** 3,
+      ...audioDecodeMemory(), freeBytes: failure === 'insufficient' ? AUDIO_DECODER_FILE_RESERVE_PER_INPUT - 1 : 1024 ** 3,
     });
     if (failure === 'oversized') (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size: MAX_CHAT_AUDIO_ATTACHMENT_BYTES + 1 });
     getFormattedChatMock().mockClear(); getTokenizeMock().mockClear();
@@ -4489,7 +4489,7 @@ describe('LLMEngineService', () => {
     completion.mockClear();
     const request = { messages: decoderAudioMessages, multimodalReadiness: decoderReadiness };
     await expect(operation === 'completion' ? llmEngineService.chatCompletion(request) : llmEngineService.countPromptTokens(request))
-      .rejects.toMatchObject({ code: failure === 'oversized' ? 'audio_decoder_size_limit' : 'model_memory_insufficient' });
+      .rejects.toMatchObject({ code: failure === 'oversized' ? 'audio_decoder_size_limit' : 'audio_decoder_memory_insufficient' });
     expect(getFormattedChatMock()).not.toHaveBeenCalled(); expect(getTokenizeMock()).not.toHaveBeenCalled();
     expect(completion).not.toHaveBeenCalled();
     expect(decoderAudioMessages[0].contentParts).toHaveLength(1);

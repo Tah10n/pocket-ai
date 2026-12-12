@@ -49,6 +49,7 @@ export type AppErrorCode =
   | 'chat_attachment_limit_exceeded'
   | 'audio_decoder_size_limit'
   | 'audio_decoder_duration_limit'
+  | 'audio_decoder_memory_insufficient'
   | 'chat_attachment_missing'
   | 'chat_attachment_not_ready'
   | 'chat_attachment_unsupported_type'
@@ -105,6 +106,7 @@ const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
   chat_attachment_limit_exceeded: 'common.errors.chatAttachmentLimitExceeded',
   audio_decoder_size_limit: 'common.errors.audioDecoderSizeLimit',
   audio_decoder_duration_limit: 'common.errors.audioDecoderDurationLimit',
+  audio_decoder_memory_insufficient: 'common.errors.audioDecoderMemoryInsufficient',
   chat_attachment_missing: 'common.errors.chatAttachmentMissing',
   chat_attachment_not_ready: 'common.errors.chatAttachmentNotReady',
   chat_attachment_unsupported_type: 'common.errors.chatAttachmentUnsupportedType',
@@ -210,6 +212,7 @@ const SAFE_APP_ERROR_CODES: ReadonlySet<string> = new Set<AppErrorCode>([
   'chat_attachment_limit_exceeded',
   'audio_decoder_size_limit',
   'audio_decoder_duration_limit',
+  'audio_decoder_memory_insufficient',
   'chat_attachment_missing',
   'chat_attachment_not_ready',
   'chat_attachment_unsupported_type',

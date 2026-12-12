@@ -1,16 +1,33 @@
+import { createLocalToolRequest, runLocalToolCompletion, type LocalToolCompletionResult } from '../services/LocalToolRun';
+import type { LlamaCompletionResult } from '../services/LlamaRuntimeAdapter';
+import { hasToolProtocol } from '../services/LocalToolRequest';
+import { sanitizeLocalToolSettings, sanitizeLocalToolRun, type LocalToolRun, type LocalToolSettings } from '../types/localTools';
+import type { LlmChatCompletionOptions } from '../types/chat';
 import { AppState, AppStateStatus } from 'react-native';
+import { isThreadLoraProfileReady } from '../utils/chatLoraProfile';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as FileSystem from 'expo-file-system/legacy';
-import { llmEngineService } from '../services/LLMEngineService';
+import { llmEngineService, type AuxiliaryRestoreReceipt } from '../services/LLMEngineService';
+import {
+  applyDocumentRetrievalCandidates,
+  publishPreparedDocumentIndexes,
+  assertDocumentRetrievalSourcesCurrent,
+  retrieveDocumentCandidates,
+  type DocumentRetrievalOptions,
+} from '../services/DocumentRetrievalService';
+import type { PrivateDocumentIndex } from '../services/DocumentIndexStore';
+import { loadOwnedRetrievalDocuments } from '../services/DocumentRetrievalDocuments';
+import { updateDocumentRetrievalStatus } from '../services/DocumentRetrievalStatus';
+import { sanitizeDocumentRetrievalSettings, type DocumentRetrievalSettings } from '../types/documentRetrieval';
 import {
   buildExactPromptTokenCacheKey,
   buildPromptMultimodalReadinessIdentity,
   exactPromptTokenCache,
 } from '../services/ExactPromptTokenCache';
 import { performanceMonitor } from '../services/PerformanceMonitor';
-import { GenerationParameters, getGenerationParametersForModel, getSettings } from '../services/SettingsStore';
+import { GenerationParameters, getGenerationParametersForModel, getSettings, sanitizeGenerationParameters } from '../services/SettingsStore';
 import { presetManager } from '../services/PresetManager';
-import { AppError, getPrivacySafeErrorLogDetails, toAppError } from '../services/AppError';
+import { AppError, isLocalToolRunErrorCode, getPrivacySafeErrorLogDetails, toAppError } from '../services/AppError';
 import { EngineStatus } from '../types/models';
 import { backgroundTaskService } from '../services/BackgroundTaskService';
 import { notificationService } from '../services/NotificationService';
@@ -65,8 +82,10 @@ import {
   getAssistantPresentation,
   getVisibleAssistantContent,
 } from '../utils/chatPresentation';
-import { resolveModelReasoningCapability, resolveReasoningRuntimeConfig } from '../utils/modelReasoningCapabilities';
-import { syncThreadParameters } from '../utils/chatThreadParameters';
+import { applyAdvancedReasoningConfig, resolveModelReasoningCapability, resolveReasoningRuntimeConfig } from '../utils/modelReasoningCapabilities';
+import { resolveThreadGenerationParameters, syncThreadParameters } from '../utils/chatThreadParameters';
+import { freezeGenerationParameters, generationFormattingIdentity, getPreparedTemplateNow, sanitizeAdvancedGenerationParameters } from '../utils/generationControls';
+import { prepareStructuredOutput, StructuredOutputConfigurationError } from '../utils/structuredOutput';
 import { PrivateStorageUnavailableError, getPrivateStorageHealthSnapshot, isPrivateStorageWritable } from '../services/storage';
 import { useTruncationTracking } from './useTruncationTracking';
 import { markInteractiveWorkStarted } from '../utils/idleTask';
@@ -89,6 +108,7 @@ import {
 } from '../services/DocumentSessionContextCache';
 import {
   rebuildDocumentContextSelection,
+  resolveNativeDocumentSelectionQuery,
   selectDocumentContext,
   type DocumentContextInput,
   type DocumentContextSelection,
@@ -115,6 +135,7 @@ import {
   getSendableDraftMediaAttachments,
   validateChatDocumentAttachmentLimit,
   validateChatMediaAttachmentLimit,
+  MAX_CHAT_ANYDOC_DOCUMENT_ATTACHMENT_BYTES,
 } from '../utils/chatAttachments';
 import { buildLlmInferenceMessagesSignature } from '../utils/llmInferenceMessageSignature';
 import {
@@ -130,6 +151,10 @@ import {
   shouldHoldAndroidQaGenerationBeforeFirstOutput,
   waitForAndroidQaGenerationGateRelease,
 } from '../services/AndroidQaGenerationEvidence';
+import {
+  recordAndroidQaLocalToolNativeFirstToken,
+  recordAndroidQaLocalToolNativeSettlement,
+} from '../services/AndroidQaLocalToolsRecovery';
 
 export { SUMMARY_AFFORDANCE_MIN_TRUNCATED_MESSAGES } from '../utils/inferenceWindow';
 const DEFAULT_CONTEXT_SIZE = 4096;
@@ -232,10 +257,10 @@ type TerminalCommitResult =
 
 type PromptPreparationEngineSnapshot = {
   readonly modelId: string;
-  readonly contextIdentity: string;
+  contextIdentity: string;
 };
 
-function assertThreadModelExecutionInvariant(
+function assertThreadModelSelectionInvariant(
   threadId: string,
   expectedModelId?: string,
 ): ChatThread {
@@ -284,6 +309,15 @@ function assertThreadModelExecutionInvariant(
     );
   }
 
+  return thread;
+}
+
+function assertThreadModelExecutionInvariant(
+  threadId: string,
+  expectedModelId?: string,
+): ChatThread {
+  const thread = assertThreadModelSelectionInvariant(threadId, expectedModelId);
+  const threadModelId = getThreadActiveModelId(thread);
   const engineState = llmEngineService.getState();
   if (engineState.status !== EngineStatus.READY || !engineState.activeModelId) {
     performanceMonitor.incrementCounter('chat.modelMismatchBlocked');
@@ -351,16 +385,42 @@ function assertPromptPreparationEngineSnapshotCurrent(snapshot: PromptPreparatio
   }
 }
 
+function acceptPromptPreparationRestore(
+  snapshot: PromptPreparationEngineSnapshot,
+  receipt: AuxiliaryRestoreReceipt,
+): void {
+  if (
+    receipt.previousContextIdentity !== snapshot.contextIdentity
+    || receipt.modelId !== snapshot.modelId
+    || receipt.restoredContextIdentity !== llmEngineService.getPromptContextIdentity()
+    || llmEngineService.getState().status !== EngineStatus.READY
+    || llmEngineService.getState().activeModelId !== snapshot.modelId
+  ) {
+    throw new AppError('engine_not_ready', 'The model context changed while preparing document retrieval.');
+  }
+  snapshot.contextIdentity = receipt.restoredContextIdentity;
+}
+
 interface ActiveGenerationState {
   threadId: string;
   messageId: string;
   stopRequested: boolean;
   nativeCompletionStarted: boolean;
+  /** Tool parsing may only expose its ordinary partial content at native settlement. */
+  deferToolTerminalUntilSettlement?: boolean;
   flushPendingAssistantPatch?: () => void;
   commitTerminalState?: () => TerminalCommitResult;
 }
 
 export type AppendUserMessageOptions = {
+  newThreadToolSettings?: LocalToolSettings;
+  newThreadDocumentRetrieval?: DocumentRetrievalSettings;
+  newThreadParameters?: {
+    modelId: string;
+    presetId: string | null;
+    revision: number;
+    paramsSnapshot: GenerationParameters;
+  };
   attachmentDrafts?: readonly AttachmentDraft[];
   documentAttachmentDrafts?: readonly ChatDocumentAttachmentDraft[];
   mediaAttachmentDrafts?: readonly ChatMediaAttachmentDraft[];
@@ -627,6 +687,7 @@ function toDocumentContextInputs(
     sourceCharCount: result.sourceCharCount,
     truncated: result.truncated,
     warnings: result.warnings,
+    retrievalOrder: result.retrievalOrder,
   }));
 }
 
@@ -837,6 +898,11 @@ async function selectSessionDocumentContextForInference(
   signal?: AbortSignal,
   cancellationGate?: AttachmentCancellationGate,
   attachmentIds?: ReadonlySet<string>,
+  retrieval?: {
+    settings: DocumentRetrievalSettings;
+    assertCurrent: () => void;
+    retainRelease: (release: () => Promise<void>) => void;
+  },
 ): Promise<ProcessedDocumentAttachmentDraftsForInference> {
   const selected = await documentSessionContextCache.selectThreadDocuments(
     threadId,
@@ -850,6 +916,24 @@ async function selectSessionDocumentContextForInference(
   );
   if (cancellationGate?.isCancellationRequested()) {
     throw cancellationGate.getCancellationError();
+  }
+  if (retrieval && resolveNativeDocumentSelectionQuery(question) !== ''
+    && (retrieval.settings.mode === 'hybrid' || retrieval.settings.rerank)) {
+    retrieval.assertCurrent();
+    const cachedIds = new Set(selected.map(entry => entry.attachment.id));
+    const missingIds = [...(attachmentIds ?? collectThreadDocumentAttachmentIds(useChatStore.getState().getThread(threadId)))]
+      .filter(attachmentId => !cachedIds.has(attachmentId));
+    if (missingIds.length > 0) {
+      const loaded = await loadOwnedRetrievalDocuments(threadId, missingIds, {
+        query: question, signal, assertCurrent: retrieval.assertCurrent,
+        maxFileBytes: MAX_CHAT_ANYDOC_DOCUMENT_ATTACHMENT_BYTES,
+        maxChars: POCKET_ANYDOC_MAX_SELECTION_CHARS,
+        maxChunks: POCKET_ANYDOC_MAX_SELECTION_CHUNKS,
+      });
+      retrieval.retainRelease(loaded.release);
+      selected.push(...loaded.entries);
+      retrieval.assertCurrent();
+    }
   }
   if (selected.length === 0) {
     return {
@@ -908,6 +992,33 @@ async function combineDocumentContextForInference(
     selectedContext,
     groups.flatMap((group) => group.failures),
   );
+}
+
+async function retrieveDocumentContextForInference(
+  question: string,
+  processed: ProcessedDocumentAttachmentDraftsForInference,
+  settings: DocumentRetrievalSettings,
+  options: DocumentRetrievalOptions,
+  pendingIndexes: Map<string, PrivateDocumentIndex>,
+): Promise<ProcessedDocumentAttachmentDraftsForInference> {
+  // Keep legacy chats and overview selection on their existing bounded path.
+  if (processed.candidates.length === 0 || resolveNativeDocumentSelectionQuery(question) === ''
+    || (settings.mode === 'lexical' && !settings.rerank)) {
+    return processed;
+  }
+  options.assertCurrent();
+  const retrieval = await retrieveDocumentCandidates(question, processed.candidates, settings, options);
+  options.assertCurrent();
+  for (const [attachmentId, index] of retrieval.preparedIndexes) pendingIndexes.set(attachmentId, index);
+  const candidates = applyDocumentRetrievalCandidates(processed.candidates, retrieval);
+  const selectedContext = await selectDocumentContext({
+    question,
+    documents: toDocumentContextInputs(candidates),
+    maxChars: POCKET_ANYDOC_MAX_SELECTION_CHARS,
+    maxChunks: POCKET_ANYDOC_MAX_SELECTION_CHUNKS,
+  });
+  options.assertCurrent();
+  return applyDocumentContextSelection(candidates, selectedContext, processed.failures);
 }
 
 function projectDocumentContextSelection(
@@ -1220,6 +1331,12 @@ async function settleActiveChatGenerationForStop(
   generation.stopRequested = true;
   notifyNativeCompletionSettlementChanged();
   releaseAndroidQaGenerationGate(generation.messageId);
+
+  if (generation.deferToolTerminalUntilSettlement && generation.nativeCompletionStarted) {
+    // Keep the replacement transaction and generation identity alive until the
+    // parser returns. The engine stop path still drains the real native work.
+    return;
+  }
 
   const settlementResult = generation.commitTerminalState
     ? generation.commitTerminalState()
@@ -2107,6 +2224,8 @@ function getLatestUserLlmMessageIndex(messages: readonly LlmChatMessage[]): numb
 
 function hasLlmMessageInferenceContent(message: LlmChatMessage): boolean {
   return message.role === 'system'
+    || Boolean(message.tool_calls?.length)
+    || (message.role === 'tool' && Boolean(message.tool_call_id))
     || message.content.trim().length > 0
     || getLlmInferenceMessageContentPartTextCount(message) > 0
     || (message.mediaPaths?.length ?? 0) > 0
@@ -2119,6 +2238,9 @@ function filterEmptyLlmInferenceMessages(messages: readonly LlmChatMessage[]): L
 }
 
 function normalizeLlmInferenceMessagePairs(messages: readonly LlmChatMessage[]): LlmChatMessage[] {
+  // Protocol groups are projected and bounded atomically by inferenceWindow.
+  // Never erase an assistant call/final answer to satisfy legacy alternation.
+  if (hasToolProtocol(messages)) return [...messages];
   const normalized: LlmChatMessage[] = [];
   let lastNonSystemRole: LlmChatMessage['role'] | null = null;
 
@@ -2377,11 +2499,11 @@ function resolveThreadReasoningRuntimeConfig(thread: Pick<ChatThread, 'modelId' 
   const model = registry.getModel(activeModelId);
   const modelName = model?.name ?? activeModelId;
   const capability = resolveModelReasoningCapability(model, activeModelId, modelName);
-  const runtimeConfig = resolveReasoningRuntimeConfig({
+  const runtimeConfig = applyAdvancedReasoningConfig(resolveReasoningRuntimeConfig({
     reasoningEffort: thread.paramsSnapshot.reasoningEffort,
     capability,
     maxTokens: thread.paramsSnapshot.maxTokens,
-  });
+  }), thread.paramsSnapshot, thread.paramsSnapshot.maxTokens);
 
   return {
     activeModelId,
@@ -2466,6 +2588,7 @@ async function refineDocumentContextWithExactPromptBudget({
     enable_thinking: runtimeConfig.enableThinking,
     reasoning_format: runtimeConfig.reasoningFormat,
   };
+  const generation = freezeGenerationParameters(baseThread.paramsSnapshot, generationWork.templateNowSeconds);
   const countResolvedMessages = async (messages: readonly LlmChatMessage[]): Promise<number> => {
     generationWork.assertCurrent();
     const resolvedMessages = await generationWork.waitFor(
@@ -2480,6 +2603,7 @@ async function refineDocumentContextWithExactPromptBudget({
     generationWork.assertCurrent();
     return generationWork.waitFor(llmEngineService.countPromptTokens({
       messages: resolvedMessages,
+      generation,
       params: tokenCountParams,
       multimodalReadiness,
       expectedModelId,
@@ -2573,6 +2697,8 @@ async function prepareRegeneratedDocumentInferenceContent({
   signal,
   nativeAssetLeases,
   onDraftMaterialized,
+  retrieveDocuments,
+  onSessionContextSourceCreated,
 }: {
   question: string;
   documentDrafts: readonly ChatDocumentAttachmentDraft[];
@@ -2586,6 +2712,10 @@ async function prepareRegeneratedDocumentInferenceContent({
   signal: AbortSignal;
   nativeAssetLeases: Set<PocketAnydocAssetLease>;
   onDraftMaterialized: (entry: MaterializedDocumentImageDraft) => void;
+  retrieveDocuments?: (
+    processed: ProcessedDocumentAttachmentDraftsForInference,
+  ) => Promise<ProcessedDocumentAttachmentDraftsForInference>;
+  onSessionContextSourceCreated?: (source: ChatDocumentSessionContextSource) => void;
 }): Promise<{
   processed: ProcessedDocumentAttachmentDraftsForInference;
   materializedImages: MaterializedDocumentImageDraft[];
@@ -2615,8 +2745,11 @@ async function prepareRegeneratedDocumentInferenceContent({
       attachmentResolution.cancellationGate,
       retainNativeDocumentAssetLeases,
       (lease) => nativeAssetLeases.add(lease),
+      onSessionContextSourceCreated !== undefined,
+      onSessionContextSourceCreated,
     ),
   );
+  if (retrieveDocuments) processed = await retrieveDocuments(processed);
   if (processed.allFailedError) {
     throw processed.allFailedError;
   }
@@ -3002,9 +3135,20 @@ export const useChatSession = () => {
       throw new Error('Thread not found');
     }
     const inferenceRevisionAtPromptStart = useChatStore.getState().inferenceRevision;
+    const toolSettings = sanitizeLocalToolSettings(storedThread.toolSettings);
+    const toolRequest = toolSettings.enabled ? createLocalToolRequest(toolSettings) : undefined;
+    let latestToolRun: LocalToolRun | undefined;
 
     const latestUserMessageId = findLatestUserMessageIdBeforeAssistant(storedThread, assistantMessageId);
     let thread = storedThread;
+    const generation = freezeGenerationParameters(storedThread.paramsSnapshot, completionOptions.generationWork?.templateNowSeconds);
+    const loadProfileSnapshot = llmEngineService.getEffectiveLoadParameters?.() ?? undefined;
+    const generationSnapshot: ChatMessage['generationSnapshot'] = {
+      ...storedThread.paramsSnapshot, ...sanitizeAdvancedGenerationParameters(generation),
+      template: { ...generation.template, now: getPreparedTemplateNow(generation) },
+    };
+    const interruptedOutput: ChatMessage['structuredOutput'] = generation.output && generation.output.mode !== 'text'
+      ? { mode: generation.output.mode, status: 'incomplete', error: 'interrupted' } : undefined;
 
     const modelId = completionOptions.expectedModelId ?? getThreadActiveModelId(storedThread);
 
@@ -3016,6 +3160,7 @@ export const useChatSession = () => {
       messageId: assistantMessageId,
       stopRequested: false,
       nativeCompletionStarted: false,
+      deferToolTerminalUntilSettlement: toolRequest !== undefined,
     };
     sharedGenerationState.current = generationState;
     notifyNativeCompletionSettlementChanged();
@@ -3025,18 +3170,24 @@ export const useChatSession = () => {
       beginAndroidQaGeneration(assistantMessageId);
     }
 
-    const throwIfGenerationStopped = () => {
-      completionOptions.generationWork?.assertCurrent();
-      if (generationState.stopRequested) {
-        throw new Error('Generation was stopped before native completion started.');
-      }
-      assertThreadModelExecutionInvariant(threadId, modelId);
+    const assertGenerationRestorationSelectionCurrent = () => {
+      assertPrivateStorageWritableForChatMutation();
+      assertThreadModelSelectionInvariant(threadId, modelId);
       if (useChatStore.getState().inferenceRevision !== inferenceRevisionAtPromptStart) {
         throw new AppError(
           'action_failed',
           'The conversation changed while preparing the prompt. Try again.',
         );
       }
+    };
+    const throwIfGenerationSelectionStopped = () => {
+      completionOptions.generationWork?.assertCurrent();
+      if (generationState.stopRequested) throw new Error('Generation was stopped before native completion started.');
+      assertGenerationRestorationSelectionCurrent();
+    };
+    const throwIfGenerationStopped = () => {
+      throwIfGenerationSelectionStopped();
+      assertThreadModelExecutionInvariant(threadId, modelId);
     };
     const promptPreparationSpan = performanceMonitor.isEnabled()
       ? performanceMonitor.startSpan('chat.prompt.total')
@@ -3062,6 +3213,11 @@ export const useChatSession = () => {
       : null;
 
     const presentationParser = createIncrementalAssistantPresentationParser();
+    const hasStructuredConstraint = generation.output !== undefined && generation.output.mode !== 'text';
+    let exactStructuredContent = '';
+    const getAssistantPresentation = () => hasStructuredConstraint
+      ? { finalContent: exactStructuredContent, thoughtContent: '' }
+      : presentationParser.getPresentation();
     let presentationSnapshotSource: 'raw' | 'native-content' | null = null;
     let tokensCount = 0;
     let hasMarkedFirstToken = false;
@@ -3134,8 +3290,17 @@ export const useChatSession = () => {
       );
     };
 
+    const assertToolResultCanPublish = () => {
+      if (!canMutateAssistantMessage({ allowStopped: true })
+        || useChatStore.getState().inferenceRevision !== inferenceRevisionAtPromptStart
+        || !isPrivateStorageWritable()) {
+        throw new AppError('action_failed', 'The conversation changed before the response settled.');
+      }
+      assertThreadModelExecutionInvariant(threadId, modelId);
+    };
+
     const hasBufferedAssistantContent = () => {
-      const presentation = presentationParser.getPresentation();
+      const presentation = getAssistantPresentation();
       return presentation.finalContent.length > 0 || presentation.thoughtContent.length > 0;
     };
 
@@ -3156,9 +3321,12 @@ export const useChatSession = () => {
 
       const elapsedSec = (Date.now() - startTime) / 1000;
       const tokensPerSec = elapsedSec > 0 ? tokensCount / elapsedSec : 0;
-      const presentation = presentationParser.getPresentation();
+      const presentation = getAssistantPresentation();
 
       const updates: Partial<ChatMessage> = {
+        generationSnapshot,
+        loadProfileSnapshot,
+        structuredOutput: interruptedOutput,
         content: presentation.finalContent,
         thoughtContent: presentation.thoughtContent || undefined,
         tokensPerSec,
@@ -3205,12 +3373,18 @@ export const useChatSession = () => {
       if (!pendingTerminalFinalization) {
         const elapsedSec = (Date.now() - startTime) / 1000;
         const tokensPerSec = elapsedSec > 0 ? tokensCount / elapsedSec : 0;
-        const presentation = presentationParser.getPresentation();
+        const presentation = getAssistantPresentation();
         const bufferedThoughtContent = presentation.thoughtContent.length > 0
           ? presentation.thoughtContent
           : null;
         pendingTerminalFinalization = {
           ...finalization,
+          generationSnapshot,
+          loadProfileSnapshot,
+          toolRun: finalization.outcome === 'stopped' && generationState.stopRequested && latestToolRun
+            ? { ...sanitizeLocalToolRun(latestToolRun, true)!, status: 'cancelled' }
+            : latestToolRun,
+          structuredOutput: finalization.structuredOutput ?? interruptedOutput,
           content: finalization.content ?? presentation.finalContent,
           thoughtContent: finalization.thoughtContent === undefined
             ? bufferedThoughtContent
@@ -3255,7 +3429,7 @@ export const useChatSession = () => {
         return;
       }
 
-      const presentation = presentationParser.getPresentation();
+      const presentation = getAssistantPresentation();
       const delayMs = resolveAssistantStreamPatchInterval({
         tokensCount,
         visibleCharCount: presentation.finalContent.length,
@@ -3323,6 +3497,7 @@ export const useChatSession = () => {
       stop: () => settleActiveChatGenerationForStop(generationState),
     });
     try {
+      prepareStructuredOutput(generation.output);
       releasePromptPreparation = llmEngineService.beginPromptPreparation();
       const {
         activeModelId,
@@ -3349,15 +3524,17 @@ export const useChatSession = () => {
           generationState.stopRequested = true;
           notifyNativeCompletionSettlementChanged();
           releaseAndroidQaGenerationGate(assistantMessageId);
-          const result = finalizeBufferedAssistantTurn(
-            { outcome: 'stopped' },
-            { allowStopped: true },
-          );
-          if (isAssistantTurnSettled(result)) {
-            recordCompletionStats('stopped');
-            sendOutcomeNotificationOnce('interrupted');
-          } else {
-            resolveTerminalCommitError(result);
+          if (!generationState.deferToolTerminalUntilSettlement || !generationState.nativeCompletionStarted) {
+            const result = finalizeBufferedAssistantTurn(
+              { outcome: 'stopped' },
+              { allowStopped: true },
+            );
+            if (isAssistantTurnSettled(result)) {
+              recordCompletionStats('stopped');
+              sendOutcomeNotificationOnce('interrupted');
+            } else {
+              resolveTerminalCommitError(result);
+            }
           }
         } finally {
           void (async () => {
@@ -3484,6 +3661,7 @@ export const useChatSession = () => {
         enableThinking: params.enable_thinking,
         reasoningFormat: params.reasoning_format,
         addGenerationPrompt: params.add_generation_prompt,
+        formattingIdentity: JSON.stringify([generationFormattingIdentity(generation), toolRequest]),
       });
       const resolvePromptTokenMessages = (messagesToCount: LlmChatMessage[]) => messagesToCount.map((message) => (
         resolveLlmMessageSupportedInferenceContent(message, effectiveMultimodalReadiness, activeModelId)
@@ -3502,6 +3680,8 @@ export const useChatSession = () => {
             : null;
           const tokenCountPromise = llmEngineService.countPromptTokens({
             messages: sanitizedMessagesToCount,
+            generation,
+            toolRequest,
             params,
             multimodalReadiness: effectiveMultimodalReadiness,
             expectedModelId: activeModelId,
@@ -3588,6 +3768,7 @@ export const useChatSession = () => {
         promptTokens = result.promptTokens;
         promptSafetyMarginTokens = result.promptSafetyMarginTokens;
       } catch (error) {
+        if (error instanceof StructuredOutputConfigurationError) throw error;
         if (generationState.stopRequested) {
           throw error;
         }
@@ -3808,8 +3989,9 @@ export const useChatSession = () => {
       }
       generationState.nativeCompletionStarted = true;
       notifyNativeCompletionSettlementChanged();
-      const completion = await llmEngineService.chatCompletion({
+      const requestOptions: LlmChatCompletionOptions = {
         messages,
+        generation,
         expectedModelId: modelId,
         multimodalReadiness: effectiveMultimodalReadiness,
         params: {
@@ -3854,6 +4036,13 @@ export const useChatSession = () => {
           }
           streamingCallbackRevision += 1;
           const callbackRevision = streamingCallbackRevision;
+          if (hasStructuredConstraint) {
+            if (typeof token === 'string') exactStructuredContent += token;
+            else if (token.content !== undefined) exactStructuredContent = token.content;
+            else if (token.reasoningContent === undefined) {
+              exactStructuredContent = token.accumulatedText ?? exactStructuredContent + token.token;
+            }
+          }
 
           if (typeof token === 'string') {
             appendPresentationDelta(token);
@@ -3920,17 +4109,70 @@ export const useChatSession = () => {
               presentationParser.doesVisibleContentEndAtSentenceBoundary(),
           });
         },
-      });
+      };
+      let completion: LlamaCompletionResult;
+      let localToolOutcome: LocalToolCompletionResult['localToolOutcome'] | undefined;
+      if (toolRequest) {
+        const toolCompletion = await runLocalToolCompletion({
+            options: requestOptions, threadId, runId: assistantMessageId,
+            settings: toolSettings, assertCurrent: throwIfGenerationStopped,
+            assertSelectionCurrent: throwIfGenerationSelectionStopped,
+            assertRestorationSelectionCurrent: assertGenerationRestorationSelectionCurrent,
+            assertCanPublish: assertToolResultCanPublish,
+            ...(isAndroidQaEvidenceEnabled && process.env.EXPO_PUBLIC_ANDROID_QA === '1' ? {
+              onNativeStage: (stage: 'count_prompt' | 'completion' | 'first_token') => {
+                if (stage === 'first_token') recordAndroidQaLocalToolNativeFirstToken({
+                  threadId, runId: assistantMessageId, phase: latestToolRun?.phase ?? 'tools',
+                });
+              },
+              onNativeStep: ({ phase, result }: { phase: 'tools' | 'final'; result: LlamaCompletionResult }) => {
+                recordAndroidQaLocalToolNativeSettlement({ threadId, runId: assistantMessageId, phase, result });
+              },
+            } : {}),
+            onProgress: (run) => {
+              if (!canMutateAssistantMessage({ allowStopped: true })
+                || useChatStore.getState().inferenceRevision !== inferenceRevisionAtPromptStart) return;
+              latestToolRun = run;
+              patchAssistantMessage(threadId, assistantMessageId, { toolRun: run });
+            },
+          });
+        completion = toolCompletion;
+        localToolOutcome = toolCompletion.localToolOutcome;
+      } else {
+        completion = await llmEngineService.chatCompletion(requestOptions);
+      }
       if (isAndroidQaEvidenceEnabled) {
         await waitForAndroidQaGenerationGateRelease(assistantMessageId);
       }
       generationState.nativeCompletionStarted = false;
       notifyNativeCompletionSettlementChanged();
 
+      const currentPresentation = getAssistantPresentation();
+      const structured = generation.output !== undefined && generation.output.mode !== 'text';
+      const finalThoughtContent = resolveSuccessfulAssistantThought({
+        completionContent: completion.content,
+        completionReasoningContent: completion.reasoning_content,
+        completionText: toolRequest ? completion.content ?? undefined : completion.text,
+        streamedThoughtContent: currentPresentation.thoughtContent,
+      });
+      const settledContent = structured
+        ? (toolRequest ? completion.content ?? '' : completion.content ?? completion.text ?? '')
+        : resolveSuccessfulAssistantContent({
+            completionContent: completion.content,
+            completionText: toolRequest ? completion.content ?? undefined : completion.text,
+            preferRawSnapshot: !toolRequest && latestRawAssistantSnapshotRevision > latestPresentationUpdateRevision,
+            streamedContent: currentPresentation.finalContent,
+            rawSnapshot: toolRequest ? undefined : latestRawAssistantSnapshot,
+          });
+
       if (generationState.stopRequested) {
         if (isMatchingGeneration(threadId, assistantMessageId)) {
           const result = terminalSettlement.result ?? finalizeBufferedAssistantTurn(
-            { outcome: 'stopped' },
+            { outcome: 'stopped',
+              ...(toolRequest ? { content: settledContent,
+                thoughtContent: !structured && finalThoughtContent.length > 0 ? finalThoughtContent : null,
+                structuredOutput: completion.structuredOutput } : {}),
+            },
             { allowStopped: true },
           );
           if (isAssistantTurnSettled(result)) {
@@ -3943,36 +4185,31 @@ export const useChatSession = () => {
         return;
       }
 
-      const currentPresentation = presentationParser.getPresentation();
-      const finalThoughtContent = resolveSuccessfulAssistantThought({
-        completionContent: completion.content,
-        completionReasoningContent: completion.reasoning_content,
-        completionText: completion.text,
-        streamedThoughtContent: currentPresentation.thoughtContent,
-      });
       const completionTelemetry = typeof llmEngineService.getLastCompletionTelemetry === 'function'
         ? llmEngineService.getLastCompletionTelemetry()
         : null;
+      const outputValidation = completion.structuredOutput;
+      const outputIncomplete = outputValidation?.status === 'incomplete' || localToolOutcome?.status === 'stopped';
+      const outputInvalid = outputValidation?.status === 'invalid' || localToolOutcome?.status === 'error';
+      const terminalErrorFields = localToolOutcome?.status === 'error' && localToolOutcome.reason === 'timeout'
+        ? { errorCode: 'local_tool_timeout', errorMessage: 'The local tool run reached its time limit.' }
+        : { errorCode: 'structured_output_invalid', errorMessage: 'The output did not satisfy the selected format.' };
       const successResult = finalizeBufferedAssistantTurn({
-        outcome: 'success',
-        content: resolveSuccessfulAssistantContent({
-          completionContent: completion.content,
-          completionText: completion.text,
-          preferRawSnapshot:
-            latestRawAssistantSnapshotRevision > latestPresentationUpdateRevision,
-          streamedContent: currentPresentation.finalContent,
-          rawSnapshot: latestRawAssistantSnapshot,
-        }),
-        thoughtContent: finalThoughtContent.length > 0 ? finalThoughtContent : null,
+        ...(outputInvalid
+          ? { outcome: 'error' as const, ...terminalErrorFields }
+          : { outcome: outputIncomplete ? 'stopped' as const : 'success' as const }),
+        structuredOutput: outputValidation,
+        content: settledContent,
+        thoughtContent: !structured && finalThoughtContent.length > 0 ? finalThoughtContent : null,
         inferenceMetrics: completionTelemetry ?? undefined,
       });
       const successCommitError = resolveTerminalCommitError(successResult);
       if (successCommitError) {
         throw successCommitError;
       }
-      recordCompletionStats('success');
+      recordCompletionStats(outputInvalid ? 'error' : outputIncomplete ? 'stopped' : 'success');
 
-      if (AppState.currentState !== 'active') {
+      if (!outputInvalid && !outputIncomplete && AppState.currentState !== 'active') {
         void notificationService.sendCompletionNotification('inference', { threadId });
       }
     } catch (error) {
@@ -4004,6 +4241,7 @@ export const useChatSession = () => {
       const appError = toAppError(error);
       const assistantErrorCode = appError.code === 'chat_model_mismatch'
         || appError.code === 'chat_model_not_loaded'
+        || isLocalToolRunErrorCode(appError.code)
         ? appError.code
         : 'generation_failed';
 
@@ -4076,6 +4314,9 @@ export const useChatSession = () => {
 
     const threadModelId = getThreadActiveModelId(thread);
     assertThreadModelExecutionInvariant(thread.id, threadModelId);
+    if (!isThreadLoraProfileReady(thread, llmEngineService.getEffectiveLoadParameters?.())) {
+      throw new AppError('chat_model_mismatch', 'Restore this conversation’s adapter configuration before generating.');
+    }
 
     if (
       llmEngineService.hasActiveCompletion()
@@ -4099,7 +4340,16 @@ export const useChatSession = () => {
     const targetModelId = existingThreadAtStart
       ? getThreadActiveModelId(existingThreadAtStart)
       : settings.activeModelId?.trim() ?? '';
-    const newThreadModelParams = getGenerationParametersForModel(targetModelId);
+    const selectedPreset = settings.activePresetId ? presetManager.getPreset(settings.activePresetId) : undefined;
+    const draftParameters = !existingThreadAtStart ? options.newThreadParameters : undefined;
+    if (draftParameters && (draftParameters.modelId !== targetModelId
+      || draftParameters.presetId !== settings.activePresetId
+      || draftParameters.revision !== interactiveStateAtStart.newThreadRevision)) {
+      throw new AppError('action_failed', 'The new conversation settings changed before sending. Please retry.');
+    }
+    const newThreadModelParams = draftParameters
+      ? sanitizeGenerationParameters(draftParameters.paramsSnapshot)
+      : selectedPreset?.generationParameters ?? getGenerationParametersForModel(targetModelId);
 
     if (existingThreadAtStart) {
       ensureThreadCanGenerate(existingThreadAtStart, 'sending another message');
@@ -4168,6 +4418,31 @@ export const useChatSession = () => {
     });
     const pocketAnydocAssetLeases = new Set<PocketAnydocAssetLease>();
     const ownedSessionContextSources = new Set<ChatDocumentSessionContextSource>();
+    const pendingDocumentIndexes = new Map<string, PrivateDocumentIndex>();
+    const documentRetrievalSettings = sanitizeDocumentRetrievalSettings(
+      existingThreadAtStart?.documentRetrieval ?? options.newThreadDocumentRetrieval,
+    );
+    const retrievalDocumentReleases = new Set<() => Promise<void>>();
+    const assertDocumentPreparationOwnerCurrent = () => {
+      assertPrivateStorageWritableForChatMutation();
+      const state = useChatStore.getState();
+      if (
+        state.inferenceRevision !== interactiveRevisionAtStart
+        || state.activeThreadId !== activeThreadIdAtStart
+        || (existingThreadAtStart && state.getThread(existingThreadAtStart.id) !== existingThreadAtStart)
+        || (!existingThreadAtStart && (
+          state.newThreadRevision !== interactiveStateAtStart.newThreadRevision
+          || getSettings().activeModelId?.trim() !== targetModelId
+          || getSettings().activePresetId !== settings.activePresetId
+        ))
+      ) {
+        throw new AppError('action_failed', 'The conversation changed while preparing document retrieval.');
+      }
+    };
+    const assertDocumentPreparationSelectionCurrent = () => {
+      generationWork.assertCurrent();
+      assertDocumentPreparationOwnerCurrent();
+    };
     let ownedMaterializedDocumentImageDrafts: MaterializedDocumentImageDraft[] = [];
     attachmentResolution.setCancellationCheck(generationWork.assertCurrent);
     let releaseInteractivePromptPreparation: (() => void) | null = null;
@@ -4255,6 +4530,11 @@ export const useChatSession = () => {
               documentAbortController.signal,
               attachmentResolution.cancellationGate,
               cachedDocumentAttachmentIds,
+              {
+                settings: documentRetrievalSettings,
+                assertCurrent: assertDocumentPreparationSelectionCurrent,
+                retainRelease: release => retrievalDocumentReleases.add(release),
+              },
             ),
           )
         : await processDocumentAttachmentDraftsForInference(text, []);
@@ -4263,6 +4543,29 @@ export const useChatSession = () => {
           text,
           [newlyProcessedDocumentAttachments, selectedSessionDocumentAttachments],
         ),
+      );
+      processedDocumentAttachments = await retrieveDocumentContextForInference(
+        text,
+        processedDocumentAttachments,
+        documentRetrievalSettings,
+        {
+          threadId: existingThreadAtStart?.id,
+          signal: documentAbortController.signal,
+          prepareMissing: true,
+          assertCurrent: assertDocumentPreparationSelectionCurrent,
+          assertSelectionCurrent: assertDocumentPreparationOwnerCurrent,
+          assertProvisionalEntryCurrent: (entry) => {
+            assertDocumentPreparationOwnerCurrent();
+            if (!newlyProcessedDocumentAttachments.candidates.some(candidate => (
+              candidate.attachment === entry.attachment && candidate.result === entry.result
+            ))) throw new AppError('action_failed', 'The document preparation owner changed.');
+          },
+          onRestored: (receipt) => {
+            assertDocumentPreparationSelectionCurrent();
+            acceptPromptPreparationRestore(promptPreparationEngineSnapshot, receipt);
+          },
+        },
+        pendingDocumentIndexes,
       );
       const usesTransientSessionDocumentContext = selectedSessionDocumentAttachments.candidates.length > 0;
       const transientSessionDocumentAttachmentIds = new Set(
@@ -4351,6 +4654,7 @@ export const useChatSession = () => {
         presetId: settings.activePresetId,
         presetSnapshot: newThreadPresetSnapshot,
         paramsSnapshot: newThreadModelParams,
+        loraSnapshot: llmEngineService.getEffectiveLoadParameters?.()?.loraAdapters ?? [],
         messages: [],
         createdAt: userMessageCreatedAt,
         updatedAt: userMessageCreatedAt,
@@ -4573,8 +4877,15 @@ export const useChatSession = () => {
           presetId: settings.activePresetId,
           presetSnapshot: newThreadPresetSnapshot,
           paramsSnapshot: newThreadModelParams,
+          loraSnapshot: llmEngineService.getEffectiveLoadParameters?.()?.loraAdapters ?? [],
         });
 
+      if (!existingThreadAtStart && options.newThreadToolSettings) {
+        useChatStore.getState().updateThreadToolSettings(threadId, options.newThreadToolSettings);
+      }
+      if (!existingThreadAtStart && options.newThreadDocumentRetrieval) {
+        useChatStore.getState().updateThreadDocumentRetrieval(threadId, documentRetrievalSettings);
+      }
       if (!setActiveThread(threadId)) {
         throw new AppError(
           'action_failed',
@@ -4636,7 +4947,31 @@ export const useChatSession = () => {
 
       appendMessage(threadId, userMessage);
       didAppendUserMessage = true;
+      const committedSendRevision = useChatStore.getState().inferenceRevision;
+      const assertCommittedSendCurrent = () => {
+        generationWork.assertCurrent();
+        assertPrivateStorageWritableForChatMutation();
+        assertThreadModelExecutionInvariant(threadId, targetModelId);
+        assertPromptPreparationEngineSnapshotCurrent(promptPreparationEngineSnapshot);
+        if (useChatStore.getState().inferenceRevision !== committedSendRevision) {
+          throw new AppError('action_failed', 'The conversation settings changed after the message was saved.');
+        }
+      };
+      // History now owns persisted images, even if derived-cache publication fails or is cancelled.
       ownedMaterializedDocumentImageDrafts = transientMaterializedDocumentImages;
+      options.onUserMessageAppended?.(userMessage);
+      const retrievalMetadata = processedDocumentAttachments.candidates.find(entry => entry.result.retrieval)?.result.retrieval;
+      if (!existingThreadAtStart && retrievalMetadata) {
+        updateDocumentRetrievalStatus(threadId, { lastSearch: retrievalMetadata });
+      }
+      const persistedDocumentIds = new Set(persistedDocumentSelection.attachments.map(attachment => attachment.id));
+      for (const attachmentId of pendingDocumentIndexes.keys()) {
+        if (!persistedDocumentIds.has(attachmentId)) pendingDocumentIndexes.delete(attachmentId);
+      }
+      await publishPreparedDocumentIndexes(
+        threadId, persistedDocumentSelection.selectedCandidates, pendingDocumentIndexes,
+        assertCommittedSendCurrent,
+      );
       if (documentAttachmentDrafts.length > 0) {
         const persistedDocumentById = new Map(messageAttachments.flatMap((attachment) => (
           isGenericChatAttachment(attachment) && attachment.kind === 'document'
@@ -4653,7 +4988,14 @@ export const useChatSession = () => {
           ownedSessionContextSources.delete(source);
         }
       }
-      options.onUserMessageAppended?.(userMessage);
+
+      if (documentRetrievalSettings.mode === 'hybrid' || documentRetrievalSettings.rerank) {
+        const committedDocumentIds = collectThreadDocumentAttachmentIds(useChatStore.getState().getThread(threadId));
+        await assertDocumentRetrievalSourcesCurrent(threadId,
+          processedDocumentAttachments.candidates.filter(entry => committedDocumentIds.has(entry.attachment.id)),
+          assertCommittedSendCurrent);
+      }
+      assertCommittedSendCurrent();
 
       const assistantMessageId = createAssistantPlaceholder(threadId, threadModelId);
       const transientDocumentImageAttachments = materializeAttachmentDraftsForMessage({
@@ -4684,30 +5026,34 @@ export const useChatSession = () => {
       }
       throw error;
     } finally {
-      releaseAndroidQaGenerationGate(documentPreparationQaOperationId);
-      unsubscribeDocumentCancellation();
-      documentPreparationAbortControllersRef.current.delete(documentAbortController);
-      if (ownedMaterializedDocumentImageDrafts.length > 0) {
-        try {
-          await chatAttachmentStorageService.discardDrafts(
-            ownedMaterializedDocumentImageDrafts.map((entry) => entry.draft),
-          );
-        } catch (error) {
-          console.warn('[ChatSession] Failed to discard unpersisted document image drafts', {
-            ...getPrivacySafeErrorLogDetails(error),
-          });
+      pendingDocumentIndexes.clear();
+      try {
+        releaseAndroidQaGenerationGate(documentPreparationQaOperationId);
+        unsubscribeDocumentCancellation();
+        documentPreparationAbortControllersRef.current.delete(documentAbortController);
+        if (ownedMaterializedDocumentImageDrafts.length > 0) {
+          try {
+            await chatAttachmentStorageService.discardDrafts(
+              ownedMaterializedDocumentImageDrafts.map((entry) => entry.draft),
+            );
+          } catch (error) {
+            console.warn('[ChatSession] Failed to discard unpersisted document image drafts', {
+              ...getPrivacySafeErrorLogDetails(error),
+            });
+          }
+          ownedMaterializedDocumentImageDrafts = [];
         }
-        ownedMaterializedDocumentImageDrafts = [];
+        await releasePocketAnydocAssetLeases(pocketAnydocAssetLeases);
+        pocketAnydocAssetLeases.clear();
+        await releaseDocumentSessionContextSources(ownedSessionContextSources);
+        ownedSessionContextSources.clear();
+        for (const release of retrievalDocumentReleases) await release();
+        if (isMountedRef.current) {
+          setIsPreparingDocuments(false);
+        }
+      } finally {
+        try { releaseInteractivePromptPreparation?.(); } finally { generationWork.finish(); }
       }
-      await releasePocketAnydocAssetLeases(pocketAnydocAssetLeases);
-      pocketAnydocAssetLeases.clear();
-      await releaseDocumentSessionContextSources(ownedSessionContextSources);
-      ownedSessionContextSources.clear();
-      if (isMountedRef.current) {
-        setIsPreparingDocuments(false);
-      }
-      releaseInteractivePromptPreparation?.();
-      generationWork.finish();
     }
   }, [
     appendMessage,
@@ -4762,6 +5108,20 @@ export const useChatSession = () => {
     );
     const promptPreparationEngineSnapshot = capturePromptPreparationEngineSnapshot(activeModelId);
     const generationWork = beginChatGenerationWork('regenerate_user_message');
+    const regenerationRevision = useChatStore.getState().inferenceRevision;
+    const documentRetrievalSettings = sanitizeDocumentRetrievalSettings(activeThread.documentRetrieval);
+    const assertRegenerationOwnerCurrent = () => {
+      assertPrivateStorageWritableForChatMutation();
+      assertThreadModelSelectionInvariant(activeThread.id, activeModelId);
+      const state = useChatStore.getState();
+      if (state.getThread(activeThread.id) !== activeThread || state.inferenceRevision !== regenerationRevision) {
+        throw new AppError('action_failed', 'The conversation changed while preparing document retrieval.');
+      }
+    };
+    const assertRegenerationSelectionCurrent = () => {
+      generationWork.assertCurrent();
+      assertRegenerationOwnerCurrent();
+    };
     const documentPreparationQaOperationId = createChatId('message');
     beginAndroidQaGeneration(documentPreparationQaOperationId);
     const documentAbortController = new AbortController();
@@ -4770,6 +5130,11 @@ export const useChatSession = () => {
       documentAbortController.abort();
     });
     const pocketAnydocAssetLeases = new Set<PocketAnydocAssetLease>();
+    const ownedSessionContextSources = new Set<ChatDocumentSessionContextSource>();
+    const pendingDocumentIndexes = new Map<string, PrivateDocumentIndex>();
+    let preparedIndexEntries: ProcessedDocumentAttachmentCandidate[] = [];
+    let committedRegeneratedDocuments: ProcessedDocumentAttachmentDraftsForInference | null = null;
+    const retrievalDocumentReleases = new Set<() => Promise<void>>();
     let ownedMaterializedDocumentImageDrafts: MaterializedDocumentImageDraft[] = [];
     let transientRegenerationDocumentImages: MaterializedDocumentImageDraft[] = [];
     let branchCacheReconciliation: Promise<void> | null = null;
@@ -4777,10 +5142,42 @@ export const useChatSession = () => {
       if (!isAssistantTurnSettled(result)) {
         return;
       }
-      const reconciliation = documentSessionContextCache.retainThreadAttachments(
-        activeThread.id,
-        collectThreadDocumentAttachmentIds(useChatStore.getState().getThread(activeThread.id)),
-      );
+      const reconciliation = (async () => {
+        const committedRevision = useChatStore.getState().inferenceRevision;
+        try {
+          if (result.status === 'committed' && committedRegeneratedDocuments) {
+            const committedThread = useChatStore.getState().getThread(activeThread.id);
+            const committedAttachments = committedThread?.messages.flatMap(message => message.attachments ?? []) ?? [];
+            for (const { attachment, result: processedResult } of committedRegeneratedDocuments.selectedCandidates) {
+              const ownedAttachment = committedAttachments.find(item => (
+                item.id === attachment.id && isGenericChatAttachment(item) && item.kind === 'document'
+              )) as Extract<ChatAttachment, { kind: 'document' }> | undefined;
+              if (ownedAttachment && processedResult.sessionContextSource) {
+                await documentSessionContextCache.put(activeThread.id, ownedAttachment, processedResult);
+                ownedSessionContextSources.delete(processedResult.sessionContextSource);
+              }
+            }
+            const committedIds = collectThreadDocumentAttachmentIds(committedThread);
+            for (const attachmentId of pendingDocumentIndexes.keys()) {
+              if (!committedIds.has(attachmentId)) pendingDocumentIndexes.delete(attachmentId);
+            }
+            await publishPreparedDocumentIndexes(activeThread.id, preparedIndexEntries, pendingDocumentIndexes, () => {
+              generationWork.assertCurrent();
+              assertPrivateStorageWritableForChatMutation();
+              assertThreadModelExecutionInvariant(activeThread.id, activeModelId);
+              if (useChatStore.getState().inferenceRevision !== committedRevision) {
+                throw new AppError('action_failed', 'The conversation settings changed after branch commit.');
+              }
+            });
+          }
+        } finally {
+          pendingDocumentIndexes.clear();
+          await documentSessionContextCache.retainThreadAttachments(
+            activeThread.id,
+            collectThreadDocumentAttachmentIds(useChatStore.getState().getThread(activeThread.id)),
+          );
+        }
+      })();
       branchCacheReconciliation = reconciliation;
       void reconciliation.catch((error) => {
         console.warn('[ChatSession] Failed to reconcile regenerated document sessions', {
@@ -4826,6 +5223,49 @@ export const useChatSession = () => {
         ...activeThread,
         messages: activeThread.messages.slice(0, targetMessageIndex),
       };
+      const cachedRegenerationAttachmentIds = collectThreadDocumentAttachmentIds(regenerationBaseThread);
+      regenerationDocumentInputs.documentDrafts.forEach(draft => {
+        if (draft.id) cachedRegenerationAttachmentIds.delete(draft.id);
+      });
+      const cachedRegenerationDocuments = cachedRegenerationAttachmentIds.size > 0
+        ? await generationWork.waitFor(selectSessionDocumentContextForInference(
+            activeThread.id, normalizedContent, documentAbortController.signal,
+            attachmentResolution.cancellationGate, cachedRegenerationAttachmentIds,
+            {
+              settings: documentRetrievalSettings,
+              assertCurrent: assertRegenerationSelectionCurrent,
+              retainRelease: release => retrievalDocumentReleases.add(release),
+            },
+          ))
+        : await processDocumentAttachmentDraftsForInference(normalizedContent, []);
+      let retrievedRegenerationDocuments: ProcessedDocumentAttachmentDraftsForInference | null = null;
+      const retrieveRegenerationDocuments = async (processed: ProcessedDocumentAttachmentDraftsForInference) => {
+        const combined = await combineDocumentContextForInference(normalizedContent, [processed, cachedRegenerationDocuments]);
+        preparedIndexEntries = combined.candidates;
+        retrievedRegenerationDocuments = await retrieveDocumentContextForInference(
+          normalizedContent, combined, documentRetrievalSettings,
+          {
+            threadId: activeThread.id,
+            signal: documentAbortController.signal,
+            prepareMissing: true,
+            assertCurrent: assertRegenerationSelectionCurrent,
+            assertSelectionCurrent: assertRegenerationOwnerCurrent,
+            assertProvisionalEntryCurrent: entry => {
+              assertRegenerationOwnerCurrent();
+              if (!processed.candidates.some(candidate => (
+                candidate.attachment === entry.attachment && candidate.result === entry.result
+              ))) throw new AppError('action_failed', 'The edited document preparation owner changed.');
+            },
+            onRestored: receipt => {
+              assertRegenerationSelectionCurrent();
+              acceptPromptPreparationRestore(promptPreparationEngineSnapshot, receipt);
+            },
+          }, pendingDocumentIndexes,
+        );
+        return projectDocumentContextSelection(
+          retrievedRegenerationDocuments, new Set(processed.candidates.map(entry => entry.attachment.id)),
+        );
+      };
       if (regenerationDocumentInputs.documentDrafts.length > 0) {
         setIsPreparingDocuments(true);
         if (activateAndroidQaDocumentPreparationGate(documentPreparationQaOperationId)) {
@@ -4850,6 +5290,12 @@ export const useChatSession = () => {
           generationWork,
           signal: documentAbortController.signal,
           nativeAssetLeases: pocketAnydocAssetLeases,
+          ...((documentRetrievalSettings.mode === 'hybrid' || documentRetrievalSettings.rerank)
+            ? {
+                retrieveDocuments: retrieveRegenerationDocuments,
+                onSessionContextSourceCreated: (source: ChatDocumentSessionContextSource) => ownedSessionContextSources.add(source),
+              }
+            : null),
           onDraftMaterialized: (entry) => {
             ownedMaterializedDocumentImageDrafts.push(entry);
           },
@@ -4876,6 +5322,11 @@ export const useChatSession = () => {
         ];
         replacementContentParts = preparedDocuments.processed.contentParts;
         replacementContent = normalizedContent || DOCUMENT_ATTACHMENT_MESSAGE_PLACEHOLDER;
+        preparedDocuments.processed.candidates.forEach(({ result }) => {
+          if (result.nativeAssetLease && (result.nativeAssetLease as unknown) === result.sessionContextSource) {
+            pocketAnydocAssetLeases.delete(result.nativeAssetLease);
+          }
+        });
         await releasePocketAnydocAssetLeases(pocketAnydocAssetLeases);
         pocketAnydocAssetLeases.clear();
 
@@ -4890,33 +5341,32 @@ export const useChatSession = () => {
         }
         assertPromptPreparationEngineSnapshotCurrent(promptPreparationEngineSnapshot);
       }
-      const cachedRegenerationAttachmentIds = collectThreadDocumentAttachmentIds(regenerationBaseThread);
-      regeneratedDocumentSelection?.candidates.forEach(({ attachment }) => {
-        cachedRegenerationAttachmentIds.delete(attachment.id);
-      });
-      const cachedRegenerationDocuments = cachedRegenerationAttachmentIds.size > 0
-        ? await generationWork.waitFor(
-            selectSessionDocumentContextForInference(
-              activeThread.id,
-              normalizedContent,
-              documentAbortController.signal,
-              attachmentResolution.cancellationGate,
-              cachedRegenerationAttachmentIds,
-            ),
-          )
-        : await processDocumentAttachmentDraftsForInference(normalizedContent, []);
+      if (!regeneratedDocumentSelection && (documentRetrievalSettings.mode === 'hybrid' || documentRetrievalSettings.rerank)) {
+        retrievedRegenerationDocuments = await retrieveDocumentContextForInference(
+          normalizedContent, cachedRegenerationDocuments, documentRetrievalSettings,
+          {
+            threadId: activeThread.id, signal: documentAbortController.signal, prepareMissing: true,
+            assertCurrent: assertRegenerationSelectionCurrent,
+            assertSelectionCurrent: assertRegenerationOwnerCurrent,
+            onRestored: receipt => {
+              assertRegenerationSelectionCurrent();
+              acceptPromptPreparationRestore(promptPreparationEngineSnapshot, receipt);
+            },
+          }, pendingDocumentIndexes,
+        );
+      }
       const usesTransientSessionDocumentContext = cachedRegenerationDocuments.candidates.length > 0;
       let transientRegenerationDocuments = cachedRegenerationDocuments;
       let transientRegenerationAttachmentIds = new Set(
         cachedRegenerationDocuments.candidates.map(({ attachment }) => attachment.id),
       );
       if (usesTransientSessionDocumentContext) {
-        transientRegenerationDocuments = regeneratedDocumentSelection
+        transientRegenerationDocuments = retrievedRegenerationDocuments ?? (regeneratedDocumentSelection
           ? await generationWork.waitFor(combineDocumentContextForInference(
               normalizedContent,
               [regeneratedDocumentSelection, cachedRegenerationDocuments],
             ))
-          : cachedRegenerationDocuments;
+          : cachedRegenerationDocuments);
         transientRegenerationAttachmentIds = new Set(
           transientRegenerationDocuments.candidates.map(({ attachment }) => attachment.id),
         );
@@ -5023,7 +5473,8 @@ export const useChatSession = () => {
         throw new Error('The conversation changed while selecting regeneration context. Try again.');
       }
       assertPromptPreparationEngineSnapshotCurrent(promptPreparationEngineSnapshot);
-      const branchParamsSnapshot = getGenerationParametersForModel(activeModelId);
+      const branchParamsSnapshot = resolveThreadGenerationParameters(activeThread);
+      committedRegeneratedDocuments = regeneratedDocumentSelection;
 
       const assistantMessageId = replaceBranchFromUserMessage(
         activeThread.id,
@@ -5069,30 +5520,36 @@ export const useChatSession = () => {
       }
       throw error;
     } finally {
-      if (branchCacheReconciliation) {
-        await branchCacheReconciliation;
-      }
-      releaseAndroidQaGenerationGate(documentPreparationQaOperationId);
-      unsubscribeDocumentCancellation();
-      documentPreparationAbortControllersRef.current.delete(documentAbortController);
-      if (ownedMaterializedDocumentImageDrafts.length > 0) {
-        try {
-          await chatAttachmentStorageService.discardDrafts(
-            ownedMaterializedDocumentImageDrafts.map((entry) => entry.draft),
-          );
-        } catch (error) {
-          console.warn('[ChatSession] Failed to discard regenerated document image drafts', {
-            ...getPrivacySafeErrorLogDetails(error),
-          });
+      try {
+        if (branchCacheReconciliation) {
+          await Promise.resolve(branchCacheReconciliation).catch(() => undefined);
         }
+        pendingDocumentIndexes.clear();
+        releaseAndroidQaGenerationGate(documentPreparationQaOperationId);
+        unsubscribeDocumentCancellation();
+        documentPreparationAbortControllersRef.current.delete(documentAbortController);
+        if (ownedMaterializedDocumentImageDrafts.length > 0) {
+          try {
+            await chatAttachmentStorageService.discardDrafts(
+              ownedMaterializedDocumentImageDrafts.map((entry) => entry.draft),
+            );
+          } catch (error) {
+            console.warn('[ChatSession] Failed to discard regenerated document image drafts', {
+              ...getPrivacySafeErrorLogDetails(error),
+            });
+          }
+        }
+        await releasePocketAnydocAssetLeases(pocketAnydocAssetLeases);
+        pocketAnydocAssetLeases.clear();
+        await releaseDocumentSessionContextSources(ownedSessionContextSources);
+        ownedSessionContextSources.clear();
+        for (const release of retrievalDocumentReleases) await release();
+        if (isMountedRef.current && regenerationDocumentInputs.documentDrafts.length > 0) {
+          setIsPreparingDocuments(false);
+        }
+      } finally {
+        try { releaseInteractivePromptPreparation?.(); } finally { generationWork.finish(); }
       }
-      await releasePocketAnydocAssetLeases(pocketAnydocAssetLeases);
-      pocketAnydocAssetLeases.clear();
-      if (isMountedRef.current && regenerationDocumentInputs.documentDrafts.length > 0) {
-        setIsPreparingDocuments(false);
-      }
-      releaseInteractivePromptPreparation?.();
-      generationWork.finish();
     }
   }, [activeThread, ensureThreadCanGenerate, replaceBranchFromUserMessage, runAssistantCompletion]);
 
@@ -5139,6 +5596,20 @@ export const useChatSession = () => {
     );
     const promptPreparationEngineSnapshot = capturePromptPreparationEngineSnapshot(activeModelId);
     const generationWork = beginChatGenerationWork('regenerate_last_response');
+    const retrievalDocumentReleases = new Set<() => Promise<void>>();
+    const regenerationRevision = useChatStore.getState().inferenceRevision;
+    const assertRegenerationOwnerCurrent = () => {
+      assertPrivateStorageWritableForChatMutation();
+      assertThreadModelSelectionInvariant(activeThread.id, activeModelId);
+      const state = useChatStore.getState();
+      if (state.getThread(activeThread.id) !== activeThread || state.inferenceRevision !== regenerationRevision) {
+        throw new AppError('action_failed', 'The conversation changed while preparing document retrieval.');
+      }
+    };
+    const assertRegenerationSelectionCurrent = () => {
+      generationWork.assertCurrent();
+      assertRegenerationOwnerCurrent();
+    };
     const documentAbortController = new AbortController();
     documentPreparationAbortControllersRef.current.add(documentAbortController);
     const unsubscribeDocumentCancellation = generationWork.onCancel(() => {
@@ -5184,9 +5655,27 @@ export const useChatSession = () => {
               documentAbortController.signal,
               attachmentResolution.cancellationGate,
               sessionRegenerationAttachmentIds,
+              {
+                settings: sanitizeDocumentRetrievalSettings(activeThread.documentRetrieval),
+                assertCurrent: assertRegenerationSelectionCurrent,
+                retainRelease: release => retrievalDocumentReleases.add(release),
+              },
             ),
           )
         : await processDocumentAttachmentDraftsForInference(lastUserMessage.content, []);
+      transientRegenerationDocuments = await retrieveDocumentContextForInference(
+        lastUserMessage.content, transientRegenerationDocuments,
+        sanitizeDocumentRetrievalSettings(activeThread.documentRetrieval),
+        {
+          threadId: activeThread.id, signal: documentAbortController.signal, prepareMissing: true,
+          assertCurrent: assertRegenerationSelectionCurrent,
+          assertSelectionCurrent: assertRegenerationOwnerCurrent,
+          onRestored: receipt => {
+            assertRegenerationSelectionCurrent();
+            acceptPromptPreparationRestore(promptPreparationEngineSnapshot, receipt);
+          },
+        }, new Map(),
+      );
       const usesTransientSessionDocumentContext = transientRegenerationDocuments.candidates.length > 0;
       const transientRegenerationAttachmentIds = new Set(
         transientRegenerationDocuments.candidates.map(({ attachment }) => attachment.id),
@@ -5271,7 +5760,7 @@ export const useChatSession = () => {
         throw new Error('The conversation changed while selecting regeneration context. Try again.');
       }
       assertPromptPreparationEngineSnapshotCurrent(promptPreparationEngineSnapshot);
-      const branchParamsSnapshot = getGenerationParametersForModel(activeModelId);
+      const branchParamsSnapshot = resolveThreadGenerationParameters(activeThread);
 
       const lastAssistantMessageIndex = (() => {
         for (let index = activeThread.messages.length - 1; index >= 0; index -= 1) {
@@ -5358,6 +5847,7 @@ export const useChatSession = () => {
           });
         }
       }
+      for (const release of retrievalDocumentReleases) await release();
       if (isMountedRef.current) {
         setIsPreparingDocuments(false);
       }

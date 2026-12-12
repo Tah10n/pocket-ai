@@ -1,3 +1,4 @@
+import { sanitizeAdvancedGenerationParameters } from '../utils/generationControls';
 import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 
@@ -27,12 +28,16 @@ import {
 } from './storage';
 import { toAppError } from './AppError';
 import { stopPrivateRuntimeWorkForStorageBlocked } from './PrivateStorageRecovery';
+import { ttsService } from './TtsService';
+import { referenceVoiceStore } from './ReferenceVoiceStore';
+import { cleanupColdPreparedAudio } from './AudioPreparationService';
 import { EngineStatus } from '../types/models';
 import { isHighConfidenceLikelyOomMemoryFit } from '../utils/modelMemoryFitState';
 import { safeJoinModelPath } from '../utils/safeFilePath';
 import { canRecalculateMemoryFitWithoutOptionalMtpDraft } from '../utils/modelSpeculativeDecoding';
 import { notificationService } from './NotificationService';
 import { documentSessionContextCache } from './DocumentSessionContextCache';
+import { collectCommittedRetrievalDocumentScopes } from './DocumentRetrievalOwnership';
 import {
   ChatMessage,
   ChatThread,
@@ -94,6 +99,7 @@ function buildThreadFromLegacyHistory(entry: ChatHistoryEntry, settings: AppSett
     presetId: entry.presetId,
     presetSnapshot: resolveMigratedPresetSnapshot(entry.presetId),
     paramsSnapshot: {
+      ...sanitizeAdvancedGenerationParameters(settings),
       temperature: settings.temperature,
       topP: settings.topP,
       topK: settings.topK ?? 40,
@@ -406,6 +412,7 @@ export function scheduleModelCatalogCacheHydrationAfterFirstFrame(): void {
 
 type BootRestoreSkipReason =
   | 'settings_changed'
+  | 'auxiliary_restore_failed'
   | 'engine_ready_other'
   | 'engine_initializing_other'
   | 'engine_already_target'
@@ -419,6 +426,9 @@ function resolveBootRestoreTarget(requestedModelId: string): { modelId: string |
 
   try {
     const engineState = llmEngineService.getState();
+    if (engineState.auxiliaryRestoreError) {
+      return { modelId: null, reason: 'auxiliary_restore_failed' };
+    }
     if (
       (engineState.status === EngineStatus.READY || engineState.status === EngineStatus.INITIALIZING)
       && engineState.activeModelId
@@ -454,6 +464,25 @@ function scheduleActiveModelRestore(
 
     const restore = async () => {
       try {
+        if (llmEngineService.getState().auxiliaryOperation) {
+          // Startup restoration waits for the actual resource owner to finish,
+          // then rechecks the user's selection below. The timer only abandons
+          // this optional restore; it never releases a native context.
+          const released = await new Promise<boolean>((resolve) => {
+            let unsubscribe = () => {};
+            const timer = setTimeout(() => { unsubscribe(); resolve(false); }, 120_000);
+            unsubscribe = llmEngineService.subscribe((state) => {
+              if (!state.auxiliaryOperation) { clearTimeout(timer); unsubscribe(); resolve(true); }
+            });
+            if (!llmEngineService.getState().auxiliaryOperation) {
+              clearTimeout(timer); unsubscribe(); resolve(true);
+            }
+          });
+          if (!released) {
+            restoreSpan.end({ outcome: 'skipped', reason: 'auxiliary_owner_busy' });
+            return;
+          }
+        }
         const decision = resolveBootRestoreTarget(activeModelId);
         if (!decision.modelId) {
           restoreSpan.end({ outcome: 'skipped', reason: `skipped_stale_restore:${decision.reason ?? 'unknown'}` });
@@ -488,6 +517,11 @@ export async function bootstrapAppCritical(): Promise<BootstrapCriticalResult> {
   let outcome: BootstrapOutcome = 'success';
 
   try {
+    // A cold process never reconstructs a previous audio player or clip. A failed cleanup
+    // keeps speech unavailable, while the existing text chat can still initialize.
+    try { await ttsService.cleanupCold(); } catch { /* Sanitized failure remains in TTS state. */ }
+    try { await referenceVoiceStore.cleanupCold(); } catch { /* A later reference action fails closed on leftover files. */ }
+    try { await cleanupColdPreparedAudio(); } catch { /* Audio preparation retains a fail-closed cleanup error. */ }
     const encryptionSpan = performanceMonitor.startSpan('bootstrap.initializePrivateStorageEncryption');
     try {
       const currentStorageHealth = getPrivateStorageHealthSnapshot();
@@ -694,6 +728,13 @@ export async function bootstrapAppBackground(): Promise<BootstrapBackgroundResul
         settings.chatRetentionDays,
       );
       await documentSessionContextCache.clearThreads(cleanupResult.threadIds);
+      // Recover deletions committed before a crash and attachments dropped during hydration.
+      // Only manifests/scopes are inspected; no startup indexing or native probe.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      (require('./DocumentIndexStore') as typeof import('./DocumentIndexStore')).documentIndexStore.reconcile(
+        useChatStore.persist.hasHydrated()
+          ? collectCommittedRetrievalDocumentScopes(useChatStore.getState().threads) : undefined,
+      );
       await notificationService.dismissInferenceNotificationsForThreads(
         cleanupResult.threadIds,
       );

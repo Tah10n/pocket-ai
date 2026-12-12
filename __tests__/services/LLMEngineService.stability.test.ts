@@ -5,6 +5,11 @@ import { inferenceBackendService } from '../../src/services/InferenceBackendServ
 import { createStorage } from '../../src/services/storage';
 import DeviceInfo from 'react-native-device-info';
 import { initLlama, releaseAllLlama } from 'llama.rn';
+import { updateSettings } from '../../src/services/SettingsStore';
+import { EngineStatus } from '../../src/types/models';
+import { installQueuedCompletionContextFixture } from '../fixtures/queuedCompletionContext';
+
+beforeEach(installQueuedCompletionContextFixture);
 
 jest.mock('../../src/services/LocalStorageRegistry', () => ({
     registry: {
@@ -59,6 +64,7 @@ function createMockContext(options?: { n_gpu_layers?: number }) {
     const accelerated = layers > 0;
 
     return {
+        model: { metadata: { 'general.architecture': 'qwen2', 'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.pre': 'qwen2' } },
         completion: jest.fn().mockResolvedValue({ text: '' }),
         getFormattedChat: jest.fn().mockResolvedValue({ prompt: 'Formatted prompt', additional_stops: [] }),
         tokenize: jest.fn().mockResolvedValue({ tokens: [] }),
@@ -109,6 +115,10 @@ describe('LLMEngineService Stability', () => {
         (llmEngineService as any).context = null;
         (llmEngineService as any).initPromise = null;
         (llmEngineService as any).operationQueue = Promise.resolve();
+        (llmEngineService as any).exclusiveOperationCount = 0;
+        (llmEngineService as any).auxiliaryOperation = null;
+        (llmEngineService as any).auxiliaryRestoreError = undefined;
+        (llmEngineService as any).autotuneReserved = false;
         (llmEngineService as any).contextOperationQueue = Promise.resolve();
         (llmEngineService as any).activeCompletionPromise = null;
         (llmEngineService as any).activeCompletionReject = null;
@@ -134,6 +144,315 @@ describe('LLMEngineService Stability', () => {
         (llmEngineService as any).lastLifecycleEvent = null;
         (llmEngineService as any).lastLifecycleError = null;
         hardwareListenerService.resetLowMemoryFlag();
+    });
+
+    const auxiliaryRequest = () => ({
+        modelId: 'repo/embedding',
+        initParams: { model: '/mock/embedding.gguf', embedding: true, n_ctx: 512, n_gpu_layers: 0 },
+        isCurrent: () => true,
+    });
+
+    it('reserves deletion until it settles before queued model initialization', async () => {
+        let finishDelete!: () => void;
+        const remove = jest.fn(() => new Promise<void>(resolve => { finishDelete = resolve; }));
+        const deleting = llmEngineService.runWithIdleModelResources(remove);
+        await waitForMockCall(remove);
+        const loading = llmEngineService.load(mockModel.id);
+        await expect(llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), async () => true)).rejects.toMatchObject({ code: 'engine_busy' });
+        await Promise.resolve();
+        expect(initLlama).not.toHaveBeenCalled();
+        finishDelete();
+        await deleting;
+        await loading;
+        expect(initLlama).toHaveBeenCalledTimes(1);
+        await llmEngineService.unload();
+    });
+
+    it('releases the deletion lease after filesystem failure', async () => {
+        await expect(llmEngineService.runWithIdleModelResources(async () => { throw new Error('disk failure'); })).rejects.toThrow('disk failure');
+        await llmEngineService.load(mockModel.id);
+        expect(llmEngineService.getState().status).toBe('ready');
+        await llmEngineService.unload();
+    });
+
+    it('temporarily uses B and restores A without writing chat selection settings', async () => {
+        await llmEngineService.load(mockModel.id);
+        (updateSettings as jest.Mock).mockClear();
+        const release = jest.fn().mockResolvedValue(undefined);
+        const aux = { ...createMockContext(), release };
+        (initLlama as jest.Mock).mockImplementation(async (options) => options.embedding ? aux : createMockContext(options));
+        const beforeInit = jest.fn(async () => {
+            expect(llmEngineService.getState().activeModelId).toBeUndefined();
+            expect(releaseAllLlama).toHaveBeenCalledTimes(1);
+        });
+        const result = await llmEngineService.runWithAuxiliaryContext({ ...auxiliaryRequest(), beforeInit }, async context => {
+            expect(context).toBe(aux);
+            expect(llmEngineService.getState().auxiliaryOperation).toBe(true);
+            return { dimensions: 384 };
+        });
+        expect(result).toEqual({ dimensions: 384 });
+        expect(beforeInit).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(llmEngineService.getState()).toMatchObject({ activeModelId: mockModel.id, status: 'ready', auxiliaryOperation: false });
+        expect(updateSettings).not.toHaveBeenCalled();
+        await llmEngineService.unload();
+    });
+
+    it('rejects auxiliary work during generation without stopping or releasing chat', async () => {
+        await llmEngineService.load(mockModel.id);
+        const context = (llmEngineService as any).context;
+        (llmEngineService as any).activeCompletionPromise = new Promise(() => undefined);
+        await expect(llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), async () => true)).rejects.toMatchObject({ code: 'engine_busy' });
+        expect(context.stopCompletion).not.toHaveBeenCalled();
+        expect(releaseAllLlama).not.toHaveBeenCalled();
+        (llmEngineService as any).activeCompletionPromise = null;
+        await llmEngineService.unload();
+    });
+
+    it('restores through the actual internal load path without deadlock inside a genuine local-tool lease', async () => {
+        await llmEngineService.load(mockModel.id);
+        const previous = llmEngineService.getEffectiveLoadParameters();
+        const identity = llmEngineService.getPromptContextIdentity();
+        const lease = llmEngineService.beginLocalToolRun(mockModel.id);
+        (updateSettings as jest.Mock).mockClear();
+        (initLlama as jest.Mock).mockClear().mockImplementation(async options => ({
+            ...createMockContext(options), release: jest.fn().mockResolvedValue(undefined),
+        }));
+        try {
+            const result = await llmEngineService.runWithAuxiliarySequence({ runOwner: lease.token, isCurrent: () => true }, async sequence => {
+                await sequence.withContext(auxiliaryRequest(), async () => 1);
+                return sequence.withContext({ ...auxiliaryRequest(), modelId: 'repo/reranker',
+                    initParams: { ...auxiliaryRequest().initParams, pooling_type: 'rank' } }, async () => 2);
+            });
+            expect(result).toBe(2);
+            expect(initLlama).toHaveBeenCalledTimes(3);
+            expect(llmEngineService.getEffectiveLoadParameters()).toEqual(previous);
+            expect(llmEngineService.getPromptContextIdentity()).not.toBe(identity);
+            expect(updateSettings).not.toHaveBeenCalled();
+            lease.assertCurrent();
+            await expect(llmEngineService.countPromptTokens({ messages: [], runOwner: lease.token })).resolves.toBe(0);
+            await expect(llmEngineService.chatCompletion({ messages: [], runOwner: lease.token })).resolves.toEqual({ text: '' });
+        } finally { lease.finish(); await llmEngineService.unload(); }
+    });
+
+    it('safely restores the actual loaded A profile after a cancelled tool-owned native callback drains', async () => {
+        await llmEngineService.load(mockModel.id);
+        const previous = llmEngineService.getEffectiveLoadParameters();
+        const lease = llmEngineService.beginLocalToolRun(mockModel.id);
+        const abort = new AbortController();
+        let resolveDrain!: () => void;
+        const drain = new Promise<void>(resolve => { resolveDrain = resolve; });
+        let started = false;
+        const receipt = jest.fn();
+        (initLlama as jest.Mock).mockClear().mockImplementation(async options => ({
+            ...createMockContext(options), release: jest.fn().mockResolvedValue(undefined),
+        }));
+        try {
+            const transaction = llmEngineService.runWithAuxiliarySequence({ runOwner: lease.token, signal: abort.signal,
+                isCurrent: () => !abort.signal.aborted, isSelectionCurrent: () => true, onRestored: receipt },
+            sequence => sequence.withContext({ ...auxiliaryRequest(), signal: abort.signal }, async () => {
+                started = true; await drain; return 1;
+            }));
+            const rejected = expect(transaction).rejects.toMatchObject({ code: 'engine_busy' });
+            for (let attempt = 0; attempt < 200 && !started; attempt++) await Promise.resolve();
+            expect(started).toBe(true);
+            abort.abort(); await llmEngineService.stopCompletion();
+            expect(initLlama).toHaveBeenCalledTimes(1);
+            resolveDrain(); await rejected;
+            expect(initLlama).toHaveBeenCalledTimes(2);
+            expect(llmEngineService.getEffectiveLoadParameters()).toEqual(previous);
+            expect(llmEngineService.getState()).toMatchObject({ status: EngineStatus.READY, activeModelId: mockModel.id });
+            expect(receipt).not.toHaveBeenCalled();
+            expect(() => lease.assertCurrent()).toThrow();
+            lease.finish();
+            await expect(llmEngineService.chatCompletion({ messages: [] })).resolves.toEqual({ text: '' });
+        } finally { resolveDrain(); lease.finish(); await llmEngineService.unload(); }
+    });
+
+    it('reserves the shared lifecycle during pending init and releases late cancelled B before another init', async () => {
+        let resolveInit!: (context: any) => void;
+        (initLlama as jest.Mock).mockImplementation(() => new Promise(resolve => { resolveInit = resolve; }));
+        const abort = new AbortController();
+        const check = jest.fn(async () => true);
+        const pending = llmEngineService.runWithAuxiliaryContext({ ...auxiliaryRequest(), signal: abort.signal }, check);
+        const rejected = expect(pending).rejects.toMatchObject({ code: 'engine_busy' });
+        await waitForMockCall(initLlama as jest.Mock);
+        expect(() => llmEngineService.reserveAutotuneContext()).toThrow();
+        await expect(llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), check)).rejects.toMatchObject({ code: 'engine_busy' });
+        await expect(llmEngineService.load(mockModel.id)).rejects.toMatchObject({ code: 'engine_busy' });
+        expect(() => llmEngineService.assertModelResourcesIdle()).toThrow();
+        abort.abort();
+        expect(llmEngineService.hasAuxiliaryContextOperation()).toBe(true);
+        const release = jest.fn().mockResolvedValue(undefined);
+        resolveInit({ ...createMockContext(), release });
+        await rejected;
+        expect(check).not.toHaveBeenCalled();
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(llmEngineService.hasAuxiliaryContextOperation()).toBe(false);
+        expect(() => llmEngineService.assertModelResourcesIdle()).not.toThrow();
+    });
+
+    it('does not restore A after chat selection or private state changes', async () => {
+        await llmEngineService.load(mockModel.id);
+        let current = true;
+        const release = jest.fn().mockResolvedValue(undefined);
+        (initLlama as jest.Mock).mockClear().mockResolvedValue({ ...createMockContext(), release });
+        await expect(llmEngineService.runWithAuxiliaryContext({ ...auxiliaryRequest(), isCurrent: () => current }, async () => {
+            current = false;
+            return true;
+        })).rejects.toMatchObject({ code: 'engine_busy' });
+        expect(initLlama).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(llmEngineService.getState().activeModelId).toBeUndefined();
+        expect(() => llmEngineService.assertModelResourcesIdle()).not.toThrow();
+    });
+
+    it('retains ownership after B release fails and does not restore or allow a new load', async () => {
+        await llmEngineService.load(mockModel.id);
+        const release = jest.fn().mockRejectedValue(new Error('/private/path should not escape'));
+        (initLlama as jest.Mock).mockClear().mockResolvedValue({ ...createMockContext(), release });
+        await expect(llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), async () => true)).rejects.toMatchObject({ code: 'engine_recovery_required' });
+        expect(initLlama).toHaveBeenCalledTimes(1);
+        await expect(llmEngineService.load(mockModel.id)).rejects.toMatchObject({ code: 'engine_recovery_required' });
+        expect(() => llmEngineService.assertModelResourcesIdle()).toThrow();
+        expect(JSON.stringify(llmEngineService.getState())).not.toContain('/private/path');
+    });
+
+    it('keeps memory blocked after B release times out even when the release completes late', async () => {
+        jest.useFakeTimers();
+        try {
+            let resolveRelease!: () => void;
+            const release = jest.fn(() => new Promise<void>(resolve => { resolveRelease = resolve; }));
+            (initLlama as jest.Mock).mockResolvedValue({ ...createMockContext(), release });
+            const pending = llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), async () => true);
+            const rejected = expect(pending).rejects.toMatchObject({ code: 'engine_recovery_required' });
+            await waitForMockCall(release);
+            await jest.advanceTimersByTimeAsync(60_000);
+            await rejected;
+            expect(() => llmEngineService.assertModelResourcesIdle()).toThrow();
+            resolveRelease();
+            await Promise.resolve();
+            await expect(llmEngineService.load(mockModel.id)).rejects.toMatchObject({ code: 'engine_recovery_required' });
+            expect(initLlama).toHaveBeenCalledTimes(1);
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('reports a failed A restore and retains its saved selection', async () => {
+        await llmEngineService.load(mockModel.id);
+        (updateSettings as jest.Mock).mockClear();
+        (initLlama as jest.Mock).mockResolvedValue({ ...createMockContext(), release: jest.fn().mockResolvedValue(undefined) });
+        await expect(llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), async () => {
+            (registry.getModel as jest.Mock).mockReturnValue(undefined);
+            return true;
+        })).rejects.toMatchObject({ code: 'model_load_failed' });
+        expect(llmEngineService.getState()).toMatchObject({ status: 'error', auxiliaryRestoreError: expect.any(String) });
+        expect(updateSettings).not.toHaveBeenCalled();
+        (registry.getModel as jest.Mock).mockReturnValue({ ...mockModel, localPath: 'model.gguf', lifecycleStatus: 'downloaded' });
+        await llmEngineService.load(mockModel.id);
+        expect(llmEngineService.getState().auxiliaryRestoreError).toBeUndefined();
+        expect(llmEngineService.getState().status).toBe('ready');
+        await llmEngineService.unload();
+    });
+
+    it('retains ownership until a timed-out multimodal release settles and requires explicit chat retry', async () => {
+        jest.useFakeTimers();
+        try {
+            await llmEngineService.load(mockModel.id);
+            let finishProjectorRelease!: () => void;
+            const releaseMultimodal = jest.fn(() => new Promise<void>(resolve => { finishProjectorRelease = resolve; }));
+            const release = jest.fn().mockResolvedValue(undefined);
+            const context = (llmEngineService as any).context;
+            context.releaseMultimodal = releaseMultimodal;
+            context.release = release;
+            (llmEngineService as any).activeMultimodalContext = { modelId: mockModel.id, projectorId: 'projector' };
+            (initLlama as jest.Mock).mockClear();
+            const pending = llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), async () => true);
+            const rejected = expect(pending).rejects.toMatchObject({ code: 'engine_recovery_required' });
+            await waitForMockCall(releaseMultimodal);
+            await jest.advanceTimersByTimeAsync(10_000);
+            await rejected;
+            expect(initLlama).not.toHaveBeenCalled();
+            expect(releaseAllLlama).not.toHaveBeenCalled();
+            expect(release).not.toHaveBeenCalled();
+            expect(() => llmEngineService.assertModelResourcesIdle()).toThrow();
+            finishProjectorRelease();
+            await waitForMockCall(release);
+            for (let i = 0; i < 30; i += 1) await Promise.resolve();
+            expect(release).toHaveBeenCalledTimes(1);
+            expect(() => llmEngineService.assertModelResourcesIdle()).not.toThrow();
+            expect(llmEngineService.getState().auxiliaryRestoreError).toBeDefined();
+            await llmEngineService.load(mockModel.id);
+            expect(llmEngineService.getState().auxiliaryRestoreError).toBeUndefined();
+            await llmEngineService.unload();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it('does not initialize B if release of idle A fails', async () => {
+        await llmEngineService.load(mockModel.id);
+        (initLlama as jest.Mock).mockClear();
+        (releaseAllLlama as jest.Mock).mockRejectedValueOnce(new Error('release failed'));
+        await expect(llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), async () => true)).rejects.toMatchObject({ code: 'engine_recovery_required' });
+        expect(initLlama).not.toHaveBeenCalled();
+        expect(() => llmEngineService.assertModelResourcesIdle()).toThrow();
+    });
+
+    it('excludes auxiliary loads and file deletion throughout autotune gaps then resumes after lease release', async () => {
+        const release = llmEngineService.reserveAutotuneContext();
+        expect(() => llmEngineService.reserveAutotuneContext()).toThrow();
+        await expect(llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), async () => true)).rejects.toMatchObject({ code: 'engine_busy' });
+        expect(() => llmEngineService.assertModelResourcesIdle()).toThrow();
+        expect(initLlama).not.toHaveBeenCalled();
+        release();
+        release();
+        await expect(llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), async () => true)).resolves.toBe(true);
+    });
+
+    it('invalidates B on memory pressure during native init and releases late success without restoring A', async () => {
+        await llmEngineService.load(mockModel.id);
+        let resolveInit!: (context: any) => void;
+        (initLlama as jest.Mock).mockClear().mockImplementation(() => new Promise(resolve => { resolveInit = resolve; }));
+        const operation = jest.fn(async () => true);
+        const pending = llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), operation);
+        const rejected = expect(pending).rejects.toMatchObject({ code: 'engine_busy' });
+        await waitForMockCall(initLlama as jest.Mock);
+        const release = jest.fn().mockResolvedValue(undefined);
+        // @ts-ignore - native warning entry point used by existing low-memory tests.
+        hardwareListenerService.updateStatus({ isLowMemory: true });
+        expect(release).not.toHaveBeenCalled();
+        resolveInit({ ...createMockContext(), release });
+        await rejected;
+        expect(operation).not.toHaveBeenCalled();
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(initLlama).toHaveBeenCalledTimes(1);
+        expect(llmEngineService.getState().activeModelId).toBeUndefined();
+    });
+
+    it('does not release B under an unsettled native check and only cleans up after the raw operation settles', async () => {
+        jest.useFakeTimers();
+        try {
+            let resolveNative!: (value: boolean) => void;
+            const operation = jest.fn(() => new Promise<boolean>(resolve => { resolveNative = resolve; }));
+            const release = jest.fn().mockResolvedValue(undefined);
+            (initLlama as jest.Mock).mockResolvedValue({ ...createMockContext(), release });
+            const pending = llmEngineService.runWithAuxiliaryContext(auxiliaryRequest(), operation);
+            const rejected = expect(pending).rejects.toMatchObject({ code: 'engine_recovery_required' });
+            await waitForMockCall(operation);
+            await jest.advanceTimersByTimeAsync(30_000);
+            await rejected;
+            expect(release).not.toHaveBeenCalled();
+            expect(() => llmEngineService.assertModelResourcesIdle()).toThrow();
+            resolveNative(true);
+            await waitForMockCall(release);
+            for (let i = 0; i < 20; i += 1) await Promise.resolve();
+            expect(release).toHaveBeenCalledTimes(1);
+            expect(() => llmEngineService.assertModelResourcesIdle()).not.toThrow();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     it('loads a model even when total-memory resolution fails', async () => {
@@ -327,7 +646,7 @@ describe('LLMEngineService Stability', () => {
 
         await llmEngineService.unload();
 
-        await expect(completionPromise).resolves.toEqual({ text: 'Stopped during unload' });
+        await expect(completionPromise).resolves.toEqual({ text: 'Stopped during unload', interrupted: true });
         expect(stopCompletion).toHaveBeenCalled();
         expect(llmEngineService.getState().status).toBe('idle');
     });
@@ -376,6 +695,62 @@ describe('LLMEngineService Stability', () => {
         expect(llmEngineService.getState().status).toBe('idle');
     });
 
+    it.each(['terminal', 'stop_ack', 'silence'] as const)('quarantines queued chat missing %s without releasing its raw owner', async missing => {
+        jest.useFakeTimers();
+        let finish!: () => void;
+        let acknowledge!: () => void;
+        const completion = jest.fn((_params, _callback) => new Promise(resolve => { finish = () => resolve({ text: 'late' }); }));
+        const stopCompletion = jest.fn(() => missing === 'stop_ack'
+            ? new Promise<void>(resolve => { acknowledge = resolve; }) : Promise.resolve());
+        (initLlama as jest.Mock).mockImplementation(async () => ({ ...createMockContext(), completion, stopCompletion }));
+        try {
+            await llmEngineService.load(mockModel.id);
+            const onToken = jest.fn();
+            (releaseAllLlama as jest.Mock).mockClear();
+            const result = llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'hello' }], params: { n_predict: 32 }, onToken });
+            const observed = result.catch(error => error);
+            await waitForMockCall(completion);
+            let stop: Promise<unknown> | undefined;
+            if (missing !== 'silence') {
+                stop = llmEngineService.interruptActiveCompletion();
+                await waitForMockCall(stopCompletion);
+            }
+            await jest.advanceTimersByTimeAsync(missing === 'silence' ? 120_001 : 10_001);
+            await stop;
+            await expect(observed).resolves.toMatchObject({ code: 'engine_recovery_required' });
+            expect(llmEngineService.getState().diagnostics?.contextRecoveryStatus).toBe('failed');
+            expect(releaseAllLlama).not.toHaveBeenCalled();
+            completion.mock.calls[0][1]({ token: 'late token' });
+            expect(onToken).not.toHaveBeenCalled();
+            expect(() => llmEngineService.assertModelResourcesIdle(['model.gguf'])).toThrow();
+            acknowledge?.(); finish();
+            await waitForMockCall(releaseAllLlama as jest.Mock, 150);
+        } finally {
+            acknowledge?.(); finish?.();
+            for (let i = 0; i < 150; i++) await Promise.resolve();
+            jest.useRealTimers();
+        }
+    });
+
+    it('keeps a queued CPU answer alive while tokens make progress beyond two minutes', async () => {
+        jest.useFakeTimers();
+        let finish!: () => void;
+        const completion = jest.fn((_params, _callback) => new Promise(resolve => { finish = () => resolve({ text: 'done' }); }));
+        (initLlama as jest.Mock).mockImplementation(async () => ({ ...createMockContext(), completion }));
+        try {
+            await llmEngineService.load(mockModel.id);
+            const result = llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'hello' }] });
+            (releaseAllLlama as jest.Mock).mockClear();
+            await waitForMockCall(completion);
+            await jest.advanceTimersByTimeAsync(100_000);
+            completion.mock.calls[0][1]({ token: 'progress' });
+            await jest.advanceTimersByTimeAsync(100_000);
+            expect(llmEngineService.getState().status).toBe(EngineStatus.READY);
+            expect(releaseAllLlama).not.toHaveBeenCalled();
+            finish(); await expect(result).resolves.toMatchObject({ text: 'done' });
+        } finally { finish?.(); jest.useRealTimers(); }
+    });
+
     it('bounds unload when stopping active native completion does not settle', async () => {
         jest.useFakeTimers();
         let resolveCompletion: (() => void) | undefined;
@@ -408,7 +783,7 @@ describe('LLMEngineService Stability', () => {
             for (let i = 0; i < 5 && jest.getTimerCount() === 0; i += 1) {
                 await Promise.resolve();
             }
-            expect(stopCompletion).toHaveBeenCalled();
+            await waitForMockCall(stopCompletion);
 
             await jest.advanceTimersByTimeAsync(5000);
             for (let i = 0; i < 5 && jest.getTimerCount() === 0; i += 1) {

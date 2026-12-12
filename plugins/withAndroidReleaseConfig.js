@@ -1,9 +1,9 @@
 const { withAndroidManifest, withAppBuildGradle } = require('expo/config-plugins');
 const { mergeContents } = require('@expo/config-plugins/build/utils/generateCode');
+const { ANDROID_QA_INSTANCE_PATTERN, resolveAndroidQaApplicationId } = require('../scripts/android-qa-application-id');
 
 const BLOCKED_PERMISSIONS = new Set([
   'android.permission.CAMERA',
-  'android.permission.RECORD_AUDIO',
   'android.permission.WRITE_EXTERNAL_STORAGE',
   'android.permission.SYSTEM_ALERT_WINDOW',
 ]);
@@ -25,6 +25,9 @@ function createReleaseConfigBlock({
     : 'com.github.tah10n.pocketai';
   const safeVersionCode = Number.isInteger(defaultVersionCode) && defaultVersionCode > 0 ? defaultVersionCode : 1;
   const safeVersionName = defaultVersionName ? escapeGroovyDoubleQuotedString(defaultVersionName) : '1.0.0';
+  const safeQaApplicationId = escapeGroovyDoubleQuotedString(resolveAndroidQaApplicationId(
+    defaultApplicationId || 'com.github.tah10n.pocketai', true,
+  ));
 
   return `def keystoreProperties = new Properties()
 def keystorePropertiesFile = rootProject.file("../keystore.properties")
@@ -81,7 +84,14 @@ def resolveBooleanValue = { gradleKey, envKey, defaultValue ->
 }
 
 def pocketAiDefaultApplicationId = "${safeApplicationId}"
-def pocketAiIsolatedQaApplicationId = "${safeApplicationId}.qa"
+def pocketAiIsolatedQaApplicationId = "${safeQaApplicationId}"
+def pocketAiQaInstance = System.getenv("POCKET_AI_ANDROID_QA_INSTANCE")
+if (pocketAiQaInstance != null) {
+    if (!pocketAiQaInstance.matches('${ANDROID_QA_INSTANCE_PATTERN}')) {
+        throw new GradleException("Android QA instance must be one lowercase alphanumeric segment, starting with a letter (1-32 characters).")
+    }
+    pocketAiIsolatedQaApplicationId = pocketAiDefaultApplicationId + "." + pocketAiQaInstance + ".qa"
+}
 def pocketAiDefaultVersionCode = ${safeVersionCode}
 def pocketAiDefaultVersionName = "${safeVersionName}"
 
@@ -90,6 +100,11 @@ if (!(appApplicationId in [pocketAiDefaultApplicationId, pocketAiIsolatedQaAppli
     throw new GradleException(
         "Pocket AI applicationId override must be the repository package or its isolated .qa package."
     )
+}
+if (pocketAiQaInstance != null && (appApplicationId != pocketAiIsolatedQaApplicationId
+        || System.getenv("EXPO_PUBLIC_ANDROID_QA") != "1"
+        || System.getenv("POCKET_AI_SHIPPING_BUILD")?.toBoolean())) {
+    throw new GradleException("Android QA instance requires its exact isolated package and nonshipping QA controls.")
 }
 def appVersionCodeValue = (findProperty("pocketAiVersionCode") ?: System.getenv("POCKET_AI_VERSION_CODE") ?: pocketAiDefaultVersionCode).toString()
 def appVersionNameValue = (findProperty("pocketAiVersionName") ?: System.getenv("POCKET_AI_VERSION_NAME") ?: pocketAiDefaultVersionName).toString()
@@ -176,6 +191,39 @@ function parseBuildGradleDefaults(buildGradle, {
   };
 }
 
+const QA_PRIVATE_FILE_ACCESS_TAG = 'pocket-ai-qa-private-file-access';
+const QA_PRIVATE_FILE_ACCESS_BLOCK = `// @generated begin ${QA_PRIVATE_FILE_ACCESS_TAG} - expo prebuild (DO NOT MODIFY)
+// Local isolated QA only: run-as can copy generated clips while Release still embeds JS/native libraries.
+// React Native's debuggableVariants remains unchanged, and Expo uses ReactBuildConfig.DEBUG for dev support.
+def pocketAiQaPrivateFileAccessValue = System.getenv("POCKET_AI_QA_PRIVATE_FILE_ACCESS")
+if (pocketAiQaPrivateFileAccessValue != null && !(pocketAiQaPrivateFileAccessValue in ["0", "1"])) {
+    throw new GradleException("POCKET_AI_QA_PRIVATE_FILE_ACCESS must be exactly 0 or 1.")
+}
+def pocketAiQaPrivateFileAccessEnabled = pocketAiQaPrivateFileAccessValue == "1"
+if (pocketAiQaPrivateFileAccessEnabled && (
+    appApplicationId != pocketAiIsolatedQaApplicationId ||
+    System.getenv("EXPO_PUBLIC_ANDROID_QA") != "1" ||
+    !allowDebugReleaseSigning || hasReleaseSigning ||
+    (System.getenv("POCKET_AI_SHIPPING_BUILD") ?: "").toLowerCase() in ["1", "true", "yes", "y"]
+)) {
+    throw new GradleException("QA private-file access requires the isolated .qa package, EXPO_PUBLIC_ANDROID_QA=1 and local debug-fallback release signing; shipping builds are forbidden.")
+}
+if (pocketAiQaPrivateFileAccessEnabled && project.extensions.getByType(com.facebook.react.ReactExtension).debuggableVariants.get().any { it.equalsIgnoreCase("release") }) {
+    throw new GradleException("QA private-file access must retain the embedded Release JavaScript bundle.")
+}
+android.buildTypes.getByName("release").debuggable = pocketAiQaPrivateFileAccessEnabled
+gradle.taskGraph.whenReady {
+    if (android.buildTypes.getByName("release").debuggable != pocketAiQaPrivateFileAccessEnabled) {
+        throw new GradleException("Release debuggable must match the guarded QA private-file access mode.")
+    }
+}
+// @generated end ${QA_PRIVATE_FILE_ACCESS_TAG}`;
+
+function applyQaPrivateFileAccessConfig(contents) {
+  const previousBlock = new RegExp(`\\n?// @generated begin ${QA_PRIVATE_FILE_ACCESS_TAG}[^\\r\\n]*\\r?\\n[\\s\\S]*?// @generated end ${QA_PRIVATE_FILE_ACCESS_TAG}\\r?\\n?`, 'g');
+  return `${contents.replace(previousBlock, '').trimEnd()}\n\n${QA_PRIVATE_FILE_ACCESS_BLOCK}\n`;
+}
+
 function applyBuildGradleReleaseConfig(buildGradle, configDefaults) {
   let contents = buildGradle;
 
@@ -253,6 +301,8 @@ function applyBuildGradleReleaseConfig(buildGradle, configDefaults) {
       console.warn('[withAndroidReleaseConfig] Could not find `signingConfigs {` in app/build.gradle.');
     }
   }
+
+  contents = applyQaPrivateFileAccessConfig(contents);
 
   if (contents.includes('signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug')) {
     return contents;

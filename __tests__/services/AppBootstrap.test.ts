@@ -1,3 +1,6 @@
+import type { ChatThread } from '../../src/types/chat';
+import { documentIndexStore } from '../../src/services/DocumentIndexStore';
+
 jest.mock('i18next', () => {
   const mockI18nInstance = {
     language: 'en',
@@ -37,7 +40,10 @@ jest.mock('../../src/services/storage', () => ({
   initializePrivateStorageEncryption: jest.fn(),
 }));
 
+jest.mock('../../src/services/DocumentIndexStore', () => ({ documentIndexStore: { reconcile: jest.fn() } }));
+
 jest.mock('expo-file-system/legacy', () => ({
+  documentDirectory: 'file:///documents/',
   getInfoAsync: jest.fn().mockResolvedValue({ exists: true }),
 }));
 
@@ -62,6 +68,7 @@ jest.mock('../../src/services/LLMEngineService', () => ({
     ensurePersistedCapabilitySnapshot: jest.fn().mockReturnValue(null),
     getState: jest.fn(),
     load: jest.fn().mockResolvedValue(undefined),
+    unload: jest.fn().mockResolvedValue(undefined),
     subscribe: jest.fn().mockReturnValue(jest.fn()),
   },
 }));
@@ -81,6 +88,11 @@ jest.mock('../../src/services/ModelCatalogService', () => ({
 }));
 
 const mockStopPrivateRuntimeWorkForStorageBlocked = jest.fn();
+const mockCleanupColdTtsClips = jest.fn();
+
+jest.mock('../../src/services/TtsService', () => ({
+  ttsService: { cleanupCold: (...args: unknown[]) => mockCleanupColdTtsClips(...args) },
+}));
 
 jest.mock('../../src/services/PrivateStorageRecovery', () => ({
   stopPrivateRuntimeWorkForStorageBlocked: (...args: unknown[]) => mockStopPrivateRuntimeWorkForStorageBlocked(...args),
@@ -114,13 +126,16 @@ jest.mock('../../src/services/DocumentSessionContextCache', () => ({
 
 const mockMergeImportedThreads = jest.fn();
 const mockPruneExpiredThreads = jest.fn();
+let mockHydratedThreads: Record<string, ChatThread> = {};
 
 jest.mock('../../src/store/chatStore', () => ({
   useChatStore: {
     persist: {
       rehydrate: jest.fn().mockResolvedValue(undefined),
+      hasHydrated: jest.fn().mockReturnValue(true),
     },
     getState: () => ({
+      threads: mockHydratedThreads,
       mergeImportedThreads: mockMergeImportedThreads,
       pruneExpiredThreads: mockPruneExpiredThreads,
     }),
@@ -156,7 +171,7 @@ import { useChatStore } from '../../src/store/chatStore';
 import { getQueuedDownloadFileNames, useDownloadStore } from '../../src/store/downloadStore';
 import { useModelsStore } from '../../src/store/modelsStore';
 import * as FileSystem from 'expo-file-system/legacy';
-import { EngineStatus } from '../../src/types/models';
+import { EngineStatus, type EngineState } from '../../src/types/models';
 
 function buildPrivateStorageHealth(
   overrides: Partial<PrivateStorageHealthSnapshot> = {},
@@ -173,17 +188,20 @@ function buildPrivateStorageHealth(
 describe('AppBootstrap', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockHydratedThreads = {};
     mockHydrateModelCatalogCache.mockReset();
     mockHydrateModelCatalogCache.mockImplementation(() => undefined);
     const readyStorageHealth = buildPrivateStorageHealth();
     (getPrivateStorageHealthSnapshot as jest.Mock).mockReturnValue(readyStorageHealth);
     (initializePrivateStorageEncryption as jest.Mock).mockResolvedValue(readyStorageHealth);
     mockStopPrivateRuntimeWorkForStorageBlocked.mockResolvedValue(undefined);
+    mockCleanupColdTtsClips.mockReset().mockResolvedValue(undefined);
     mockRefreshHuggingFaceTokenState.mockResolvedValue({
       hasToken: false,
       updatedAt: 1_700_000_000_000,
     });
     (useChatStore.persist.rehydrate as jest.Mock).mockResolvedValue(undefined);
+    (useChatStore.persist.hasHydrated as jest.Mock).mockReturnValue(true);
     (useDownloadStore.persist.rehydrate as jest.Mock).mockResolvedValue(undefined);
     (useModelsStore.persist.rehydrate as jest.Mock).mockResolvedValue(undefined);
     mockMergeImportedThreads.mockReset();
@@ -316,6 +334,37 @@ describe('AppBootstrap', () => {
     expect(result).toEqual({ outcome: 'success' });
     expect(mockRefreshHuggingFaceTokenState).not.toHaveBeenCalled();
     expect(getSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('awaits cold speech clip cleanup before opening private storage', async () => {
+    let finishCleanup!: () => void;
+    const cleanup = new Promise<void>(resolve => { finishCleanup = resolve; });
+    mockCleanupColdTtsClips.mockReturnValueOnce(cleanup);
+    (getPrivateStorageHealthSnapshot as jest.Mock).mockReturnValue(buildPrivateStorageHealth({
+      status: 'blocked', reason: 'secure_key_unavailable', retryable: true,
+    }));
+    const work = bootstrapAppCritical();
+    try {
+      expect(mockCleanupColdTtsClips).toHaveBeenCalledTimes(1);
+      expect(getPrivateStorageHealthSnapshot).not.toHaveBeenCalled();
+      expect(initializePrivateStorageEncryption).not.toHaveBeenCalled();
+      finishCleanup();
+      await expect(work).resolves.toMatchObject({ outcome: 'storage_blocked' });
+      expect(mockCleanupColdTtsClips.mock.invocationCallOrder[0]).toBeLessThan(
+        (getPrivateStorageHealthSnapshot as jest.Mock).mock.invocationCallOrder[0],
+      );
+    } finally { finishCleanup(); await work; }
+  });
+
+  it('keeps text chat bootstrap available after sanitized cold speech cleanup failure', async () => {
+    mockCleanupColdTtsClips.mockRejectedValueOnce(new Error('file:///private/tts-clips/clip.wav'));
+    (getSettings as jest.Mock).mockReturnValue({ language: 'en', activePresetId: null,
+      activeModelId: null, temperature: 0.7, topP: 0.9, maxTokens: 2048,
+      theme: 'system', chatRetentionDays: null });
+    await expect(bootstrapAppCritical()).resolves.toEqual({ outcome: 'success' });
+    expect(initializePrivateStorageEncryption).toHaveBeenCalledTimes(1);
+    expect(useChatStore.persist.rehydrate).toHaveBeenCalledTimes(1);
+    expect(llmEngineService.load).not.toHaveBeenCalled();
   });
 
   it('does not run background bootstrap work when private storage is blocked during full bootstrap', async () => {
@@ -480,6 +529,87 @@ describe('AppBootstrap', () => {
       await Promise.resolve();
 
       expect(llmEngineService.load).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(['unchanged', 'changed', 'already_restored', 'restore_failed'] as const)(
+    'waits for the auxiliary owner and rechecks %s chat selection before startup load', async (selection) => {
+      jest.useFakeTimers();
+      const listeners = new Set<(state: EngineState) => void>();
+      const unsubscribe = jest.fn();
+      let engineState: EngineState = { status: EngineStatus.IDLE, loadProgress: 0, auxiliaryOperation: true };
+      const settings = { language: 'en', activePresetId: null, activeModelId: 'author/model-a',
+        temperature: 0.7, topP: 0.9, maxTokens: 2048, theme: 'system', chatRetentionDays: null };
+      (getSettings as jest.Mock).mockImplementation(() => settings);
+      (registry.getModel as jest.Mock).mockReturnValue({ id: 'author/model-a', localPath: 'model-a.gguf' });
+      (llmEngineService.getState as jest.Mock).mockImplementation(() => engineState);
+      (llmEngineService.subscribe as jest.Mock).mockImplementation((listener: (state: EngineState) => void) => {
+        listeners.add(listener);
+        listener(engineState);
+        return () => { listeners.delete(listener); unsubscribe(); };
+      });
+      try {
+        await bootstrapAppCritical();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(listeners.size).toBe(1);
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(llmEngineService.load).not.toHaveBeenCalled();
+        expect(llmEngineService.unload).not.toHaveBeenCalled();
+        if (selection === 'changed') settings.activeModelId = 'author/model-c';
+        engineState = selection === 'already_restored'
+          ? { status: EngineStatus.READY, loadProgress: 1, activeModelId: 'author/model-a', auxiliaryOperation: false }
+          : selection === 'restore_failed'
+            ? { status: EngineStatus.ERROR, loadProgress: 0, auxiliaryOperation: false, auxiliaryRestoreError: 'explicit reload required' }
+            : { status: EngineStatus.IDLE, loadProgress: 0, auxiliaryOperation: false };
+        [...listeners].forEach(listener => listener(engineState));
+        await jest.advanceTimersByTimeAsync(0);
+        if (selection === 'unchanged') {
+          expect(llmEngineService.load).toHaveBeenCalledTimes(1);
+          expect(llmEngineService.load).toHaveBeenCalledWith('author/model-a', { preferLastWorkingProfile: true });
+        } else {
+          expect(llmEngineService.load).not.toHaveBeenCalled();
+        }
+        expect(listeners.size).toBe(0);
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        expect(jest.getTimerCount()).toBe(0);
+        expect(updateSettings).not.toHaveBeenCalledWith({ activeModelId: null });
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('abandons timed-out startup restoration without releasing the auxiliary owner or reacting to its late completion', async () => {
+    jest.useFakeTimers();
+    const listeners = new Set<(state: EngineState) => void>();
+    let engineState: EngineState = { status: EngineStatus.IDLE, loadProgress: 0, auxiliaryOperation: true };
+    (getSettings as jest.Mock).mockReturnValue({ language: 'en', activePresetId: null, activeModelId: 'author/model-a',
+      temperature: 0.7, topP: 0.9, maxTokens: 2048, theme: 'system', chatRetentionDays: null });
+    (registry.getModel as jest.Mock).mockReturnValue({ id: 'author/model-a', localPath: 'model-a.gguf' });
+    (llmEngineService.getState as jest.Mock).mockImplementation(() => engineState);
+    const unsubscribe = jest.fn();
+    (llmEngineService.subscribe as jest.Mock).mockImplementation((listener: (state: EngineState) => void) => {
+      listeners.add(listener);
+      listener(engineState);
+      return () => { listeners.delete(listener); unsubscribe(); };
+    });
+    try {
+      await bootstrapAppCritical();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(listeners.size).toBe(1);
+      await jest.advanceTimersByTimeAsync(120_000);
+      expect(llmEngineService.load).not.toHaveBeenCalled();
+      expect(llmEngineService.unload).not.toHaveBeenCalled();
+      expect(engineState.auxiliaryOperation).toBe(true);
+      expect(listeners.size).toBe(0);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
+      engineState = { ...engineState, auxiliaryOperation: false };
+      [...listeners].forEach(listener => listener(engineState));
+      await jest.advanceTimersByTimeAsync(0);
+      expect(llmEngineService.load).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
     } finally {
       jest.useRealTimers();
     }
@@ -816,6 +946,43 @@ describe('AppBootstrap', () => {
       'expired-thread-1',
       'expired-thread-2',
     ]);
+  });
+
+  it('reconciles ready indexes against only committed owned document scopes after hydration and retention', async () => {
+    (getSettings as jest.Mock).mockReturnValue({ language: 'en', activePresetId: null, activeModelId: null,
+      temperature: 0.7, topP: 0.9, maxTokens: 2048, theme: 'system', chatRetentionDays: 90 });
+    const ready = { id: 'kept-document', kind: 'document', state: 'ready', threadId: 'kept-chat', messageId: 'message',
+      pathCategory: 'chat_attachment', localUri: 'file:///documents/chat-attachments/kept.txt' };
+    mockHydratedThreads = {
+      'kept-chat': { id: 'kept-chat', messages: [{ id: 'message', attachments: [ready,
+        { ...ready, id: 'foreign', threadId: 'another-chat' },
+        { ...ready, id: 'wrong-message', messageId: 'another-message' },
+        { ...ready, id: 'pending', state: 'error' },
+        { ...ready, id: 'invalid-uri', localUri: 'file:///foreign/document.txt' },
+      ] }] } as unknown as ChatThread,
+      'expired-chat': { id: 'expired-chat', messages: [] } as unknown as ChatThread,
+    };
+    mockPruneExpiredThreads.mockImplementation(() => {
+      delete mockHydratedThreads['expired-chat'];
+      return { count: 1, threadIds: ['expired-chat'] };
+    });
+    await expect(bootstrapAppBackground()).resolves.toEqual({ outcome: 'success' });
+    expect(documentIndexStore.reconcile).toHaveBeenCalledWith(new Map([['kept-chat', new Set(['kept-document'])]]));
+    expect(mockPruneExpiredThreads.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(documentIndexStore.reconcile).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('preserves ready indexes when soft chat hydration failure leaves durable ownership unknown', async () => {
+    (getSettings as jest.Mock).mockReturnValue({ language: 'en', activePresetId: null, activeModelId: null,
+      temperature: 0.7, topP: 0.9, maxTokens: 2048, theme: 'system', chatRetentionDays: null });
+    (useChatStore.persist.rehydrate as jest.Mock).mockRejectedValueOnce(new Error('chat hydration failed'));
+    (useChatStore.persist.hasHydrated as jest.Mock).mockReturnValue(false);
+    await expect(bootstrapApp()).resolves.toBeUndefined();
+    // The empty runtime map after failure does not establish that durable owners
+    // were deleted. Only unfinished/corrupt records may be reconciled in this case.
+    expect(mockHydratedThreads).toEqual({});
+    expect(documentIndexStore.reconcile).toHaveBeenCalledWith(undefined);
   });
 
   it('runs critical bootstrap before background bootstrap', async () => {

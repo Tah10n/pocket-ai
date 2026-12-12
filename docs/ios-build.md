@@ -1,6 +1,9 @@
 # iOS Release Build
 
-This guide covers building and distributing Pocket AI for iOS via Xcode.
+The current eSpeak-enabled configuration is for **iOS development builds only**.
+Do not use App Store distribution steps for this configuration; see
+[distribution and source requirements](../DISTRIBUTION.md). This guide also retains the
+project's general Xcode build workflow.
 
 For general development setup, see the main [README](../README.md).
 
@@ -9,6 +12,7 @@ For general development setup, see the main [README](../README.md).
 - macOS with Xcode 26 or newer installed (Expo SDK 55 requires Xcode 26)
 - An [Apple Developer](https://developer.apple.com/) account enrolled in the Apple Developer Program
 - CocoaPods (`sudo gem install cocoapods` or via Homebrew)
+- CMake 3.22 or newer on `PATH` for the pinned offline phonemizer source preparation
 - Rust through `rustup`; the repository pins Rust 1.97.1 and the device, Apple Silicon
   simulator, and Intel simulator targets used by the local document module
 
@@ -32,6 +36,12 @@ After the XCFramework exists, generate the native project from tracked Expo inpu
 ```bash
 NODE_ENV=production EAS_BUILD_PROFILE=production npx expo prebuild --clean --platform ios --no-install
 ```
+
+The Expo source-build plugin sets `RNLLAMA_BUILD_FROM_SOURCE=1` at the start of
+the generated Podfile, before CocoaPods evaluates the pinned llama.rn podspec.
+This compiles the [local native corrections](./validation/llama-rn-stage3/native-probability-patch.md)
+instead of using the vendor core framework. Keep this setting in generated builds;
+Android acceptance does not establish iOS compatibility.
 
 Then install CocoaPods dependencies:
 

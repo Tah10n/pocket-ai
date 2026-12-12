@@ -4,6 +4,28 @@ import { DEFAULT_REASONING_EFFORT, normalizeReasoningEffort, type ReasoningEffor
 import { DEFAULT_THEME_ID, isThemeId, type ThemeId } from '../design-system/themes/registry';
 import { MAX_CONTEXT_WINDOW_TOKENS } from '../utils/contextWindow';
 import { UNKNOWN_MODEL_GPU_LAYERS_CEILING } from '../utils/modelLimits';
+import type { ModelRole } from '../types/modelRoles';
+import { ADVANCED_GENERATION_KEYS, sanitizeAdvancedGenerationParameters, type AdvancedGenerationParameters } from '../utils/generationControls';
+import { sanitizeAdvancedLoadParameters, type AdvancedLoadParameters } from '../utils/advancedLoadProfile';
+
+export type AuxiliaryModelRole = Exclude<ModelRole, 'chat'>;
+export type AuxiliaryModelBinding = { modelId: string; fileIdentity: string };
+export type AuxiliaryModelBindings = Partial<Record<AuxiliaryModelRole, AuxiliaryModelBinding>>;
+
+function sanitizeAuxiliaryModels(value: unknown): AuxiliaryModelBindings {
+    const result: AuxiliaryModelBindings = {};
+    if (!value || typeof value !== 'object') return result;
+    for (const role of ['embedding', 'reranker', 'tts'] as const) {
+        const binding = (value as Record<string, unknown>)[role];
+        if (!binding || typeof binding !== 'object') continue;
+        const { modelId, fileIdentity } = binding as Record<string, unknown>;
+        if (typeof modelId === 'string' && modelId.trim() && modelId.length <= 512
+            && typeof fileIdentity === 'string' && fileIdentity.length > 0 && fileIdentity.length <= 4096) {
+            result[role] = { modelId, fileIdentity };
+        }
+    }
+    return result;
+}
 
 export { UNKNOWN_MODEL_GPU_LAYERS_CEILING };
 
@@ -40,7 +62,7 @@ export const storage: SettingsStorageFacade = {
     getAllKeys: () => getSettingsStorage().getAllKeys(),
 };
 
-export interface GenerationParameters {
+export interface GenerationParameters extends AdvancedGenerationParameters {
     temperature: number;
     topP: number;
     topK: number;
@@ -54,7 +76,7 @@ export interface GenerationParameters {
 export type BackendPolicy = 'auto' | 'cpu' | 'gpu' | 'npu';
 export type FlashAttentionPolicy = 'auto' | 'on' | 'off';
 
-export interface ModelLoadParameters {
+export interface ModelLoadParameters extends AdvancedLoadParameters {
     contextSize: number;
     gpuLayers: number | null;
     kvCacheType: 'auto' | 'f16' | 'q8_0' | 'q4_0';
@@ -79,7 +101,7 @@ export interface ModelLoadParameters {
 
 export type ModelLoadProfileField = 'contextSize' | 'gpuLayers' | 'kvCacheType' | 'backendPolicy';
 
-export interface AppSettings {
+export interface AppSettings extends AdvancedGenerationParameters {
     temperature: number;
     topP: number;
     topK: number;
@@ -95,6 +117,9 @@ export interface AppSettings {
     showAdvancedInferenceControls?: boolean;
     activePresetId: string | null;
     activeModelId: string | null;
+    auxiliaryModels?: AuxiliaryModelBindings;
+    /** Use the preferred installed TTS pair only until an explicit TTS selection or unselect. */
+    autoSelectTtsModel?: boolean;
     chatRetentionDays: number | null;
     modelParamsByModelId: Record<string, GenerationParameters>;
     modelLoadParamsByModelId: Record<string, ModelLoadParameters>;
@@ -133,6 +158,8 @@ const DEFAULT_SETTINGS: AppSettings = {
     showAdvancedInferenceControls: false,
     activePresetId: null,
     activeModelId: null,
+    auxiliaryModels: {},
+    autoSelectTtsModel: true,
     chatRetentionDays: 90,
     modelParamsByModelId: {},
     modelLoadParamsByModelId: {},
@@ -141,6 +168,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 export function getDefaultSettings(): AppSettings {
     return {
         ...DEFAULT_SETTINGS,
+        auxiliaryModels: {},
         modelParamsByModelId: {},
         modelLoadParamsByModelId: {},
     };
@@ -254,7 +282,7 @@ function normalizeChatRetentionDays(value: unknown): number | null {
     return Math.round(normalized);
 }
 
-function sanitizeGenerationParameters(input: Partial<GenerationParameters> | undefined): GenerationParameters {
+export function sanitizeGenerationParameters(input: Partial<GenerationParameters> | undefined): GenerationParameters {
     const rawSeed: unknown = (input as { seed?: unknown } | undefined)?.seed;
     const legacyReasoningEnabled = (input as { reasoningEnabled?: unknown } | undefined)?.reasoningEnabled;
     const seedCandidate = rawSeed == null
@@ -275,6 +303,7 @@ function sanitizeGenerationParameters(input: Partial<GenerationParameters> | und
         })();
 
     return {
+        ...sanitizeAdvancedGenerationParameters(input),
         temperature: clampNumber(input?.temperature, 0, 2, DEFAULT_GENERATION_PARAMETERS.temperature),
         topP: clampNumber(input?.topP, 0, 1, DEFAULT_GENERATION_PARAMETERS.topP),
         topK: Math.round(clampNumber(input?.topK, 0, 200, DEFAULT_GENERATION_PARAMETERS.topK)),
@@ -302,7 +331,7 @@ function sanitizeModelParamsByModelId(input: unknown): Record<string, Generation
     }, {});
 }
 
-function sanitizeModelLoadParameters(input: Partial<ModelLoadParameters> | undefined): ModelLoadParameters {
+export function sanitizeModelLoadParameters(input: Partial<ModelLoadParameters> | undefined): ModelLoadParameters {
     const rawGpuLayers = input?.gpuLayers;
     const normalizedGpuLayers =
         rawGpuLayers == null
@@ -415,6 +444,7 @@ function sanitizeModelLoadParameters(input: Partial<ModelLoadParameters> | undef
                 : null;
 
     const sanitized: ModelLoadParameters = {
+        ...sanitizeAdvancedLoadParameters(input),
         contextSize: Math.round(clampNumber(
             input?.contextSize,
             512,
@@ -498,8 +528,12 @@ function sanitizeModelLoadParamsByModelId(input: unknown): Record<string, ModelL
 
 function sanitizeSettings(input: Partial<AppSettings>): AppSettings {
     const generationDefaults = sanitizeGenerationParameters(input);
+    const auxiliaryModels = sanitizeAuxiliaryModels(input.auxiliaryModels);
+    const hasTtsBinding = Boolean(input.auxiliaryModels && typeof input.auxiliaryModels === 'object'
+        && Object.prototype.hasOwnProperty.call(input.auxiliaryModels, 'tts'));
 
     return {
+        ...sanitizeAdvancedGenerationParameters(generationDefaults),
         temperature: generationDefaults.temperature,
         topP: generationDefaults.topP,
         topK: generationDefaults.topK,
@@ -519,6 +553,11 @@ function sanitizeSettings(input: Partial<AppSettings>): AppSettings {
             : DEFAULT_SETTINGS.showAdvancedInferenceControls,
         activePresetId: typeof input.activePresetId === 'string' ? input.activePresetId : null,
         activeModelId: typeof input.activeModelId === 'string' ? input.activeModelId : null,
+        auxiliaryModels,
+        // Dropping a malformed explicit binding must not silently select another TTS model.
+        autoSelectTtsModel: hasTtsBinding && !auxiliaryModels.tts ? false
+            : typeof input.autoSelectTtsModel === 'boolean' ? input.autoSelectTtsModel
+                : hasTtsBinding ? false : DEFAULT_SETTINGS.autoSelectTtsModel,
         chatRetentionDays: normalizeChatRetentionDays(input.chatRetentionDays),
         modelParamsByModelId: sanitizeModelParamsByModelId(input.modelParamsByModelId),
         modelLoadParamsByModelId: sanitizeModelLoadParamsByModelId(input.modelLoadParamsByModelId),
@@ -566,6 +605,7 @@ export function getSettings(): AppSettings {
     const sanitized = sanitizeSettings({
         ...DEFAULT_SETTINGS,
         ...parsed,
+        autoSelectTtsModel: parsed.autoSelectTtsModel,
         reasoningEffort: hasExplicitReasoningEffort ? parsed.reasoningEffort : undefined,
         chatRetentionDays: hasExplicitChatRetention ? parsed.chatRetentionDays : null,
     });
@@ -592,6 +632,15 @@ export function resetSettings() {
     return defaults;
 }
 
+export function clearAuxiliaryBindingsForModel(modelId: string): void {
+    const auxiliaryModels = { ...getSettings().auxiliaryModels };
+    const clearsExplicitTts = auxiliaryModels.tts?.modelId === modelId;
+    for (const role of ['embedding', 'reranker', 'tts'] as const) {
+        if (auxiliaryModels[role]?.modelId === modelId) delete auxiliaryModels[role];
+    }
+    updateSettings({ auxiliaryModels, ...(clearsExplicitTts ? { autoSelectTtsModel: false } : {}) });
+}
+
 export function resetSettingsRuntimeForPrivateStorageReset(): AppSettings {
     storageInstance = null;
     const defaults = getDefaultSettings();
@@ -601,6 +650,7 @@ export function resetSettingsRuntimeForPrivateStorageReset(): AppSettings {
 
 export function resetParameters() {
     return updateSettings({
+        ...Object.fromEntries(ADVANCED_GENERATION_KEYS.map(key => [key, undefined])),
         temperature: DEFAULT_GENERATION_PARAMETERS.temperature,
         topP: DEFAULT_GENERATION_PARAMETERS.topP,
         topK: DEFAULT_GENERATION_PARAMETERS.topK,
@@ -639,7 +689,7 @@ export function updateGenerationParametersForModel(
     });
 
     if (!normalizedModelId) {
-        return updateSettings(nextParams);
+        return updateSettings({ ...Object.fromEntries(ADVANCED_GENERATION_KEYS.map(key => [key, undefined])), ...nextParams });
     }
 
     return updateSettings({
@@ -655,7 +705,7 @@ export function resetGenerationParametersForModel(modelId: string | null | undef
     const currentSettings = getSettings();
 
     if (!normalizedModelId) {
-        return updateSettings(DEFAULT_GENERATION_PARAMETERS);
+        return resetParameters();
     }
 
     const nextModelParamsByModelId = { ...currentSettings.modelParamsByModelId };
@@ -684,6 +734,7 @@ export function getModelLoadParametersForModel(modelId: string | null | undefine
 export function updateModelLoadParametersForModel(
     modelId: string | null | undefined,
     partial: Partial<ModelLoadParameters>,
+    mode: 'patch' | 'replace' = 'patch',
 ) {
     const normalizedModelId = typeof modelId === 'string' ? modelId.trim() : '';
     if (!normalizedModelId) {
@@ -692,7 +743,7 @@ export function updateModelLoadParametersForModel(
 
     const currentSettings = getSettings();
     const nextParams = sanitizeModelLoadParameters({
-        ...getModelLoadParametersForModel(normalizedModelId),
+        ...(mode === 'replace' ? DEFAULT_MODEL_LOAD_PARAMETERS : getModelLoadParametersForModel(normalizedModelId)),
         ...partial,
     });
 

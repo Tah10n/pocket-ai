@@ -1,6 +1,25 @@
+import { getAndroidQaLocalToolsHistoryMarker, subscribeAndroidQaLocalToolsHistory, getAndroidQaLocalToolsEvidence, subscribeAndroidQaLocalTools, runAndroidQaLocalTools } from '../../services/AndroidQaLocalTools';
+import { ChatToolsControl } from '@/components/ui/ChatToolsControl';
+import { ChatDocumentRetrievalControl } from '@/components/ui/ChatDocumentRetrievalControl';
+import { sanitizeLocalToolSettings, type LocalToolSettings } from '@/types/localTools';
+import { sanitizeDocumentRetrievalSettings, type DocumentRetrievalSettings } from '@/types/documentRetrieval';
+import { getAuxiliarySelection } from '@/services/AuxiliaryModelService';
+import { cancelDocumentRetrievalPreparation, getDocumentRetrievalPreparationDocuments,
+    prepareDocumentRetrieval, refreshDocumentRetrievalPreparationMetadata } from '@/services/DocumentRetrievalPreparation';
+import { getDocumentRetrievalStatus, subscribeDocumentRetrievalStatus } from '@/services/DocumentRetrievalStatus';
+import { checkAndroidQaDocumentRetrievalAfterColdReopen, getAndroidQaDocumentRetrievalEvidence,
+    runAndroidQaDocumentRetrieval, subscribeAndroidQaDocumentRetrieval } from '@/services/AndroidQaDocumentRetrieval';
+import { checkAndroidQaDocumentIndexPublicationAfterColdReopen, getAndroidQaDocumentIndexPublicationEvidence,
+    runAndroidQaDocumentIndexPublication, subscribeAndroidQaDocumentIndexPublication, type AndroidQaDocumentIndexHookActions } from '@/services/AndroidQaDocumentIndexPublication';
+import { advancedGenerationIdentity } from '@/utils/generationControls';
+import { isThreadLoraProfileReady, loraExecutionIdentity } from '@/utils/chatLoraProfile';
+import { runPromptDiagnostic } from '@/services/PromptDiagnosticsService';
+import type { LoraProfileAdapter } from '@/utils/advancedLoadProfile';
+
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
     Alert,
+    AppState,
     BackHandler,
     Dimensions,
     Keyboard,
@@ -22,6 +41,15 @@ import { Text } from '@/components/ui/text';
 import { ChatHeader } from '@/components/ui/ChatHeader';
 import { ChatStatusBanner } from '@/components/ui/ChatStatusBanner';
 import { ChatMessageBubble } from '@/components/ui/ChatMessageBubble';
+import { TtsPreviewSheet, getTtsQaPlaybackMarker } from '@/components/ui/TtsPreviewSheet';
+import { AudioRecordingSheet } from '@/components/ui/AudioRecordingSheet';
+import { AndroidQaAudioStage7Panel } from '@/components/ui/AndroidQaAudioStage7Panel';
+import { ttsService } from '@/services/TtsService';
+import { getAndroidQaAudioStage7Evidence, isAndroidQaAudioStage7Enabled, subscribeAndroidQaAudioStage7 } from '@/services/AndroidQaAudioStage7';
+import { getAndroidQaTtsEvidence, subscribeAndroidQaTts, runAndroidQaTts, runAndroidQaTtsPlayback, continueAndroidQaTts } from '@/services/AndroidQaTts';
+import { prepareSpeechText, type PreparedSpeechText } from '@/utils/ttsText';
+import { TtsError, type TtsErrorCode, type TtsFlow } from '@/types/tts';
+import ttsQaFixtures from '../../../docs/validation/llama-rn-stage6/tts-fixtures.json';
 import { ChatSystemEventRow } from '@/components/ui/ChatSystemEventRow';
 import { ChatModelSelectorSheet } from '@/components/ui/ChatModelSelectorSheet';
 import {
@@ -42,6 +70,9 @@ import { ScreenAndroidContentBlurTarget, ScreenCard, ScreenIconTile, ScreenRoot,
 import { useTranslation } from 'react-i18next';
 import { PresetSelectorSheet } from '@/components/ui/PresetSelectorSheet';
 import { resolvePresetSnapshot, useChatSession } from '../../hooks/useChatSession';
+import { comparisonUnavailableReason, useChatComparison } from '../../hooks/useChatComparison';
+import { ChatComparisonPanel } from '../../components/ui/ChatComparisonPanel';
+import { AndroidQaParallelRequestsPanel } from '../../components/ui/AndroidQaParallelRequestsPanel';
 import { useLLMEngine } from '../../hooks/useLLMEngine';
 import { useErrorReportSheetController, type ErrorReportContext } from '@/hooks/useErrorReportSheetController';
 import { useFloatingScrollInsets } from '../../hooks/useTabBarContentInset';
@@ -68,13 +99,16 @@ import { getChatHardwareBannerInputs, hardwareListenerService } from '../../serv
 import { llmEngineService } from '../../services/LLMEngineService';
 import { performanceMonitor } from '../../services/PerformanceMonitor';
 import { registry } from '../../services/LocalStorageRegistry';
+import { presetManager } from '../../services/PresetManager';
 import { useChatStore } from '../../store/chatStore';
 import { getShortModelLabel } from '@/utils/modelLabel';
 import { AppError, getErrorMessage, getReportedErrorMessage, toAppError } from '../../services/AppError';
 import {
     getGenerationParametersForModel,
+    getModelLoadParametersForModel,
     getSettings,
     resetGenerationParametersForModel,
+    sanitizeGenerationParameters,
     subscribeSettings,
     updateGenerationParametersForModel,
 } from '../../services/SettingsStore';
@@ -89,8 +123,20 @@ import {
     armAndroidQaGenerationGate,
     getAndroidQaGenerationEvidenceSnapshot,
     isAndroidQaGenerationEvidenceEnabled,
+    isAndroidQaUiControlsVisible,
     subscribeAndroidQaGenerationEvidence,
 } from '../../services/AndroidQaGenerationEvidence';
+import {
+    getAndroidQaInferenceSmokeEvidence,
+    runAndroidQaInferenceSmoke,
+    subscribeAndroidQaInferenceSmoke,
+} from '../../services/AndroidQaInferenceSmoke';
+import { isAndroidQaDocumentModelBootstrapEnabled } from '../../services/AndroidQaDocumentModelBootstrap';
+import { isChatModelEligible } from '../../utils/modelRoles';
+import { getAndroidQaModelResourcesEvidence, subscribeAndroidQaModelResources, runAndroidQaModelResources } from '../../services/AndroidQaModelResources';
+import { getAndroidQaStage3Evidence, subscribeAndroidQaStage3, runAndroidQaStage3 } from '../../services/AndroidQaStage3';
+import { checkAndroidQaLocalToolsRecoveryAfterColdReopen, getAndroidQaLocalToolsRecoveryEvidence,
+    runAndroidQaLocalToolsRecovery, subscribeAndroidQaLocalToolsRecovery, type AndroidQaLocalToolsHookActions } from '../../services/AndroidQaLocalToolsRecovery';
 import { hasActiveChatGenerationWork } from '../../services/ChatGenerationService';
 import { selectActiveChatPreset } from '../../services/ActiveChatPresetService';
 import {
@@ -124,6 +170,7 @@ function areGenerationParamsSnapshotsEqual(
 ): boolean {
     return (
         left.temperature === right.temperature
+        && advancedGenerationIdentity(left) === advancedGenerationIdentity(right)
         && left.topP === right.topP
         && (left.topK ?? FALLBACK_TOP_K) === (right.topK ?? FALLBACK_TOP_K)
         && (left.minP ?? FALLBACK_MIN_P) === (right.minP ?? FALLBACK_MIN_P)
@@ -192,6 +239,7 @@ export function sanitizeDocumentFailureDisplayName(
     return bounded || fallback;
 }
 const IMAGE_ATTACHMENTS_NO_MODEL_REASON_KEY = 'chat.visionReadiness.noModel';
+const NO_LORA_ADAPTERS: LoraProfileAdapter[] = [];
 const IMAGE_ATTACHMENTS_EDITING_REASON_KEY = 'chat.visionReadiness.editingMessage';
 const DOCUMENT_ATTACHMENTS_EDITING_REASON_KEY = 'chat.attachments.documentEditingDisabled';
 const MEDIA_ATTACHMENTS_EDITING_REASON_KEY = 'chat.attachments.mediaEditingDisabled';
@@ -709,9 +757,17 @@ export function handleAndroidBackNavigation({
 function AndroidQaGenerationEvidenceSurface({
     documentDraftCount,
     topInset,
+    getHookActions,
+    isDocumentPreparationActive,
+    onOpenTtsPreview,
+    isTtsPreviewOpen,
 }: {
     documentDraftCount: number;
     topInset: number;
+    getHookActions: () => AndroidQaLocalToolsHookActions & AndroidQaDocumentIndexHookActions;
+    isDocumentPreparationActive?: boolean;
+    onOpenTtsPreview: (flow: TtsFlow) => void;
+    isTtsPreviewOpen: boolean;
 }) {
     if (!isAndroidQaGenerationEvidenceEnabled()) {
         return null;
@@ -720,6 +776,10 @@ function AndroidQaGenerationEvidenceSurface({
         <EnabledAndroidQaGenerationEvidenceSurface
             documentDraftCount={documentDraftCount}
             topInset={topInset}
+            getHookActions={getHookActions}
+            isDocumentPreparationActive={isDocumentPreparationActive}
+            onOpenTtsPreview={onOpenTtsPreview}
+            isTtsPreviewOpen={isTtsPreviewOpen}
         />
     );
 }
@@ -727,10 +787,42 @@ function AndroidQaGenerationEvidenceSurface({
 function EnabledAndroidQaGenerationEvidenceSurface({
     documentDraftCount,
     topInset,
+    getHookActions,
+    isDocumentPreparationActive = false,
+    onOpenTtsPreview,
+    isTtsPreviewOpen,
 }: {
     documentDraftCount: number;
     topInset: number;
+    getHookActions: () => AndroidQaLocalToolsHookActions & AndroidQaDocumentIndexHookActions;
+    isDocumentPreparationActive?: boolean;
+    onOpenTtsPreview: (flow: TtsFlow) => void;
+    isTtsPreviewOpen: boolean;
 }) {
+    const { t } = useTranslation();
+    const inferenceEvidence = useSyncExternalStore(
+        subscribeAndroidQaInferenceSmoke,
+        getAndroidQaInferenceSmokeEvidence,
+        getAndroidQaInferenceSmokeEvidence,
+    );
+    const resourceEvidence = useSyncExternalStore(
+        subscribeAndroidQaModelResources, getAndroidQaModelResourcesEvidence, getAndroidQaModelResourcesEvidence,
+    );
+    const localToolsHistoryMarker = useSyncExternalStore(subscribeAndroidQaLocalToolsHistory, getAndroidQaLocalToolsHistoryMarker, getAndroidQaLocalToolsHistoryMarker);
+    const localToolsEvidence = useSyncExternalStore(subscribeAndroidQaLocalTools, getAndroidQaLocalToolsEvidence, getAndroidQaLocalToolsEvidence);
+    const recoveryEvidence = useSyncExternalStore(subscribeAndroidQaLocalToolsRecovery, getAndroidQaLocalToolsRecoveryEvidence, getAndroidQaLocalToolsRecoveryEvidence);
+    const stage3Evidence = useSyncExternalStore(subscribeAndroidQaStage3, getAndroidQaStage3Evidence, getAndroidQaStage3Evidence);
+    const documentRetrievalQaEvidence = useSyncExternalStore(subscribeAndroidQaDocumentRetrieval,
+        getAndroidQaDocumentRetrievalEvidence, getAndroidQaDocumentRetrievalEvidence);
+    const documentIndexPublicationQaEvidence = useSyncExternalStore(subscribeAndroidQaDocumentIndexPublication,
+        getAndroidQaDocumentIndexPublicationEvidence, getAndroidQaDocumentIndexPublicationEvidence);
+    const ttsQaEvidence = useSyncExternalStore(subscribeAndroidQaTts, getAndroidQaTtsEvidence, getAndroidQaTtsEvidence);
+    const ttsPlaybackState = useSyncExternalStore(ttsService.subscribe, ttsService.getState, ttsService.getState);
+    const isRetrievalQaBusy = documentRetrievalQaEvidence.status === 'running'
+        || documentIndexPublicationQaEvidence.status === 'running' || isDocumentPreparationActive;
+    const isAnyNativeQaBusy = isRetrievalQaBusy || recoveryEvidence.status === 'running' || localToolsEvidence.status === 'running'
+        || stage3Evidence.status === 'running' || resourceEvidence.status === 'running' || inferenceEvidence.status === 'running'
+        || ttsQaEvidence.status === 'running' || ttsQaEvidence.requiresForceStop;
     const [backgroundTaskState, setBackgroundTaskState] = useState<
         'idle' | 'starting' | ForegroundServiceStartStatus
     >('idle');
@@ -793,7 +885,100 @@ function EnabledAndroidQaGenerationEvidenceSurface({
                 testID={`chat-qa-document-draft-count-${documentDraftCount}`}
                 style={styles.androidQaEvidenceMarker}
             />
-            <View style={styles.androidQaEvidenceActions}>
+            {!isTtsPreviewOpen ? <View accessible collapsable={false} testID="chat-qa-tts-playback-state"
+                accessibilityLabel={getTtsQaPlaybackMarker(ttsPlaybackState)} style={styles.androidQaEvidenceMarker} /> : null}
+            {isAndroidQaUiControlsVisible() ? <View style={styles.androidQaEvidenceActions}>
+                <AndroidQaParallelRequestsPanel />
+                {isAndroidQaDocumentModelBootstrapEnabled() ? (
+                    <>
+                        <Button
+                            size="xs"
+                            action="secondary"
+                            testID="chat-qa-run-inference-smoke"
+                            disabled={isAnyNativeQaBusy || resourceEvidence.status === 'running' || inferenceEvidence.status === 'running'}
+                            onPress={() => void runAndroidQaInferenceSmoke()}
+                        >
+                            <ButtonText>QA inference</ButtonText>
+                        </Button>
+                        <View
+                            accessible
+                            collapsable={false}
+                            testID="chat-qa-inference-smoke-evidence"
+                            accessibilityLabel={JSON.stringify(inferenceEvidence)}
+                            style={styles.androidQaEvidenceMarker}
+                        />
+                        <Button size="xs" action="secondary" testID="chat-qa-run-model-resources"
+                            disabled={isAnyNativeQaBusy || resourceEvidence.status === 'running' || inferenceEvidence.status === 'running'}
+                            onPress={() => void runAndroidQaModelResources()}>
+                            <ButtonText>{t('resources.qaCheck')}</ButtonText>
+                        </Button>
+                        <View accessible collapsable={false} testID="chat-qa-model-resources-evidence"
+                            accessibilityLabel={JSON.stringify(resourceEvidence)} style={styles.androidQaEvidenceMarker} />
+                        <Button size="xs" action="secondary" testID="chat-qa-run-stage3"
+                            disabled={isAnyNativeQaBusy || stage3Evidence.status === 'running' || resourceEvidence.status === 'running' || inferenceEvidence.status === 'running'}
+                            onPress={() => void runAndroidQaStage3()}><ButtonText>QA Stage 3</ButtonText></Button>
+                        <AndroidQaAudioStage7Panel />
+                        <Button size="xs" action="secondary" testID="chat-qa-run-local-tools"
+                            disabled={isAnyNativeQaBusy || localToolsEvidence.status === 'running' || stage3Evidence.status === 'running' || resourceEvidence.status === 'running' || inferenceEvidence.status === 'running'}
+                            onPress={() => void runAndroidQaLocalTools()}><ButtonText>QA Local Tools</ButtonText></Button>
+                        <View accessible collapsable={false} testID="chat-qa-local-tools-history"
+                            accessibilityLabel={localToolsHistoryMarker} style={styles.androidQaEvidenceMarker} />
+                        <View accessible collapsable={false} testID="chat-qa-local-tools-evidence"
+                            accessibilityLabel={JSON.stringify(localToolsEvidence)} style={styles.androidQaEvidenceMarker} />
+                        <Button size="xs" action="secondary" testID="chat-qa-run-local-tools-recovery"
+                            disabled={isAnyNativeQaBusy || recoveryEvidence.status !== 'idle' || localToolsEvidence.status === 'running' || stage3Evidence.status === 'running' || resourceEvidence.status === 'running' || inferenceEvidence.status === 'running'}
+                            onPress={() => void runAndroidQaLocalToolsRecovery(getHookActions)}><ButtonText>QA tool recovery</ButtonText></Button>
+                        <Button size="xs" action="secondary" testID="chat-qa-check-local-tools-cold-recovery"
+                            disabled={isAnyNativeQaBusy || recoveryEvidence.status !== 'idle'}
+                            onPress={() => void checkAndroidQaLocalToolsRecoveryAfterColdReopen()}><ButtonText>QA cold recovery</ButtonText></Button>
+                        <View accessible collapsable={false} testID="chat-qa-local-tools-recovery-evidence"
+                            accessibilityLabel={JSON.stringify(recoveryEvidence)} style={styles.androidQaEvidenceMarker} />
+                        <View accessible collapsable={false} testID="chat-qa-stage3-evidence"
+                            accessibilityLabel={JSON.stringify(stage3Evidence)} style={styles.androidQaEvidenceMarker} />
+                        <Button size="xs" action="secondary" testID="chat-qa-run-tts-tokens"
+                            disabled={isAnyNativeQaBusy || ttsQaEvidence.requiresForceStop
+                                || !['idle', 'native_passed', 'failed'].includes(ttsQaEvidence.status)}
+                            onPress={() => void runAndroidQaTts('tokens')}><ButtonText>QA TTS tokens</ButtonText></Button>
+                        <Button size="xs" action="secondary" testID="chat-qa-run-tts-continuous"
+                            disabled={isAnyNativeQaBusy || ttsQaEvidence.requiresForceStop
+                                || !['idle', 'native_passed', 'failed'].includes(ttsQaEvidence.status)}
+                            onPress={() => void runAndroidQaTts('continuous_embd')}><ButtonText>QA TTS continuous</ButtonText></Button>
+                        <Button size="xs" action="secondary" testID="chat-qa-run-tts-playback"
+                            disabled={isAnyNativeQaBusy || ttsQaEvidence.requiresForceStop}
+                            onPress={() => void runAndroidQaTtsPlayback()}><ButtonText>QA TTS playback</ButtonText></Button>
+                        <Button size="xs" action="secondary" testID="chat-qa-continue-tts-clip"
+                            disabled={ttsQaEvidence.status !== 'running' || ttsQaEvidence.phase !== 'awaiting_clip_copy'}
+                            onPress={continueAndroidQaTts}><ButtonText>QA continue clip copy</ButtonText></Button>
+                        <Button size="xs" action="secondary" testID="chat-qa-continue-tts-playback"
+                            disabled={ttsQaEvidence.status !== 'running' || ttsQaEvidence.phase !== 'awaiting_public_controls'}
+                            onPress={continueAndroidQaTts}><ButtonText>QA finish playback controls</ButtonText></Button>
+                        <View accessible collapsable={false} testID="chat-qa-tts-evidence"
+                            accessibilityLabel={JSON.stringify(ttsQaEvidence)} style={styles.androidQaEvidenceMarker} />
+                        {(ttsQaEvidence.status === 'native_passed' || ttsQaEvidence.phase === 'awaiting_public_controls') && ttsQaEvidence.flow ? (
+                            <Button size="xs" action="secondary" testID="chat-qa-open-tts-preview"
+                                disabled={(isAnyNativeQaBusy && ttsQaEvidence.phase !== 'awaiting_public_controls') || ttsQaEvidence.requiresForceStop}
+                                onPress={() => onOpenTtsPreview(ttsQaEvidence.flow!)}>
+                                <ButtonText>QA ordinary speech preview</ButtonText>
+                            </Button>
+                        ) : null}
+                        <Button size="xs" action="secondary" testID="chat-qa-run-document-retrieval"
+                            disabled={documentRetrievalQaEvidence.status !== 'idle' || isAnyNativeQaBusy}
+                            onPress={() => void runAndroidQaDocumentRetrieval()}><ButtonText>QA Document Search</ButtonText></Button>
+                        <Button size="xs" action="secondary" testID="chat-qa-check-document-retrieval-cold"
+                            disabled={documentRetrievalQaEvidence.status !== 'idle' || isAnyNativeQaBusy}
+                            onPress={() => void checkAndroidQaDocumentRetrievalAfterColdReopen()}><ButtonText>QA search cold reuse</ButtonText></Button>
+                        <View accessible collapsable={false} testID="chat-qa-document-retrieval-evidence"
+                            accessibilityLabel={JSON.stringify(documentRetrievalQaEvidence)} style={styles.androidQaEvidenceMarker} />
+                        <Button size="xs" action="secondary" testID="chat-qa-run-document-index-publication"
+                            disabled={documentIndexPublicationQaEvidence.status !== 'idle' || isAnyNativeQaBusy}
+                            onPress={() => void runAndroidQaDocumentIndexPublication(getHookActions)}><ButtonText>QA index publication</ButtonText></Button>
+                        <Button size="xs" action="secondary" testID="chat-qa-check-document-index-publication-cold"
+                            disabled={documentIndexPublicationQaEvidence.status !== 'idle' || isAnyNativeQaBusy}
+                            onPress={() => void checkAndroidQaDocumentIndexPublicationAfterColdReopen(getHookActions)}><ButtonText>QA index cold retention</ButtonText></Button>
+                        <View accessible collapsable={false} testID="chat-qa-document-index-publication-evidence"
+                            accessibilityLabel={JSON.stringify(documentIndexPublicationQaEvidence)} style={styles.androidQaEvidenceMarker} />
+                    </>
+                ) : null}
                 <Button
                     size="xs"
                     action="secondary"
@@ -847,7 +1032,7 @@ function EnabledAndroidQaGenerationEvidenceSurface({
                         </Button>
                     </>
                 ) : null}
-            </View>
+            </View> : null}
             {Platform.OS === 'android' ? (
                 <>
                     <View
@@ -921,6 +1106,20 @@ function EnabledAndroidQaGenerationEvidenceSurface({
     );
 }
 
+function subscribeAndroidQaSpeechOwnership(listener: () => void): () => void {
+    const releaseTts = subscribeAndroidQaTts(listener);
+    const releaseStage7 = subscribeAndroidQaAudioStage7(listener);
+    return () => { releaseTts(); releaseStage7(); };
+}
+
+function isAndroidQaTtsBlockingPublicSpeech(): boolean {
+    const stage7 = getAndroidQaAudioStage7Evidence();
+    if (isAndroidQaAudioStage7Enabled() && (stage7.status === 'running' || stage7.requiresForceStop)) return true;
+    if (!isAndroidQaGenerationEvidenceEnabled()) return false;
+    const evidence = getAndroidQaTtsEvidence();
+    return evidence.status === 'running' || evidence.phase === 'awaiting_clip_copy' || evidence.requiresForceStop;
+}
+
 const ChatScreenContent = () => {
     const {
         activeThread,
@@ -935,10 +1134,28 @@ const ChatScreenContent = () => {
         deleteMessage,
         stopGeneration,
         regenerateFromUserMessage,
+        regenerateLastResponse,
         startNewChat,
     } = useChatSession();
-    const isGenerationBusy = isGenerating || isStoppingGeneration || isPreparingDocuments;
-    usePreventRemove(isPreparingDocuments, () => undefined);
+    const qaHookActions = useRef<AndroidQaLocalToolsHookActions & AndroidQaDocumentIndexHookActions>({ appendUserMessage, regenerateFromUserMessage,
+        regenerateLastResponse, stopGeneration });
+    qaHookActions.current = { appendUserMessage, regenerateFromUserMessage, regenerateLastResponse, stopGeneration };
+    const getQaHookActions = useCallback(() => qaHookActions.current, []);
+    const getRetrievalStatus = useCallback(() => getDocumentRetrievalStatus(activeThread?.id ?? ''), [activeThread?.id]);
+    const retrievalStatus = useSyncExternalStore(subscribeDocumentRetrievalStatus, getRetrievalStatus, getRetrievalStatus);
+    const [retrievalPreparationOwner, setRetrievalPreparationOwner] = useState<string | null>(null);
+    const retrievalPreparationOwnerRef = useRef<string | null>(null);
+    const isPreparingRetrieval = retrievalPreparationOwner !== null
+        || retrievalStatus.preparation?.phase === 'preparing' || retrievalStatus.preparation?.phase === 'cancelling';
+    const comparisonController = useChatComparison();
+    const closeComparison = comparisonController.close;
+    const comparisonReason = useMemo(() => comparisonUnavailableReason(activeThread), [activeThread]);
+    const isGenerationBusy = isGenerating || isStoppingGeneration || isPreparingDocuments || isPreparingRetrieval
+        || comparisonController.isBusy;
+    usePreventRemove(isPreparingDocuments || isPreparingRetrieval, () => undefined);
+    useEffect(() => () => {
+        if (activeThread?.id) cancelDocumentRetrievalPreparation(activeThread.id);
+    }, [activeThread?.id]);
     const { state: engineState, loadModel } = useLLMEngine();
     const { t } = useTranslation();
     const { resolvedTheme } = useTheme();
@@ -948,8 +1165,195 @@ const ChatScreenContent = () => {
     const { paddingTop: headerInset, paddingBottom: tabBarInset } = useFloatingScrollInsets();
     const tabBarHeight = useBottomTabBarHeight();
     const isScreenFocused = useIsFocused();
+    useFocusEffect(useCallback(() => closeComparison, [closeComparison]));
+    const isTtsQaBusy = useSyncExternalStore(subscribeAndroidQaSpeechOwnership,
+        isAndroidQaTtsBlockingPublicSpeech, isAndroidQaTtsBlockingPublicSpeech);
+    const [speechPreview, setSpeechPreview] = useState<{
+        id: number; text: string; reason?: PreparedSpeechText['reason'];
+        source?: { threadId: string; messageId: string }; originalContent?: string;
+    } | null>(null);
+    const [speechCleanupPending, setSpeechCleanupPending] = useState(false);
+    const [speechUiError, setSpeechUiError] = useState<TtsErrorCode | 'unsafe_content'>();
+    const speechVersion = useRef(0);
+    const referencePickerHandoff = useRef<{
+        onAppState: (next: string) => void; revoke: () => void;
+    } | null>(null);
+    const speechMounted = useRef(true);
+    const speechCleanupFailed = useRef(false);
+    const speechFocused = useRef(isScreenFocused);
+    speechFocused.current = isScreenFocused;
+    const onSpeechCleanupFailure = useCallback(() => {
+        speechCleanupFailed.current = true;
+        if (speechMounted.current) setSpeechUiError('storage_failed');
+    }, []);
+    const cancelSpeech = useCallback(() => {
+        referencePickerHandoff.current?.revoke();
+        ++speechVersion.current;
+        if (speechMounted.current) {
+            setSpeechPreview(null);
+            setSpeechCleanupPending(true);
+        }
+        const work = ttsService.cancelAndClear();
+        void work.then(() => {
+            if (speechMounted.current && !speechCleanupFailed.current) setSpeechCleanupPending(false);
+        }, onSpeechCleanupFailure);
+        return work;
+    }, [onSpeechCleanupFailure]);
+    useEffect(() => {
+        speechMounted.current = true;
+        const listener = AppState.addEventListener('change', next => {
+            if (referencePickerHandoff.current) referencePickerHandoff.current.onAppState(next);
+            else if (next !== 'active') void cancelSpeech().catch(() => undefined);
+        });
+        return () => {
+            speechMounted.current = false;
+            listener.remove();
+            void cancelSpeech().catch(() => undefined);
+        };
+    }, [cancelSpeech]);
+    const beginReferencePickerHandoff = useCallback(() => {
+        if (!speechMounted.current || !speechFocused.current || speechCleanupFailed.current
+            || speechPreview?.id !== speechVersion.current || AppState.currentState !== 'active'
+            || referencePickerHandoff.current) throw new TtsError('cancelled');
+        const version = speechVersion.current;
+        const threadId = useChatStore.getState().activeThreadId;
+        const source = speechPreview.source;
+        const originalContent = speechPreview.originalContent;
+        let live = true;
+        let drain = Promise.resolve();
+        let finish: ((error?: TtsError) => void) | undefined;
+        const assertCurrent = () => {
+            if (!live || !speechMounted.current || !speechFocused.current || speechCleanupFailed.current
+                || version !== speechVersion.current || useChatStore.getState().activeThreadId !== threadId) throw new TtsError('cancelled');
+            if (source) {
+                const message = useChatStore.getState().threads[source.threadId]?.messages.find(item => item.id === source.messageId);
+                if (message?.role !== 'assistant' || message.state !== 'complete' || message.content !== originalContent) throw new TtsError('cancelled');
+            }
+        };
+        const token = {
+            revoke: () => {
+                if (!live) return;
+                live = false;
+                if (referencePickerHandoff.current === token) referencePickerHandoff.current = null;
+                finish?.(new TtsError('cancelled'));
+            },
+            onAppState: (next: string) => {
+                if (next === 'active') finish?.();
+                else {
+                    // The picker keeps only its editor. Native speech is still cancelled.
+                    drain = ttsService.cancelAndClear();
+                    void drain.catch(() => { onSpeechCleanupFailure(); token.revoke(); });
+                }
+            },
+        };
+        referencePickerHandoff.current = token;
+        return {
+            release: token.revoke,
+            waitForForeground: async () => {
+                assertCurrent();
+                if (AppState.currentState !== 'active') {
+                    await new Promise<void>((resolve, reject) => {
+                        const timer = setTimeout(() => finish?.(new TtsError('cancelled')), 5000);
+                        finish = error => {
+                            clearTimeout(timer);
+                            finish = undefined;
+                            if (error) reject(error); else resolve();
+                        };
+                        // The screen's existing AppState listener owns notifications.
+                        if (AppState.currentState === 'active') finish();
+                    });
+                }
+                await drain;
+                assertCurrent();
+                if (AppState.currentState !== 'active') throw new TtsError('cancelled');
+            },
+        };
+    }, [onSpeechCleanupFailure, speechPreview]);
+    useFocusEffect(useCallback(() => () => {
+        // Invalidate first; cleanup rejection remains visible and blocks further starts.
+        void cancelSpeech().catch(() => undefined);
+    }, [cancelSpeech]));
+    useEffect(() => {
+        const threadId = activeThread?.id ?? null;
+        return () => {
+            if ((useChatStore.getState().activeThreadId ?? null) !== threadId) {
+                void cancelSpeech().catch(() => undefined);
+            }
+        };
+    }, [activeThread?.id, cancelSpeech]);
+    useEffect(() => {
+        if (!speechPreview?.source) return;
+        const message = messages.find(item => item.id === speechPreview.source?.messageId);
+        if (activeThread?.id !== speechPreview.source.threadId || message?.state !== 'complete'
+            || message.role !== 'assistant' || message.content !== speechPreview.originalContent) {
+            void cancelSpeech().catch(() => undefined);
+        }
+    }, [activeThread?.id, cancelSpeech, messages, speechPreview]);
+    const openSpeechPreview = useCallback((messageId?: string, qaFlow?: TtsFlow) => {
+        if (isGenerationBusy || isAndroidQaTtsBlockingPublicSpeech()
+            || speechCleanupFailed.current || !speechFocused.current) return;
+        const qaSeedCurrent = () => !qaFlow || (isAndroidQaGenerationEvidenceEnabled()
+            && getAndroidQaTtsEvidence().status === 'native_passed' && getAndroidQaTtsEvidence().flow === qaFlow);
+        if (!qaSeedCurrent()) return;
+        const qaTexts = qaFlow ? ttsQaFixtures.fixtures.find(fixture => fixture.flow === qaFlow)?.acceptanceTexts : undefined;
+        // UI hierarchy reads take time. A short paragraph leaves time to tap
+        // Pause before EOF while keeping the same reviewed synthetic inputs.
+        const qaSeed = qaTexts?.slice(0, qaFlow === 'tokens' ? 3 : 2).map(item => item.text).join(' ');
+        if (qaFlow && (!qaSeed || qaSeed.length > 240)) return;
+        const chat = useChatStore.getState();
+        const thread = chat.activeThreadId ? chat.threads[chat.activeThreadId] : undefined;
+        const message = messageId ? thread?.messages.find(item => item.id === messageId) : undefined;
+        if (messageId && (!message || message.role !== 'assistant' || message.state !== 'complete')) return;
+        let prepared: PreparedSpeechText;
+        try {
+            prepared = prepareSpeechText(qaSeed ?? message?.content ?? '', {
+                structured: Boolean(message?.structuredOutput && ['json_object', 'json_schema', 'gbnf'].includes(message.structuredOutput.mode)),
+            });
+        } catch {
+            setSpeechUiError('unsafe_content');
+            return;
+        }
+        const work = cancelSpeech();
+        const captured = speechVersion.current;
+        const threadId = chat.activeThreadId;
+        setSpeechUiError(undefined);
+        void work.then(() => {
+            if (!speechMounted.current || captured !== speechVersion.current || !speechFocused.current
+                || isAndroidQaTtsBlockingPublicSpeech() || speechCleanupFailed.current
+                || !qaSeedCurrent() || useChatStore.getState().activeThreadId !== threadId) return;
+            if (message && threadId) {
+                const live = useChatStore.getState().threads[threadId]?.messages.find(item => item.id === message.id);
+                if (live?.state !== 'complete' || live.content !== message.content) return;
+            }
+            setSpeechPreview({ id: captured, text: prepared.text, reason: prepared.requiresReview ? prepared.reason : undefined,
+                ...(message && threadId ? { source: { threadId, messageId: message.id }, originalContent: message.content } : {}) });
+        }, onSpeechCleanupFailure);
+    }, [cancelSpeech, isGenerationBusy, onSpeechCleanupFailure]);
+    const openQaSpeechPreview = useCallback((flow: TtsFlow) => {
+        const evidence = getAndroidQaTtsEvidence();
+        if (isAndroidQaGenerationEvidenceEnabled() && evidence.status === 'running'
+            && evidence.mode === 'playback_start' && evidence.phase === 'awaiting_public_controls' && flow === 'tokens') {
+            if (!speechFocused.current || speechCleanupFailed.current || !ttsService.getState().clipAvailable) return;
+            // This QA-only action renders the clip already synthesized once. Ordinary openings clear their owner.
+            const text = ttsQaFixtures.fixtures.find(fixture => fixture.flow === flow)?.acceptanceTexts[1]?.text;
+            if (!text) return;
+            setSpeechUiError(undefined);
+            setSpeechPreview({ id: ++speechVersion.current, text });
+            return;
+        }
+        openSpeechPreview(undefined, flow);
+    }, [openSpeechPreview]);
+    const closeSpeechPreview = useCallback(() => {
+        ++speechVersion.current;
+        setSpeechPreview(null);
+    }, []);
+    const isSpeechPreviewCurrent = useCallback(() => speechFocused.current && speechPreview?.id === speechVersion.current,
+        [speechPreview?.id]);
     const [hardwareStatus, setHardwareStatus] = useState(() => hardwareListenerService.getCurrentStatus());
     const [composerDraft, setComposerDraft] = useState('');
+    const [diagnosticBusy, setDiagnosticBusy] = useState(false);
+    const diagnosticAbortRef = useRef<AbortController | null>(null);
+    useEffect(() => () => diagnosticAbortRef.current?.abort(), []);
     const [androidKeyboardInset, setAndroidKeyboardInset] = useState(0);
     const [isAndroidKeyboardVisible, setIsAndroidKeyboardVisible] = useState(false);
     const [composerContainerHeight, setComposerContainerHeight] = useState(0);
@@ -970,6 +1374,10 @@ const ChatScreenContent = () => {
         attachments: ChatMessage['attachments'];
     } | null>(null);
     const newThreadRevision = useChatStore((state) => state.newThreadRevision);
+    const [draftParameters, setDraftParameters] = useState<{
+        owner: string;
+        params: GenerationParamsSnapshot;
+    } | null>(null);
     const updateThreadPresetSnapshot = useChatStore((state) => state.updateThreadPresetSnapshot);
     const updateThreadParamsSnapshot = useChatStore((state) => state.updateThreadParamsSnapshot);
     const listRef = useRef<FlashListRef<ChatMessage> | null>(null);
@@ -1015,8 +1423,10 @@ const ChatScreenContent = () => {
         && pendingModelSelection.threadId === activeThreadId;
     const isCurrentChatModelReady = Boolean(currentChatActiveModelId)
         && isEngineReady
-        && engineState.activeModelId === currentChatActiveModelId;
+        && engineState.activeModelId === currentChatActiveModelId
+        && (!activeThread || isThreadLoraProfileReady(activeThread, llmEngineService.getEffectiveLoadParameters?.()));
     const isInputDisabled = !isCurrentChatModelReady
+        || diagnosticBusy
         || isPendingModelSelectionForCurrentThread
         || isGenerationBusy;
     const statusLabel = activeThread?.status === 'stopped'
@@ -1061,6 +1471,7 @@ const ChatScreenContent = () => {
         void modelRegistryRevision;
 
         return registry.getModels()
+            .filter(isChatModelEligible)
             .filter((model) => (
                 model.lifecycleStatus === LifecycleStatus.DOWNLOADED
                 || model.lifecycleStatus === LifecycleStatus.ACTIVE
@@ -1163,7 +1574,17 @@ const ChatScreenContent = () => {
         audioEnabled: audioAttachmentsEnabled,
         audioDisabledReason: audioAttachmentsDisabledReason,
         ownerKey: mediaAttachmentOwnerKey,
+        onAudioCleanupFailure: onSpeechCleanupFailure,
     });
+    const [recordingOwner, setRecordingOwner] = useState<string | null>(null);
+    useEffect(() => {
+        if (!isScreenFocused || (recordingOwner && recordingOwner !== mediaAttachmentOwnerKey)) setRecordingOwner(null);
+    }, [isScreenFocused, mediaAttachmentOwnerKey, recordingOwner]);
+    const openAudioRecording = useCallback(() => {
+        if (audioAttachmentsEnabled && !speechCleanupFailed.current && !speechCleanupPending) {
+            setRecordingOwner(mediaAttachmentOwnerKey);
+        }
+    }, [audioAttachmentsEnabled, mediaAttachmentOwnerKey, speechCleanupPending]);
     const retainedRegenerateAttachments = pendingRegenerateMessage?.attachments ?? [];
     const canSendRetainedRegenerateAttachments = retainedRegenerateAttachments.length > 0
         && !isInputDisabled
@@ -1212,7 +1633,31 @@ const ChatScreenContent = () => {
 
     const headerTitle = activeThread?.title ?? t('chat.newChatTitle');
     const configurableModelId = currentChatActiveModelId;
-    const rawCurrentParams = getGenerationParametersForModel(configurableModelId);
+    const draftParametersOwner = JSON.stringify([configurableModelId, settings.activePresetId, newThreadRevision]);
+    const [draftToolSettings, setDraftToolSettings] = useState<{ owner: string; settings: LocalToolSettings } | null>(null);
+    const toolSettings = sanitizeLocalToolSettings(activeThread?.toolSettings
+        ?? (!activeThread && draftToolSettings?.owner === draftParametersOwner ? draftToolSettings.settings : undefined));
+    const [draftRetrievalSettings, setDraftRetrievalSettings] = useState<{
+        owner: string; settings: DocumentRetrievalSettings;
+    } | null>(null);
+    const retrievalSettings = sanitizeDocumentRetrievalSettings(activeThread?.documentRetrieval
+        ?? (!activeThread && draftRetrievalSettings?.owner === draftParametersOwner ? draftRetrievalSettings.settings : undefined));
+    const retrievalThreadId = activeThread?.id;
+    const retrievalDocuments = useMemo(() => retrievalThreadId
+        ? getDocumentRetrievalPreparationDocuments(retrievalThreadId).map(document => ({ ...document,
+            cancelling: retrievalStatus.preparation?.phase === 'cancelling'
+                && retrievalStatus.preparation.attachmentId === document.attachmentId,
+        })) : [],
+    // Ownership, encrypted manifests and selected model files are read by the service; their revisions invalidate this snapshot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [retrievalThreadId, messageListRevision, retrievalStatus, settings.auxiliaryModels, modelRegistryRevision]);
+    const embeddingModel = getAuxiliarySelection('embedding');
+    const rerankerModel = getAuxiliarySelection('reranker');
+    useEffect(() => { setDraftParameters(null); }, [draftParametersOwner, activeThread?.id]);
+    const presetGeneration = !activeThread && settings.activePresetId
+        ? presetManager.getPreset(settings.activePresetId)?.generationParameters : undefined;
+    const rawCurrentParams = !activeThread && draftParameters?.owner === draftParametersOwner
+        ? draftParameters.params : presetGeneration ?? getGenerationParametersForModel(configurableModelId);
     const currentParams = {
         ...rawCurrentParams,
         topK: rawCurrentParams.topK ?? FALLBACK_TOP_K,
@@ -1478,6 +1923,7 @@ const ChatScreenContent = () => {
             if (
                 currentEngineState.status === EngineStatus.READY
                 && currentEngineState.activeModelId === authoritativeModelId
+                && isThreadLoraProfileReady(authoritativeThread, llmEngineService.getEffectiveLoadParameters?.())
             ) {
                 return { status: 'recovered' };
             }
@@ -1485,13 +1931,14 @@ const ChatScreenContent = () => {
             try {
                 await loadModel(authoritativeModelId, {
                     preferLastWorkingProfile: true,
+                    loadParamsOverride: { ...getModelLoadParametersForModel(authoritativeModelId), loraAdapters: authoritativeThread.loraSnapshot ?? [] },
                 });
             } catch {
                 if (!isLatestRequest()) {
                     return { status: 'stale' };
                 }
                 autoModelLoadTargetKeyRef.current =
-                    `${threadId}:${authoritativeModelId}`;
+                    `${threadId}:${authoritativeModelId}:${loraExecutionIdentity(authoritativeThread.loraSnapshot)}`;
                 return {
                     status: 'failed',
                     error: new Error(
@@ -1518,7 +1965,7 @@ const ChatScreenContent = () => {
                 || postRecoveryEngineState.activeModelId !== authoritativeModelId
             ) {
                 autoModelLoadTargetKeyRef.current =
-                    `${threadId}:${authoritativeModelId}`;
+                    `${threadId}:${authoritativeModelId}:${loraExecutionIdentity(authoritativeThread.loraSnapshot)}`;
                 return {
                     status: 'failed',
                     error: new Error(
@@ -1531,7 +1978,12 @@ const ChatScreenContent = () => {
         let targetModelLoadCompleted = false;
 
         try {
-            await loadModel(targetModelId, options);
+            const targetThread = threadId ? useChatStore.getState().getThread(threadId) : undefined;
+            await loadModel(targetModelId, !applySelection && targetThread ? {
+                ...options,
+                loadParamsOverride: { ...getModelLoadParametersForModel(targetModelId), ...options?.loadParamsOverride,
+                    loraAdapters: targetThread.loraSnapshot ?? [] },
+            } : options);
             targetModelLoadCompleted = true;
 
             if (!isLatestRequest()) {
@@ -1578,6 +2030,7 @@ const ChatScreenContent = () => {
                     threadId,
                     expectedCurrentModelId: expectedThreadModelId,
                     nextModelId: targetModelId,
+                    loraSnapshot: llmEngineService.getEffectiveLoadParameters?.()?.loraAdapters ?? [],
                     paramsSnapshot: expectedParamsSnapshot,
                 });
 
@@ -1686,7 +2139,7 @@ const ChatScreenContent = () => {
                         && recoveryThread
                     ) {
                         autoModelLoadTargetKeyRef.current =
-                            `${threadId}:${getThreadActiveModelId(recoveryThread)}`;
+                            `${threadId}:${getThreadActiveModelId(recoveryThread)}:${loraExecutionIdentity(recoveryThread.loraSnapshot)}`;
                     }
                     return failSelection(
                         new Error(
@@ -1855,13 +2308,15 @@ const ChatScreenContent = () => {
         },
         applyReloadErrorScope: 'ChatScreen.handleApplyLoadParams',
         activeModelId: currentChatActiveModelId,
-        canApplyReload: !isGenerationBusy,
+        canApplyReload: !isGenerationBusy && !diagnosticBusy,
         modelLabelOverride: modelLabel,
         paramsOverride: paramsSource,
+        loraOverride: activeThread?.loraSnapshot ?? (activeThread ? NO_LORA_ADAPTERS : undefined),
         defaultParamsOverride: defaultParams,
         onChangeParams: (modelId, partial) => {
             const nextParams = {
-                ...getGenerationParametersForModel(modelId),
+                ...(activeThread && getThreadActiveModelId(activeThread) === modelId
+                    ? activeThread.paramsSnapshot : currentParams),
                 ...partial,
             };
 
@@ -1869,13 +2324,16 @@ const ChatScreenContent = () => {
 
             if (activeThread && getThreadActiveModelId(activeThread) === modelId) {
                 updateThreadParamsSnapshot(activeThread.id, nextParams);
+            } else if (!activeThread && modelId === configurableModelId) {
+                setDraftParameters({ owner: draftParametersOwner, params: sanitizeGenerationParameters(nextParams) });
             }
         },
         onResetParamField: (modelId, field) => {
             const resetParams = getGenerationParametersForModel(null);
             const partial = { [field]: resetParams[field] } as Partial<typeof resetParams>;
             const nextParams = {
-                ...getGenerationParametersForModel(modelId),
+                ...(activeThread && getThreadActiveModelId(activeThread) === modelId
+                    ? activeThread.paramsSnapshot : currentParams),
                 ...partial,
             };
 
@@ -1883,6 +2341,8 @@ const ChatScreenContent = () => {
 
             if (activeThread && getThreadActiveModelId(activeThread) === modelId) {
                 updateThreadParamsSnapshot(activeThread.id, nextParams);
+            } else if (!activeThread && modelId === configurableModelId) {
+                setDraftParameters({ owner: draftParametersOwner, params: sanitizeGenerationParameters(nextParams) });
             }
         },
         onResetAllParams: (modelId) => {
@@ -1891,9 +2351,31 @@ const ChatScreenContent = () => {
 
             if (activeThread && getThreadActiveModelId(activeThread) === modelId) {
                 updateThreadParamsSnapshot(activeThread.id, resetParams);
+            } else if (!activeThread && modelId === configurableModelId) {
+                setDraftParameters({ owner: draftParametersOwner, params: resetParams });
             }
         },
     });
+
+    const runDiagnostic = async (kind: 'prefill' | 'tokens') => {
+        if (!currentChatActiveModelId || !isCurrentChatModelReady || diagnosticAbortRef.current) return;
+        const controller = new AbortController();
+        diagnosticAbortRef.current = controller;
+        setDiagnosticBusy(true);
+        try {
+            const result = await runPromptDiagnostic({ kind, modelId: currentChatActiveModelId, text: composerDraft,
+                systemPrompt: activeThread?.presetSnapshot.systemPrompt ?? resolvePresetSnapshot(settings.activePresetId).systemPrompt,
+                generation: paramsSource, signal: controller.signal });
+            Alert.alert(t('advancedGeneration.diagnosticTitle'), result.kind === 'prefill'
+                ? t('advancedGeneration.prefillResult', { tokens: result.tokenCount, duration: result.durationMs })
+                : t('advancedGeneration.tokenResult', { tokens: result.tokenCount, text: result.detokenized,
+                    suffix: result.truncated ? t('advancedGeneration.tokenTruncated') : '' }));
+        } catch (error) {
+            if (!controller.signal.aborted) Alert.alert(t('advancedGeneration.diagnosticTitle'), getReportedErrorMessage('PromptDiagnostics', error, t));
+        } finally {
+            if (diagnosticAbortRef.current === controller) { diagnosticAbortRef.current = null; setDiagnosticBusy(false); }
+        }
+    };
 
     const clearForcedScrollTimeouts = useCallback(() => {
         forcedScrollTimeoutsRef.current.forEach((timeoutId) => {
@@ -2352,7 +2834,7 @@ const ChatScreenContent = () => {
     ]);
 
     const handleSendMessage = async (content: string) => {
-        if (sendMessageInFlightRef.current) {
+        if (sendMessageInFlightRef.current || retrievalPreparationOwnerRef.current || isPreparingRetrieval) {
             return;
         }
 
@@ -2461,6 +2943,12 @@ const ChatScreenContent = () => {
                 await appendUserMessage(
                     content,
                     {
+                        ...(!activeThread && configurableModelId ? {
+                            newThreadToolSettings: toolSettings,
+                            newThreadDocumentRetrieval: retrievalSettings,
+                            newThreadParameters: { modelId: configurableModelId, presetId: settings.activePresetId,
+                                revision: newThreadRevision, paramsSnapshot: sanitizeGenerationParameters(paramsSource) },
+                        } : {}),
                         ...(hasSendableAttachmentDrafts
                             ? {
                                 attachmentDrafts,
@@ -2694,6 +3182,8 @@ const ChatScreenContent = () => {
             isScreenActiveRef.current = true;
             return () => {
                 isScreenActiveRef.current = false;
+                const threadId = useChatStore.getState().activeThreadId;
+                if (threadId) cancelDocumentRetrievalPreparation(threadId);
                 modelSelectionRequestIdRef.current += 1;
                 autoModelLoadTargetKeyRef.current = null;
                 performanceMonitor.incrementCounter('chat.modelSelection.invalidated');
@@ -2722,7 +3212,21 @@ const ChatScreenContent = () => {
     }, [activeThreadId]);
 
     useEffect(() => {
+        // Explicit native QA owns unload/reload until process restart, including
+        // cold-reopen checkpoints and failed drains.
+        if (isAndroidQaDocumentModelBootstrapEnabled()
+            && (isTtsQaBusy
+                || getAndroidQaInferenceSmokeEvidence().status !== 'idle'
+                || getAndroidQaDocumentRetrievalEvidence().status !== 'idle'
+                || getAndroidQaDocumentRetrievalEvidence().requiresForceStop
+                || getAndroidQaDocumentIndexPublicationEvidence().status !== 'idle'
+                || getAndroidQaDocumentIndexPublicationEvidence().requiresForceStop)) {
+            return;
+        }
         if (
+            engineState.auxiliaryOperation
+            || engineState.auxiliaryRestoreError
+            ||
             !isScreenFocused
             || !activeThreadId
             || !currentChatActiveModelId
@@ -2735,6 +3239,7 @@ const ChatScreenContent = () => {
         if (
             engineState.status === EngineStatus.READY
             && engineState.activeModelId === currentChatActiveModelId
+            && isCurrentChatModelReady
         ) {
             autoModelLoadTargetKeyRef.current = null;
             return;
@@ -2751,7 +3256,7 @@ const ChatScreenContent = () => {
             return;
         }
 
-        const targetKey = `${activeThreadId}:${currentChatActiveModelId}`;
+        const targetKey = `${activeThreadId}:${currentChatActiveModelId}:${loraExecutionIdentity(activeThread?.loraSnapshot)}`;
         if (autoModelLoadTargetKeyRef.current === targetKey) {
             return;
         }
@@ -2797,6 +3302,8 @@ const ChatScreenContent = () => {
         activeThreadId,
         currentChatActiveModelId,
         engineState.activeModelId,
+        engineState.auxiliaryOperation,
+        engineState.auxiliaryRestoreError,
         engineState.status,
         executeThreadModelLoad,
         isGenerationBusy,
@@ -2804,6 +3311,9 @@ const ChatScreenContent = () => {
         isScreenFocused,
         modelRegistryRevision,
         showAlertForError,
+        activeThread,
+        isCurrentChatModelReady,
+        isTtsQaBusy,
     ]);
 
     useEffect(() => {
@@ -2997,6 +3507,9 @@ const ChatScreenContent = () => {
                 attachments={msg.attachments}
                 thoughtContent={msg.thoughtContent}
                 errorMessage={msg.errorMessage}
+                errorCode={msg.errorCode}
+                structuredOutput={msg.structuredOutput}
+                toolRun={msg.toolRun}
                 isStreaming={msg.state === 'streaming'}
                 messageState={msg.state}
                 tokensPerSec={msg.tokensPerSec}
@@ -3008,6 +3521,9 @@ const ChatScreenContent = () => {
                     && !isGenerationBusy
                     && !isInputDisabled
                 }
+                canSpeak={msg.role === 'assistant' && msg.state === 'complete' && !isGenerationBusy
+                    && !speechCleanupPending && !isTtsQaBusy}
+                onSpeak={openSpeechPreview}
                 onDelete={handleDeleteMessage}
                 onRegenerate={handleBeginRegenerateFromMessage}
                 onLayout={index === messages.length - 1 ? handleLastMessageLayout : undefined}
@@ -3019,7 +3535,10 @@ const ChatScreenContent = () => {
         handleLastMessageLayout,
         isGenerationBusy,
         isInputDisabled,
+        isTtsQaBusy,
         messages.length,
+        openSpeechPreview,
+        speechCleanupPending,
     ]);
 
     return (
@@ -3058,6 +3577,75 @@ const ChatScreenContent = () => {
                 onBack={!isGenerationBusy && router.canGoBack() ? () => router.back() : undefined}
             />
 
+            <Box testID="chat-document-controls-region" style={{ paddingTop: headerInset }}>
+                <Box className="px-4 py-2 gap-2">
+                    {comparisonController.comparison ? (
+                        <ChatComparisonPanel comparison={comparisonController.comparison}
+                            onStop={(index) => { void comparisonController.stop(index); }}
+                            onChoose={comparisonController.choose} onClose={comparisonController.close} />
+                    ) : (
+                        <>
+                            <Button size="sm" action="secondary" testID="chat-compare-two-answers"
+                                disabled={Boolean(comparisonReason) || isInputDisabled || isTtsQaBusy || speechCleanupPending || Boolean(speechPreview)}
+                                onPress={() => { void comparisonController.start().catch((error) => {
+                                    showAlertForError('common.actionFailed', 'ChatScreen.compare', error);
+                                }); }}>
+                                <ButtonText>{t('comparison.title')}</ButtonText>
+                            </Button>
+                            <Text colorRole="secondary" className="text-xs">
+                                {t(comparisonReason ? `comparison.${comparisonReason}` : 'comparison.compatibility')}
+                            </Text>
+                        </>
+                    )}
+                    <Button size="sm" action="secondary" testID="chat-speech-preview"
+                        disabled={isGenerationBusy || isTtsQaBusy || speechCleanupPending || Boolean(speechUiError === 'storage_failed')}
+                        onPress={() => openSpeechPreview()}>
+                        <ButtonText>{t('tts.title')}</ButtonText>
+                    </Button>
+                    {speechUiError ? <Text colorRole="danger" accessibilityLiveRegion="polite">{t('tts.errors.' + speechUiError)}</Text> : null}
+                </Box>
+                <ChatToolsControl settings={toolSettings}
+                    disabled={isModelSelectionPending || isPreparingRetrieval || (isGenerationBusy && !toolSettings.enabled)}
+                    onChange={(next) => {
+                        if (activeThread) useChatStore.getState().updateThreadToolSettings(activeThread.id, next);
+                        else setDraftToolSettings({ owner: draftParametersOwner, settings: next });
+                    }} />
+                <ChatDocumentRetrievalControl key={activeThread?.id ?? draftParametersOwner}
+                    settings={retrievalSettings} disabled={isGenerationBusy || isModelSelectionPending}
+                    embeddingModelName={embeddingModel?.name} rerankerModelName={rerankerModel?.name}
+                    documents={retrievalDocuments} actualMode={retrievalStatus.lastSearch?.actualMode}
+                    fallbackReason={retrievalStatus.lastSearch?.fallbackReason}
+                    cacheFailures={retrievalStatus.cacheFailures}
+                    onExpand={() => {
+                        if (activeThread && useChatStore.getState().activeThreadId === activeThread.id) {
+                            void refreshDocumentRetrievalPreparationMetadata(activeThread.id);
+                        }
+                    }}
+                    onChange={(next) => {
+                        const chatState = useChatStore.getState();
+                        if (activeThread) {
+                            if (chatState.activeThreadId === activeThread.id) chatState.updateThreadDocumentRetrieval(activeThread.id, next);
+                        } else if (chatState.activeThreadId === null && chatState.newThreadRevision === newThreadRevision) {
+                            setDraftRetrievalSettings({ owner: draftParametersOwner, settings: next });
+                        }
+                    }}
+                    onPrepare={(attachmentId) => {
+                        if (!activeThread || !isScreenActiveRef.current || useChatStore.getState().activeThreadId !== activeThread.id
+                            || isGenerationBusy || isModelSelectionPending || retrievalPreparationOwnerRef.current) return;
+                        const threadId = activeThread.id;
+                        retrievalPreparationOwnerRef.current = threadId;
+                        setRetrievalPreparationOwner(threadId);
+                        void prepareDocumentRetrieval(threadId, [attachmentId])
+                            .catch(() => undefined) // The preparation service exposes a localized failure state.
+                            .finally(() => {
+                                if (retrievalPreparationOwnerRef.current === threadId) retrievalPreparationOwnerRef.current = null;
+                                setRetrievalPreparationOwner(owner => owner === threadId ? null : owner);
+                            });
+                    }}
+                    onCancel={() => {
+                        if (activeThread) cancelDocumentRetrievalPreparation(activeThread.id);
+                    }} />
+            </Box>
             <ScreenAndroidContentBlurTarget
                 blurTargetRef={warmupContentBlurTargetRef}
                 style={styles.warmupContentBlurTarget}
@@ -3139,7 +3727,11 @@ const ChatScreenContent = () => {
 
                     <AndroidQaGenerationEvidenceSurface
                         documentDraftCount={documentAttachmentDrafts.drafts.length}
-                        topInset={headerInset}
+                        topInset={0}
+                        onOpenTtsPreview={openQaSpeechPreview}
+                        isTtsPreviewOpen={Boolean(speechPreview)}
+                        getHookActions={getQaHookActions}
+                        isDocumentPreparationActive={isPreparingDocuments || isPreparingRetrieval}
                     />
 
                     <Box testID="chat-list-viewport" className="flex-1" onLayout={handleListViewportLayout}>
@@ -3155,7 +3747,7 @@ const ChatScreenContent = () => {
                                 onTouchStart={handleListTouchStart}
                                 onTouchEnd={handleListTouchEnd}
                                 onTouchCancel={handleListTouchCancel}
-                                contentContainerStyle={{ paddingTop: 4 + headerInset, paddingBottom: listBottomPadding, flexGrow: 1 }}
+                                contentContainerStyle={{ paddingTop: 4, paddingBottom: listBottomPadding, flexGrow: 1 }}
                                 maintainVisibleContentPosition={listMaintainVisibleContentPosition}
                                 onContentSizeChange={handleListContentSizeChange}
                                 onLoad={handleListContentSizeChange}
@@ -3181,7 +3773,6 @@ const ChatScreenContent = () => {
                             <Box
                                 className="flex-1 justify-center px-3 pb-10"
                                 style={{
-                                    paddingTop: headerInset,
                                     paddingBottom: 40 + tabBarInset,
                                 }}
                             >
@@ -3260,7 +3851,6 @@ const ChatScreenContent = () => {
                             <Box
                                 testID="chat-empty-state"
                                 className="flex-1 px-6 pb-8"
-                                style={{ paddingTop: headerInset }}
                             >
                                 <Box className="items-center pt-14">
                                     <Text colorRole="primary" className="text-xl font-semibold  ">
@@ -3306,6 +3896,7 @@ const ChatScreenContent = () => {
                                 onAttachImages={imageAttachmentDrafts.attachImages}
                                 onAttachDocuments={handleAttachDocuments}
                                 onAttachAudio={mediaAttachmentDrafts.attachAudio}
+                                onRecordAudio={openAudioRecording}
                                 onRemoveAttachmentDraft={imageAttachmentDrafts.removeDraft}
                                 onRemoveDocumentAttachmentDraft={documentAttachmentDrafts.removeDraft}
                                 onRemoveMediaAttachmentDraft={mediaAttachmentDrafts.removeDraft}
@@ -3353,6 +3944,7 @@ const ChatScreenContent = () => {
                                 onAttachImages={imageAttachmentDrafts.attachImages}
                                 onAttachDocuments={handleAttachDocuments}
                                 onAttachAudio={mediaAttachmentDrafts.attachAudio}
+                                onRecordAudio={openAudioRecording}
                                 onRemoveAttachmentDraft={imageAttachmentDrafts.removeDraft}
                                 onRemoveDocumentAttachmentDraft={documentAttachmentDrafts.removeDraft}
                                 onRemoveMediaAttachmentDraft={mediaAttachmentDrafts.removeDraft}
@@ -3440,8 +4032,25 @@ const ChatScreenContent = () => {
 
             <ModelParametersSheet
                 {...modelParametersSheetProps}
+                generationScopeKey={activeThread?.id ?? configurableModelId ?? 'defaults'}
+                diagnosticBusy={diagnosticBusy}
+                onPrefill={() => void runDiagnostic('prefill')}
+                onInspectTokens={() => void runDiagnostic('tokens')}
+                onCancelDiagnostics={() => diagnosticAbortRef.current?.abort()}
                 androidContentBlurTargetRef={warmupContentBlurTargetRef}
             />
+            {speechPreview ? <TtsPreviewSheet key={speechPreview.id}
+                initialText={speechPreview.text} reviewReason={speechPreview.reason} source={speechPreview.source}
+                isPreviewCurrent={isSpeechPreviewCurrent} onClose={closeSpeechPreview}
+                onCleanupFailure={onSpeechCleanupFailure} onReferencePickerHandoff={beginReferencePickerHandoff}
+                onOpenModels={() => {
+                    closeSpeechPreview();
+                    router.navigate('/(tabs)/models');
+                }} /> : null}
+            {recordingOwner ? <AudioRecordingSheet key={recordingOwner} ownerKey={recordingOwner} purpose="chat"
+                isCurrent={() => isScreenFocused && recordingOwner === mediaAttachmentOwnerKey && audioAttachmentsEnabled}
+                onAttach={(prepared, _source, options) => mediaAttachmentDrafts.attachRecordedAudio(prepared, options)}
+                onClose={() => setRecordingOwner(null)} onCleanupFailure={onSpeechCleanupFailure} /> : null}
             <ErrorReportSheet
                 {...errorReportSheetProps}
                 androidContentBlurTargetRef={warmupContentBlurTargetRef}

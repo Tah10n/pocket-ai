@@ -8,6 +8,7 @@ import type {
   VisionCapabilitySource,
 } from './multimodal';
 import type { ModelInputCapabilitySnapshot } from './modelInputCapabilities';
+import type { ModelRoleEvidence, ModelRoleValidation } from './modelRoles';
 
 export enum LifecycleStatus {
   AVAILABLE = 'available',
@@ -130,6 +131,7 @@ export interface ModelCapabilitySnapshot {
 }
 
 export interface ModelVariant {
+  roleEvidence?: ModelRoleEvidence[];
   variantId: string;
   fileName: string;
   quantizationLabel: string;
@@ -184,7 +186,9 @@ export interface ModelFileIntegrityMarker {
 export type ModelArtifactKind =
   | 'main_model'
   | 'multimodal_projector'
-  | 'speculative_draft';
+  | 'speculative_draft'
+  | 'tts_codec'
+  | 'lora_adapter';
 
 export type ModelArtifactRequiredInput = 'text' | 'image' | 'audio';
 
@@ -193,6 +197,7 @@ export type ModelArtifactInstallState =
   | 'queued'
   | 'downloading'
   | 'verifying'
+  | 'paused'
   | 'installed'
   | 'failed'
   | 'missing';
@@ -201,6 +206,9 @@ export interface ModelArtifactMetadata {
   id: string;
   kind: ModelArtifactKind;
   requiredFor: ModelArtifactRequiredInput[];
+  /** Explicit optional-feature selection; never required for text. */
+  selected?: boolean;
+  boundToModelIdentity?: string;
   hfRevision?: string;
   remoteFileName: string;
   downloadUrl: string;
@@ -217,6 +225,8 @@ export interface ModelArtifactMetadata {
 }
 
 export interface ModelMetadata {
+  roleEvidence?: ModelRoleEvidence[];
+  roleValidation?: ModelRoleValidation[];
   id: string;
   name: string;
   author: string;
@@ -347,7 +357,38 @@ export type EngineBackendInitAttempt = {
   reasonNoGPU?: string;
 };
 
+/** Method shape only: does not prove native bindings, model support, resources, or device validation. */
+export interface LlamaRuntimeDiagnostics {
+  packageVersion: string;
+  moduleLoadState: 'not_loaded' | 'loaded' | 'load_failed' | 'unavailable_on_web';
+  buildInfoSource: 'js_package';
+  buildInfo?: { number?: string; commit?: string };
+  nativeBinaryVersion: 'unverified';
+  moduleApiShape: {
+    status: 'not_checked' | 'available' | 'missing_methods';
+    missingMethods: string[];
+  };
+  activeContextApiShape: {
+    status: 'no_active_context' | 'available' | 'missing_methods';
+    missingMethods: string[];
+  };
+}
+
 export interface EngineDiagnostics {
+  comparison?: import('../services/LLMEngineService.parallel').ComparisonMemoryProfile;
+  generation?: {
+    outputMode: 'text' | 'json_object' | 'json_schema' | 'gbnf';
+    templateSource: 'custom' | 'model';
+    formatter: 'jinja' | 'llama-chat' | 'unknown';
+    nProbs: number;
+    prefill: boolean;
+    hasPrefillText: boolean;
+    probabilities?: { retainedTokens: number; truncated: boolean };
+    timings?: Omit<InferenceCompletionTelemetry, 'mtp'>;
+  };
+  requestedAdvancedLoad?: ReturnType<typeof import('../utils/advancedLoadProfile').getAdvancedLoadDiagnostics>;
+  effectiveAdvancedLoad?: ReturnType<typeof import('../utils/advancedLoadProfile').getAdvancedLoadDiagnostics>;
+  runtime?: LlamaRuntimeDiagnostics;
   backendMode: EngineBackendMode;
   backendDevices: string[];
   backendDeviceCount?: number;
@@ -392,6 +433,8 @@ export interface EngineDiagnostics {
 }
 
 export interface EngineState {
+  auxiliaryOperation?: boolean;
+  auxiliaryRestoreError?: string;
   status: EngineStatus;
   activeModelId?: string;
   loadProgress: number;

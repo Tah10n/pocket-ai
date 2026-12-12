@@ -1,3 +1,7 @@
+import { sanitizeLocalToolRun, sanitizeLocalToolSettings, type LocalToolSettings } from '../types/localTools';
+import { sanitizeDocumentRetrievalSettings, type DocumentRetrievalSettings } from '../types/documentRetrieval';
+import { hasAssistantTurnProgress } from '../utils/localTools';
+import { sanitizeAdvancedGenerationParameters, advancedGenerationIdentity } from '../utils/generationControls';
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 import { getAppStorage, mmkvStorage } from '../store/storage';
@@ -124,6 +128,7 @@ interface ChatStoreHydrationResult {
 }
 
 interface CreateThreadInput {
+  loraSnapshot?: ChatThread['loraSnapshot'];
   modelId: string;
   presetId: string | null;
   presetSnapshot: PresetSnapshot;
@@ -132,11 +137,11 @@ interface CreateThreadInput {
 }
 
 type AssistantMessagePatch = Partial<
-  Pick<ChatMessage, 'content' | 'thoughtContent' | 'tokensPerSec' | 'inferenceMetrics' | 'state' | 'errorCode' | 'errorMessage'>
+  Pick<ChatMessage, 'content' | 'thoughtContent' | 'tokensPerSec' | 'inferenceMetrics' | 'state' | 'errorCode' | 'errorMessage' | 'toolRun'>
 >;
 
 type AssistantTurnTerminalFields = Partial<
-  Pick<ChatMessage, 'content' | 'tokensPerSec' | 'inferenceMetrics'>
+  Pick<ChatMessage, 'content' | 'tokensPerSec' | 'inferenceMetrics' | 'generationSnapshot' | 'loadProfileSnapshot' | 'structuredOutput' | 'toolRun'>
 > & {
   thoughtContent?: string | null;
 };
@@ -205,10 +210,14 @@ interface ChatStoreState {
   }) => ThreadActivationCommitResult;
   updateThreadPresetSnapshot: (threadId: string, presetId: string | null, presetSnapshot: PresetSnapshot) => void;
   updateThreadParamsSnapshot: (threadId: string, paramsSnapshot: GenerationParamsSnapshot) => void;
+  updateThreadToolSettings: (threadId: string, settings: LocalToolSettings) => void;
+  updateThreadDocumentRetrieval: (threadId: string, settings: DocumentRetrievalSettings) => void;
+  updateThreadLoraSnapshot: (threadId: string, adapters: ChatThread['loraSnapshot']) => void;
   commitThreadModelSelection: (input: {
     threadId: string;
     expectedCurrentModelId: string;
     nextModelId: string;
+    loraSnapshot?: ChatThread['loraSnapshot'];
     paramsSnapshot: GenerationParamsSnapshot;
     at?: number;
   }) => ThreadModelSelectionCommitResult;
@@ -268,6 +277,7 @@ function normalizeThreadParamsSnapshot(
   paramsSnapshot: GenerationParamsSnapshot,
 ): GenerationParamsSnapshot {
   return {
+    ...sanitizeAdvancedGenerationParameters(paramsSnapshot),
     temperature: paramsSnapshot.temperature,
     topP: paramsSnapshot.topP,
     topK: paramsSnapshot.topK ?? FALLBACK_TOP_K,
@@ -289,6 +299,7 @@ function areThreadParamsSnapshotsEqual(
 ): boolean {
   return (
     left.temperature === right.temperature
+    && advancedGenerationIdentity(left) === advancedGenerationIdentity(right)
     && left.topP === right.topP
     && (left.topK ?? FALLBACK_TOP_K) === (right.topK ?? FALLBACK_TOP_K)
     && (left.minP ?? FALLBACK_MIN_P) === (right.minP ?? FALLBACK_MIN_P)
@@ -2580,7 +2591,7 @@ function createStreamingProgressRecord(
   runtime: TransientAssistantRuntime,
 ): ChatStreamingProgressRecord | null {
   const message = runtime.currentMessage;
-  if (message.content.trim().length === 0 && (message.thoughtContent?.trim().length ?? 0) === 0) {
+  if (!hasAssistantTurnProgress(message)) {
     return null;
   }
 
@@ -2619,6 +2630,10 @@ function createStreamingProgressRecord(
     content: message.content,
     thoughtContent: message.thoughtContent,
     tokensPerSec: message.tokensPerSec,
+    generationSnapshot: message.generationSnapshot,
+    loadProfileSnapshot: message.loadProfileSnapshot,
+    structuredOutput: message.structuredOutput,
+    toolRun: message.toolRun,
     state: 'streaming',
     persistedAt,
     revision: runtime.progressRevision,
@@ -2774,7 +2789,7 @@ export const useChatStore = create<ChatStoreState>()(
         streamingRevision: 0,
         inferenceRevision: 0,
 
-        createThread: ({ modelId, presetId, presetSnapshot, paramsSnapshot, title }) => {
+        createThread: ({ modelId, presetId, presetSnapshot, paramsSnapshot, loraSnapshot, title }) => {
         const id = createChatId('thread');
         const now = Date.now();
         const thread: ChatThread = {
@@ -2783,6 +2798,7 @@ export const useChatStore = create<ChatStoreState>()(
           titleSource: title ? 'manual' : 'derived',
           modelId,
           activeModelId: modelId,
+          loraSnapshot: loraSnapshot?.map(adapter => ({ ...adapter })),
           presetId,
           presetSnapshot: {
             id: presetSnapshot.id,
@@ -2790,7 +2806,8 @@ export const useChatStore = create<ChatStoreState>()(
             systemPrompt: presetSnapshot.systemPrompt,
           },
           paramsSnapshot: {
-            temperature: paramsSnapshot.temperature,
+            ...sanitizeAdvancedGenerationParameters(paramsSnapshot),
+    temperature: paramsSnapshot.temperature,
             topP: paramsSnapshot.topP,
             topK: paramsSnapshot.topK ?? FALLBACK_TOP_K,
             minP: paramsSnapshot.minP ?? FALLBACK_MIN_P,
@@ -3052,6 +3069,36 @@ export const useChatStore = create<ChatStoreState>()(
           });
         },
 
+        updateThreadToolSettings: (threadId, settings) => {
+          setWhenPrivateStorageWritable((state) => {
+            const thread = state.threads[threadId];
+            if (!thread) return state;
+            return { threads: { ...state.threads, [threadId]: updateThreadMetadata({
+              ...thread, toolSettings: sanitizeLocalToolSettings(settings),
+            }) }, inferenceRevision: state.inferenceRevision + 1 };
+          });
+        },
+
+        updateThreadDocumentRetrieval: (threadId, settings) => {
+          setWhenPrivateStorageWritable((state) => {
+            const thread = state.threads[threadId];
+            if (!thread || thread.status === 'generating' || getActiveBranchReplacementRuntime(thread)) return state;
+            return { threads: { ...state.threads, [threadId]: updateThreadMetadata({
+              ...thread, documentRetrieval: sanitizeDocumentRetrievalSettings(settings),
+            }) }, inferenceRevision: state.inferenceRevision + 1 };
+          });
+        },
+
+        updateThreadLoraSnapshot: (threadId, adapters) => {
+          setWhenPrivateStorageWritable((state) => {
+            const thread = state.threads[threadId];
+            if (!thread || thread.status === 'generating' || getActiveBranchReplacementRuntime(thread)) return state;
+            return { threads: { ...state.threads, [threadId]: updateThreadMetadata({
+              ...thread, loraSnapshot: adapters?.map(adapter => ({ ...adapter })) ?? [],
+            }) }, inferenceRevision: state.inferenceRevision + 1 };
+          });
+        },
+
         updateThreadParamsSnapshot: (threadId, paramsSnapshot) => {
           if (getActiveBranchReplacementRuntime(get().threads[threadId])) {
             return;
@@ -3068,7 +3115,8 @@ export const useChatStore = create<ChatStoreState>()(
               [threadId]: updateThreadMetadata({
                 ...existingThread,
                 paramsSnapshot: {
-                  temperature: paramsSnapshot.temperature,
+                  ...sanitizeAdvancedGenerationParameters(paramsSnapshot),
+    temperature: paramsSnapshot.temperature,
                   topP: paramsSnapshot.topP,
                   topK: paramsSnapshot.topK ?? FALLBACK_TOP_K,
                   minP: paramsSnapshot.minP ?? FALLBACK_MIN_P,
@@ -3091,6 +3139,7 @@ export const useChatStore = create<ChatStoreState>()(
           threadId,
           expectedCurrentModelId,
           nextModelId,
+          loraSnapshot,
           paramsSnapshot,
           at,
         }) => {
@@ -3137,8 +3186,10 @@ export const useChatStore = create<ChatStoreState>()(
               const nextThread: ChatThread = {
                 ...existingThread,
                 activeModelId: nextModelId,
+                loraSnapshot: loraSnapshot?.map(adapter => ({ ...adapter })) ?? [],
                 paramsSnapshot: {
-                  temperature: paramsSnapshot.temperature,
+                  ...sanitizeAdvancedGenerationParameters(paramsSnapshot),
+    temperature: paramsSnapshot.temperature,
                   topP: paramsSnapshot.topP,
                   topK: paramsSnapshot.topK ?? FALLBACK_TOP_K,
                   minP: paramsSnapshot.minP ?? FALLBACK_MIN_P,
@@ -3337,9 +3388,12 @@ export const useChatStore = create<ChatStoreState>()(
                 thoughtContent: terminalThoughtContent,
                 tokensPerSec: finalization.tokensPerSec ?? currentMessage.tokensPerSec,
                 inferenceMetrics: finalization.inferenceMetrics ?? currentMessage.inferenceMetrics,
+                generationSnapshot: finalization.generationSnapshot ?? currentMessage.generationSnapshot,
+                loadProfileSnapshot: finalization.loadProfileSnapshot ?? currentMessage.loadProfileSnapshot,
+                structuredOutput: finalization.structuredOutput ?? currentMessage.structuredOutput,
+                toolRun: finalization.toolRun ?? currentMessage.toolRun,
               };
-              const hasRecoverableOutput = terminalFields.content.trim().length > 0
-                || (terminalFields.thoughtContent?.trim().length ?? 0) > 0;
+              const hasRecoverableOutput = hasAssistantTurnProgress(terminalFields);
               const shouldRestoreReplacement = (
                 (runtime.mode.kind === 'replace' || runtime.mode.kind === 'replace_branch')
                 && !hasRecoverableOutput
@@ -3607,6 +3661,7 @@ export const useChatStore = create<ChatStoreState>()(
               thoughtContent: updates.thoughtContent,
               tokensPerSec: updates.tokensPerSec,
               inferenceMetrics: updates.inferenceMetrics,
+              toolRun: updates.toolRun,
               errorCode: updates.errorCode ?? 'generation_failed',
               errorMessage: updates.errorMessage ?? 'Generation failed',
             });
@@ -3618,6 +3673,7 @@ export const useChatStore = create<ChatStoreState>()(
             thoughtContent: updates.thoughtContent,
             tokensPerSec: updates.tokensPerSec,
             inferenceMetrics: updates.inferenceMetrics,
+            toolRun: updates.toolRun,
           });
         }
 
@@ -3913,6 +3969,7 @@ export function flushChatStreamingProgressForAndroidQa(
   const expectedRevision = runtime.progressRevision;
   const expectedContent = runtime.currentMessage.content;
   const expectedThoughtContent = runtime.currentMessage.thoughtContent;
+  const expectedToolRun = sanitizeLocalToolRun(runtime.currentMessage.toolRun);
   chatPersistenceScheduler.flushThreadWrite(threadId, 'streaming_patch');
 
   const persistedProgress = readChatStreamingProgressRecord(getAppStorage(), threadId);
@@ -3921,6 +3978,8 @@ export function flushChatStreamingProgressForAndroidQa(
     && persistedProgress.value.revision === expectedRevision
     && persistedProgress.value.content === expectedContent
     && persistedProgress.value.thoughtContent === expectedThoughtContent
+    // Both sides are bounded canonical history, with no native handles or log output.
+    && JSON.stringify(persistedProgress.value.toolRun) === JSON.stringify(expectedToolRun)
     && persistedProgress.value.persistedAt === runtime.lastProgressPersistedAt;
 }
 

@@ -1,3 +1,5 @@
+import en from '../../src/i18n/locales/en.json';
+import ru from '../../src/i18n/locales/ru.json';
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
@@ -13,6 +15,7 @@ import type { ChatAttachment } from '../../src/types/attachments';
 const reactI18nextMock = jest.requireMock('react-i18next') as {
   __setTranslationOverride: (key: string, value: string, nextLanguage?: string) => void;
   __resetTranslations: () => void;
+  __setMockLanguage: (language: string) => void;
 };
 
 jest.mock('react-native-css-interop', () => {
@@ -99,6 +102,128 @@ jest.mock('@/components/ui/pressable', () => {
 });
 
 describe('ChatMessageBubble', () => {
+  it('offers speech only for completed assistant content and refreshes the memoized action', () => {
+    const first = jest.fn(), second = jest.fn();
+    const view = render(<ChatMessageBubble id="speech" isUser={false} content="Visible answer."
+      messageState="complete" canSpeak onSpeak={first} />);
+    fireEvent.press(view.getByTestId('speak-message-speech'));
+    expect(first).toHaveBeenCalledWith('speech');
+    view.rerender(<ChatMessageBubble id="speech" isUser={false} content="Visible answer."
+      messageState="complete" canSpeak onSpeak={second} />);
+    fireEvent.press(view.getByTestId('speak-message-speech'));
+    expect(second).toHaveBeenCalledWith('speech');
+    view.rerender(<ChatMessageBubble id="speech" isUser={false} content="Visible answer."
+      messageState="stopped" canSpeak onSpeak={second} />);
+    expect(view.queryByTestId('speak-message-speech')).toBeNull();
+    view.rerender(<ChatMessageBubble id="speech" isUser content="Visible answer."
+      messageState="complete" canSpeak onSpeak={second} />);
+    expect(view.queryByTestId('speak-message-speech')).toBeNull();
+  });
+
+  it.each(['<think>\n\n</think>\n\n', '<think>private reasoning</think>Visible plan', '<|im_start|>assistant\nVisible plan'])(
+    'hides intermediate tool-round text while preserving canonical content %s', content => {
+      const toolRun = { id: 'r', threadId: 't', settings: { enabled: true, allowedTools: ['calculate' as const] },
+        phase: 'final' as const, status: 'completed' as const,
+        rounds: [{ index: 0, content, calls: [{ id: 'c', name: 'calculate', arguments: '{"expression":"17+25"}',
+          status: 'completed' as const, result: '{"value":42}' }] }],
+      };
+      const view = render(<ChatMessageBubble id="tool-presentation" isUser={false} content="The result is 42." toolRun={toolRun} />);
+      fireEvent.press(view.getByTestId('tool-run-toggle-tool-presentation'));
+      expect(view.queryByText(/<think>|private reasoning|<\|im_start\|>|Visible plan/)).toBeNull();
+      expect(view.getByText('{"expression":"17+25"}')).toBeTruthy();
+      expect(view.getByText(/calculate/)).toBeTruthy();
+      expect(view.getByText('{"value":42}')).toBeTruthy();
+      expect(toolRun.rounds[0].content).toBe(content);
+    });
+
+  it('hides an empty completed tool run after showing its running preparation state', () => {
+    const toolRun = { id: 'r', threadId: 't', settings: { enabled: true, allowedTools: ['calculate' as const] },
+      phase: 'tools' as const, status: 'running' as const, rounds: [],
+    };
+    const view = render(<ChatMessageBubble id="no-calls" isUser={false} content="" toolRun={toolRun} />);
+    expect(view.getByTestId('tool-run-toggle-no-calls')).toBeTruthy();
+    view.rerender(<ChatMessageBubble id="no-calls" isUser={false} content="An ordinary answer."
+      toolRun={{ ...toolRun, status: 'completed' }} />);
+    expect(view.queryByTestId('tool-run-toggle-no-calls')).toBeNull();
+    expect(view.getByTestId('markdown-renderer')).toBeTruthy();
+  });
+
+  it('keeps requested tool work distinct from executed work and updates the collapsed run', () => {
+    const toolRun = { id: 'r', threadId: 't', settings: { enabled: true, allowedTools: ['calculate' as const] },
+      phase: 'tools' as const, status: 'running' as const,
+      rounds: [{ index: 0, content: '', calls: [{ id: 'c', name: 'calculate', arguments: '{"expression":"2+2"}', status: 'proposed' as const }] }],
+    };
+    const view = render(<ChatMessageBubble id="tools" isUser={false} content="" toolRun={toolRun} />);
+    expect(view.queryByTestId('tool-call-c')).toBeNull();
+    fireEvent.press(view.getByTestId('tool-run-toggle-tools'));
+    expect(view.getByText(/chat.tools.status.proposed/)).toBeTruthy();
+    view.rerender(<ChatMessageBubble id="tools" isUser={false} content="" toolRun={{ ...toolRun,
+      rounds: [{ ...toolRun.rounds[0], calls: [{ ...toolRun.rounds[0].calls[0], status: 'completed', result: '{"value":4}' }] }],
+    }} />);
+    expect(view.getByText(/chat.tools.status.completed/)).toBeTruthy();
+    expect(view.getByText('{"value":4}')).toBeTruthy();
+    expect(view.queryByTestId('markdown-renderer')).toBeNull();
+  });
+
+  it('displays and copies exact JSON without stripping literal thinking tags or whitespace', async () => {
+    const raw = '  {"value":"<think>literal</think>", "ok": true}\n';
+    const view = render(<ChatMessageBubble id="json-exact" isUser={false} content={raw}
+      thoughtContent="Separate reasoning" structuredOutput={{ mode: 'json_schema', status: 'valid' }} />);
+    expect(view.getByTestId('structured-output-content-json-exact').props.children).toBe(raw);
+    expect(view.getByTestId('structured-output-content-json-exact').props.selectable).toBe(true);
+    expect(view.queryByTestId('markdown-renderer')).toBeNull();
+    expect(view.getByTestId('structured-output-status-json-exact').props.children).toBe('structuredOutput.valid');
+    fireEvent.press(view.getByTestId('copy-message-json-exact'));
+    await waitFor(() => expect(Clipboard.setStringAsync).toHaveBeenCalledWith(raw));
+  });
+
+  it('renders incomplete streaming JSON and never presents it as validated', () => {
+    const view = render(<ChatMessageBubble id="json-stream" isUser={false} content={'{"value":'} isStreaming
+      structuredOutput={{ mode: 'json_object', status: 'valid' }} />);
+    expect(view.getByTestId('structured-output-status-json-stream').props.children).toBe('structuredOutput.streaming');
+    expect(view.getByTestId('structured-output-content-json-stream').props.children).toBe('{"value":');
+    expect(view.queryByTestId('copy-message-json-stream')).toBeNull();
+    view.rerender(<ChatMessageBubble id="json-stream" isUser={false} content={'{"value":'} messageState="stopped"
+      structuredOutput={{ mode: 'json_object', status: 'incomplete', error: 'interrupted' }} />);
+    expect(view.getByTestId('structured-output-status-json-stream').props.children).toBe('structuredOutput.incomplete');
+    expect(view.getByTestId('copy-message-json-stream')).toBeTruthy();
+  });
+
+  it.each([undefined, 'Separate reasoning'])('preserves literal GBNF content and exact copy with explicit thought=%s', async thoughtContent => {
+    const raw = '  <think>x</think>\n';
+    const view = render(<ChatMessageBubble id="gbnf-exact" isUser={false} content={raw}
+      thoughtContent={thoughtContent} structuredOutput={{ mode: 'gbnf', status: 'not_applicable' }} />);
+    expect(view.getByTestId('structured-output-content-gbnf-exact').props.children).toBe(raw);
+    expect(view.getByTestId('structured-output-content-gbnf-exact').props.selectable).toBe(true);
+    expect(view.queryByTestId('markdown-renderer')).toBeNull();
+    expect(view.queryByTestId('structured-output-status-gbnf-exact')).toBeNull();
+    fireEvent.press(view.getByTestId('copy-message-gbnf-exact'));
+    await waitFor(() => expect(Clipboard.setStringAsync).toHaveBeenCalledWith(raw));
+  });
+
+  it('updates validation status without changing content and localizes the structured error', () => {
+    const raw = '{"ok": false}';
+    const view = render(<ChatMessageBubble id="json-invalid" isUser={false} content={raw}
+      structuredOutput={{ mode: 'json_schema', status: 'valid' }} />);
+    view.rerender(<ChatMessageBubble id="json-invalid" isUser={false} content={raw} messageState="error"
+      errorCode="structured_output_invalid" errorMessage="generic error"
+      structuredOutput={{ mode: 'json_schema', status: 'invalid', error: 'schema_mismatch' }} />);
+    expect(view.getByTestId('structured-output-status-json-invalid').props.children).toBe('structuredOutput.invalid');
+    expect(view.getByText('structuredOutput.validationFailed')).toBeTruthy();
+    expect(view.queryByText('generic error')).toBeNull();
+    expect(view.getByTestId('structured-output-content-json-invalid').props.children).toBe(raw);
+  });
+
+  it('keeps ordinary text and user JSON-looking messages on their existing presentation paths', () => {
+    const view = render(<ChatMessageBubble id="legacy-json" isUser={false} content={'{"ok": true}'} />);
+    expect(view.getByTestId('markdown-renderer')).toBeTruthy();
+    expect(view.queryByTestId('structured-output-status-legacy-json')).toBeNull();
+    view.rerender(<ChatMessageBubble id="legacy-json" isUser content={'{"ok": true}'}
+      structuredOutput={{ mode: 'json_object', status: 'valid' }} />);
+    expect(view.queryByTestId('structured-output-status-legacy-json')).toBeNull();
+    expect(view.queryByTestId('markdown-renderer')).toBeNull();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     reactI18nextMock.__resetTranslations();
@@ -143,6 +268,48 @@ describe('ChatMessageBubble', () => {
     });
     expect(StyleSheet.flatten(shell.props.style)?.backgroundColor).toMatch(/^rgba/);
     expect(text.props.colorRole).toBe('onAccent');
+  });
+
+  it.each(['audio', 'document'] as const)('shows the original %s attachment name after Send', (kind) => {
+    reactI18nextMock.__setTranslationOverride('chat.attachments.messageFileIndexedAccessibilityLabel', en.chat.attachments.messageFileIndexedAccessibilityLabel);
+    const base = {
+      id: 'imported', state: 'ready' as const, threadId: 'thread-name', messageId: 'user-name',
+      localUri: 'test-dir/chat-attachments/draft-managed', pathCategory: 'chat_attachment' as const,
+      fileName: 'draft-managed', displayName: 'Original import', sizeBytes: 1024,
+      source: 'document_picker' as const, createdAt: 1,
+    };
+    const attachment: ChatAttachment = kind === 'audio'
+      ? { ...base, kind, mimeType: 'audio/wav', audio: { format: 'wav' } }
+      : { ...base, kind, mimeType: 'text/plain', document: { processorId: 'text', processorVersion: 1 } };
+    const { getByTestId, queryByText } = render(
+      <ChatMessageBubble id="user-name" isUser content="" attachments={[attachment]} />,
+    );
+    const card = getByTestId(`message-attachment-${kind}-user-name-imported`);
+    expect(within(card).getByText('Original import')).toBeTruthy();
+    expect(card.props.accessibilityLabel).toContain('Original import');
+    expect(queryByText('draft-managed')).toBeNull();
+  });
+
+  it('refreshes the memoized visible and accessible name when only displayName changes', () => {
+    reactI18nextMock.__setTranslationOverride('chat.attachments.messageFileIndexedAccessibilityLabel', en.chat.attachments.messageFileIndexedAccessibilityLabel);
+    const attachment: ChatAttachment = {
+      id: 'audio-name', kind: 'audio', state: 'ready', threadId: 'thread-name', messageId: 'user-name',
+      localUri: 'test-dir/chat-attachments/draft-managed.wav', pathCategory: 'chat_attachment',
+      fileName: 'draft-managed.wav', mimeType: 'audio/wav', audio: { format: 'wav' },
+      sizeBytes: 1024, source: 'document_picker', createdAt: 1,
+    };
+    const { getByTestId, getByText, queryByText, rerender } = render(
+      <ChatMessageBubble id="user-name" isUser content="" attachments={[attachment]} />,
+    );
+    const cardId = 'message-attachment-audio-user-name-audio-name';
+    expect(getByText('draft-managed.wav')).toBeTruthy();
+    expect(getByTestId(cardId).props.accessibilityLabel).toContain('draft-managed.wav');
+    rerender(
+      <ChatMessageBubble id="user-name" isUser content="" attachments={[{ ...attachment, displayName: 'recorded.wav' }]} />,
+    );
+    expect(getByText('recorded.wav')).toBeTruthy();
+    expect(getByTestId(cardId).props.accessibilityLabel).toContain('recorded.wav');
+    expect(queryByText('draft-managed.wav')).toBeNull();
   });
 
   it.each([
@@ -701,3 +868,50 @@ describe('ChatMessageBubble', () => {
     expect(FileSystem.getInfoAsync).not.toHaveBeenCalled();
   });
 });
+
+it.each([['en', en.common.errors.localToolRoundLimit], ['ru', ru.common.errors.localToolRoundLimit]])(
+  'renders a persisted tool termination in the active %s locale', (language, localized) => {
+    reactI18nextMock.__setMockLanguage(language);
+    reactI18nextMock.__setTranslationOverride('common.errors.localToolRoundLimit', localized, language);
+    try {
+      const view = render(<ChatMessageBubble id="limited-tool" isUser={false} content="" messageState="error"
+        errorCode="local_tool_round_limit" errorMessage="Local tool run could not complete." />);
+      expect(view.getByText(localized)).toBeTruthy();
+      expect(view.queryByText('Local tool run could not complete.')).toBeNull();
+    } finally { reactI18nextMock.__resetTranslations(); }
+  },
+);
+it.each(['', 'Partial assistant response retained.'])(
+  'keeps a long error intrinsically measurable and shrinkable with body %j', async (content) => {
+    const error = 'Not enough memory is available to process this audio. Close other applications and try again. '.repeat(3).trim();
+    const screen = render(<ChatMessageBubble id="memory-error-layout" isUser={false}
+      content={content} messageState="error" errorCode="memory_insufficient" errorMessage={error} />);
+    const errorNode = screen.getByText(error);
+    expect(errorNode.props.selectable).toBe(true);
+    // Compile the actual rendered classes through Tailwind and NativeWind's native
+    // CSS parser. A text child with a zero basis cannot size its auto-width row.
+    const postcss = require('postcss');
+    const tailwind = require('tailwindcss');
+    const { cssToReactNativeRuntime } = require('react-native-css-interop/css-to-rn');
+    const css = await postcss([tailwind({
+      content: [{ raw: errorNode.props.className, extension: 'html' }],
+      corePlugins: { preflight: false },
+    })]).process('@tailwind utilities;', { from: undefined });
+    const compiled = cssToReactNativeRuntime(css.css) as {
+      rules: Record<string, { n?: { d?: [Record<string, unknown>][] }[] }>;
+    };
+    const nativeStyle: Record<string, unknown> = {};
+    for (const rule of Object.values(compiled.rules)) {
+      for (const normal of rule.n ?? []) {
+        for (const [declaration] of normal.d ?? []) Object.assign(nativeStyle, declaration);
+      }
+    }
+    expect(nativeStyle.flexGrow ?? 0).toBe(0);
+    expect(nativeStyle.flexBasis ?? 'auto').toBe('auto');
+    expect(nativeStyle.flexShrink).toBe(1);
+    expect(nativeStyle.minWidth).toBe(0);
+    expect(screen.getByTestId('assistant-message-state-error-memory-error-layout')).toBeTruthy();
+    if (content) expect(screen.getByTestId('markdown-renderer').props.children).toBe(content);
+    else expect(screen.queryByTestId('assistant-message-content-memory-error-layout')).toBeNull();
+  },
+);

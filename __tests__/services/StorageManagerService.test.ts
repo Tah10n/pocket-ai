@@ -1,3 +1,7 @@
+jest.mock('../../src/services/ModelDownloadManager', () => ({
+  runWithIdleModelDownloads: jest.fn((operation: () => Promise<unknown>) => operation()),
+}));
+
 jest.mock('../../src/store/chatStore', () => ({
   useChatStore: {
     getState: jest.fn(),
@@ -13,6 +17,10 @@ jest.mock('../../src/store/storage', () => ({
     getAllKeys: jest.fn().mockReturnValue([]),
     getString: jest.fn(),
   },
+}));
+
+jest.mock('../../src/services/DocumentIndexStore', () => ({
+  documentIndexStore: { clear: jest.fn() },
 }));
 
 jest.mock('../../src/services/FileSystemSetup', () => ({
@@ -34,6 +42,8 @@ jest.mock('../../src/services/LLMEngineService', () => ({
     getContextSize: jest.fn().mockReturnValue(2048),
     interruptActiveCompletion: jest.fn().mockResolvedValue(undefined),
     unload: jest.fn().mockResolvedValue(undefined),
+    assertModelResourcesIdle: jest.fn(),
+    runWithIdleModelResources: jest.fn((operation: () => Promise<unknown>) => operation()),
   },
 }));
 
@@ -52,6 +62,7 @@ jest.mock('../../src/services/LocalStorageRegistry', () => ({
     getModels: jest.fn().mockReturnValue([]),
     getModel: jest.fn(),
     removeModel: jest.fn(),
+    getModelResourcePathsForRemoval: jest.fn().mockReturnValue([]),
     validateRegistry: jest.fn().mockResolvedValue(undefined),
     getQuarantinedModelFileNames: jest.fn().mockReturnValue([]),
     deleteQuarantinedModelFiles: jest.fn().mockResolvedValue(0),
@@ -71,6 +82,7 @@ jest.mock('../../src/services/SettingsStore', () => ({
   SETTINGS_KEY: 'app_settings',
   clearLegacyChatHistory: jest.fn(),
   resetAllParametersForModel: jest.fn(),
+  clearAuxiliaryBindingsForModel: jest.fn(),
   resetSettings: jest.fn(),
   storage: {
     getAllKeys: jest.fn().mockReturnValue([]),
@@ -89,6 +101,7 @@ import { offloadModel } from '../../src/services/StorageManagerService';
 import { resetAppSettings } from '../../src/services/StorageManagerService';
 import { llmEngineService } from '../../src/services/LLMEngineService';
 import { stopAllGenerationWork } from '../../src/services/ChatGenerationService';
+import { documentIndexStore } from '../../src/services/DocumentIndexStore';
 import { notificationService } from '../../src/services/NotificationService';
 import { registry } from '../../src/services/LocalStorageRegistry';
 import { modelCatalogService } from '../../src/services/ModelCatalogService';
@@ -222,6 +235,10 @@ describe('StorageManagerService', () => {
     expect(stopAllGenerationWork).toHaveBeenCalledTimes(1);
     expect(mockClearAllThreads).toHaveBeenCalledTimes(1);
     expect(clearLegacyChatHistory).toHaveBeenCalledTimes(1);
+    expect(documentIndexStore.clear).toHaveBeenCalledTimes(1);
+    expect(mockClearAllThreads.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(documentIndexStore.clear).mock.invocationCallOrder[0],
+    );
     expect(notificationService.dismissInferenceNotificationForThread).toHaveBeenCalledTimes(2);
     expect(notificationService.dismissInferenceNotificationForThread).toHaveBeenCalledWith('first');
     expect(notificationService.dismissInferenceNotificationForThread).toHaveBeenCalledWith('second');
@@ -252,6 +269,7 @@ describe('StorageManagerService', () => {
 
     expect(mockClearAllThreads).toHaveBeenCalledTimes(2);
     expect(clearLegacyChatHistory).not.toHaveBeenCalled();
+    expect(documentIndexStore.clear).not.toHaveBeenCalled();
     expect(mockThreads).toHaveProperty('first');
     expect(performanceMonitor.snapshot().events).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -1801,14 +1819,14 @@ describe('StorageManagerService', () => {
   it('preserves persisted per-model settings by default when offloading a model', async () => {
     await expect(offloadModel('org/model')).resolves.toBeUndefined();
 
-    expect(mockedRegistry.removeModel).toHaveBeenCalledWith('org/model');
+    expect(mockedRegistry.removeModel).toHaveBeenCalledWith('org/model', []);
     expect(resetAllParametersForModel).not.toHaveBeenCalled();
   });
 
   it('can clear persisted per-model settings while offloading a model', async () => {
     await expect(offloadModel('org/model', { preserveSettings: false })).resolves.toBeUndefined();
 
-    expect(mockedRegistry.removeModel).toHaveBeenCalledWith('org/model');
+    expect(mockedRegistry.removeModel).toHaveBeenCalledWith('org/model', []);
     expect(resetAllParametersForModel).toHaveBeenCalledWith('org/model');
   });
 
@@ -1819,7 +1837,7 @@ describe('StorageManagerService', () => {
     await expect(offloadModel('org/model', { preserveSettings: false })).resolves.toBeUndefined();
 
     expect(llmEngineService.unload).toHaveBeenCalledTimes(1);
-    expect(mockedRegistry.removeModel).toHaveBeenCalledWith('org/model');
+    expect(mockedRegistry.removeModel).toHaveBeenCalledWith('org/model', []);
     expect(resetAllParametersForModel).toHaveBeenCalledWith('org/model');
     expect((llmEngineService.unload as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
       mockedRegistry.removeModel.mock.invocationCallOrder[0],

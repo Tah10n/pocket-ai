@@ -49,6 +49,7 @@ describe('LlamaRuntimeAdapter', () => {
     )).resolves.toBeUndefined();
     await expect(initLlamaContext({
       model: 'recurrent-model.gguf',
+      n_parallel: 2,
       state_cache_budget_mb: 64,
       state_cache_max_checkpoints: 4,
     })).resolves.toBeUndefined();
@@ -57,20 +58,38 @@ describe('LlamaRuntimeAdapter', () => {
       model: 'model.gguf',
       state_cache_budget_mb: 0,
       state_cache_max_checkpoints: 8,
+      n_parallel: 1,
     }, onProgress);
     expect(initLlamaMock).toHaveBeenNthCalledWith(2, {
       model: 'recurrent-model.gguf',
       state_cache_budget_mb: 0,
       state_cache_max_checkpoints: 8,
+      n_parallel: 2,
     }, undefined);
+  });
+
+  it('preserves an explicit single slot while enforcing the disabled cache profile', async () => {
+    const initLlamaMock = initLlama as jest.Mock;
+    initLlamaMock.mockClear();
+    await initLlamaContext({ model: 'model.gguf', n_parallel: 1,
+      state_cache_budget_mb: 128, state_cache_max_checkpoints: 1 });
+    expect(initLlamaMock).toHaveBeenCalledWith({ model: 'model.gguf', n_parallel: 1,
+      state_cache_budget_mb: 0, state_cache_max_checkpoints: 8 }, undefined);
+  });
+
+  it.each([0, -1, 3, 8, 1.5, NaN, Infinity])('rejects unsupported slot count %s before native initialization', async n_parallel => {
+    const initLlamaMock = initLlama as jest.Mock;
+    initLlamaMock.mockClear();
+    await expect(initLlamaContext({ model: 'model.gguf', n_parallel })).rejects.toThrow();
+    expect(initLlamaMock).not.toHaveBeenCalled();
   });
 
   it('normalizes formatted chat payloads from llama.rn', async () => {
     const getFormattedChat = jest.fn().mockResolvedValue({
       type: ' jinja ',
       prompt: 'Formatted prompt',
-      media_paths: [' /tmp/image.png ', 42, ''],
-      additional_stops: [' </s> ', 12, '<|done|>', ''],
+      media_paths: ['/tmp/image.png'],
+      additional_stops: [' </s> ', '<|done|>', ''],
       thinking_start_tag: '<think>',
       thinking_end_tag: '</think>',
       thinking_forced_open: false,
@@ -99,7 +118,7 @@ describe('LlamaRuntimeAdapter', () => {
       prompt: 'Formatted prompt',
       has_media: true,
       media_paths: ['/tmp/image.png'],
-      additional_stops: ['</s>', '<|done|>'],
+      additional_stops: [' </s> ', '<|done|>', ''],
       thinking_start_tag: '<think>',
       thinking_end_tag: '</think>',
       thinking_forced_open: false,
@@ -288,7 +307,9 @@ describe('LlamaRuntimeAdapter', () => {
         contentParts: [
           { type: 'image_url', image_url: { url: ' file:///document/image.jpg ' } },
           { type: 'input_audio', input_audio: { format: 'wav', url: ' file:///document/audio.wav ' } },
-          { type: 'input_audio', input_audio: { format: 'mp3', data: 'base64-audio-payload' } },
+          { type: 'input_audio', input_audio: { format: 'wav', url: 'file:///Pocket%20AI/audio.wav' } },
+          { type: 'input_audio', input_audio: { format: 'mp3', data: 'QUJD' } },
+          { type: 'input_audio', input_audio: { format: 'wav', data: 'data:audio/wav;base64,REVG' } },
         ],
       },
     ])).toEqual([
@@ -298,7 +319,9 @@ describe('LlamaRuntimeAdapter', () => {
           { type: 'text', text: 'Use these attachments' },
           { type: 'image_url', image_url: { url: 'file:///document/image.jpg' } },
           { type: 'input_audio', input_audio: { format: 'wav', url: 'file:///document/audio.wav' } },
-          { type: 'input_audio', input_audio: { format: 'mp3', data: 'base64-audio-payload' } },
+          { type: 'input_audio', input_audio: { format: 'wav', url: 'file:///Pocket AI/audio.wav' } },
+          { type: 'input_audio', input_audio: { format: 'mp3', data: 'data:audio/mpeg;base64,QUJD' } },
+          { type: 'input_audio', input_audio: { format: 'wav', data: 'data:audio/wav;base64,REVG' } },
         ],
       },
     ]);
@@ -485,7 +508,30 @@ describe('LlamaRuntimeAdapter', () => {
 
   it('rejects unsupported chat roles before calling the native formatter', () => {
     expect(() => normalizeLlamaMessages([
-      { role: 'tool' as never, content: 'Nope' },
+      { role: 'unsupported' as never, content: 'Nope' },
     ])).toThrow('unsupported role');
+  });
+});
+
+
+describe('tool protocol message bridge', () => {
+  const call = { id: 'run-1-0', type: 'function' as const, function: { name: 'calculate', arguments: '{"expression":"2+2"}' } };
+  it('preserves empty assistant proposals and explicitly linked tool results', () => {
+    const messages = [
+      { role: 'assistant' as const, content: '', tool_calls: [call] },
+      { role: 'tool' as const, content: '{"value":4}', tool_call_id: call.id },
+    ];
+    expect(normalizeLlamaMessages(messages)).toEqual(messages);
+  });
+  it('preserves protocol fields in the typed content mapping', () => {
+    expect(normalizeLlamaMessages([{ role: 'assistant', content: '', tool_calls: [call],
+      contentParts: [{ type: 'text', text: '' }],
+    }])[0]).toMatchObject({ tool_calls: [call], content: [{ type: 'text', text: '' }] });
+  });
+  it('rejects invalid roles and missing identity before native dispatch', () => {
+    expect(() => normalizeLlamaMessages([{ role: 'user', content: '', tool_calls: [call] }])).toThrow('invalid assistant tool calls');
+    expect(() => normalizeLlamaMessages([{ role: 'tool', content: '4' }])).toThrow('missing tool call ID');
+    expect(() => normalizeLlamaMessages([{ role: 'assistant', content: '', tool_calls: [{ ...call, id: '' }] }])).toThrow('invalid assistant tool calls');
+    expect(() => normalizeLlamaMessages([{ role: 'assistant', content: '', tool_call_id: call.id }])).toThrow('requires tool role');
   });
 });

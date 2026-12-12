@@ -1,3 +1,6 @@
+import { normalizePersistedModelMetadata } from '../../src/services/ModelMetadataNormalizer';
+import { bindManagedCompanion, getCompanionBindingIdentity, getSelectedManagedCompanions } from '../../src/utils/modelArtifacts';
+import { mergeModelWithRuntimeState } from '../../src/utils/modelRuntimeState';
 import DeviceInfo from 'react-native-device-info';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { useModelsCatalogData } from '../../src/hooks/useModelsCatalogData';
@@ -17,6 +20,7 @@ import { CATALOG_SEARCH_VARIANT_LIMIT } from '../../src/services/ModelCatalogFil
 import { ModelCatalogCacheStore } from '../../src/services/ModelCatalogCacheStore';
 import { createStorage } from '../../src/services/storage';
 import { performanceMonitor } from '../../src/services/PerformanceMonitor';
+import { getModelFileIdentity } from '../../src/utils/modelRoles';
 
 jest.mock('../../src/services/HardwareListenerService', () => ({
   hardwareListenerService: {
@@ -219,6 +223,85 @@ describe('ModelCatalogService', () => {
     (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8 * 1024 * 1024 * 1024);
     (DeviceInfo.getFreeDiskStorage as jest.Mock).mockResolvedValue(50 * 1024 * 1024 * 1024);
     (getSystemMemorySnapshot as jest.Mock).mockResolvedValue(null);
+  });
+
+  it('keeps the installed QA companion binding through missing remote details and cached hydration', async () => {
+    const id = 'pocket-ai/android-qa-smollm2-135m-instruct-q8';
+    const base = normalizePersistedModelMetadata({ ...makeLocalModel(id),
+      downloadUrl: 'https://huggingface.co/Mungert/SmolLM2-135M-Instruct-GGUF/resolve/980b4318b34b2f20e60c89d8f8a98283ec83cbd6/SmolLM2-135M-Instruct-q8_0.gguf',
+      resolvedFileName: 'SmolLM2-135M-Instruct-q8_0.gguf', size: 144811552,
+      activeVariantId: 'SmolLM2-135M-Instruct-q8_0.gguf',
+      sha256: LOCAL_SHA256, localPath: 'qa-base.gguf', metadataTrust: 'verified_local',
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, downloadProgress: 1,
+      downloadIntegrity: { kind: 'sha256', sha256: LOCAL_SHA256, sizeBytes: 144811552, checkedAt: 1 },
+    });
+    let persisted = normalizePersistedModelMetadata(bindManagedCompanion(base, {
+      kind: 'lora_adapter', downloadUrl: 'https://example.test/adapter.gguf', sizeBytes: 100,
+    }));
+    const identity = getCompanionBindingIdentity(persisted);
+    mockedRegistry.getModel.mockImplementation(modelId => modelId === id ? persisted : undefined);
+    mockedRegistry.getModels.mockImplementation(() => [persisted]);
+    mockedRegistry.updateModel.mockImplementation(updated => { persisted = updated; });
+    global.fetch = jest.fn(async () => ({ ok: false, status: 404, text: async () => '', json: async () => ({ error: 'not found' }) })) as jest.Mock;
+    const service = new ModelCatalogService();
+    try {
+      await service.getLocalModels();
+      const cached = service.getCachedModel(id)!;
+      expect(getCompanionBindingIdentity(cached)).toBe(identity);
+      let detailed: ModelMetadata;
+      try { detailed = await service.getModelDetails(id); }
+      catch { detailed = service.getCachedModel(id)!; }
+      const displayed = mergeModelWithRuntimeState(detailed, { localModel: persisted, activeModelId: id });
+      expect(getCompanionBindingIdentity(displayed)).toBe(identity);
+      expect(getSelectedManagedCompanions(displayed)).toHaveLength(1);
+    } finally { service.dispose(); mockedRegistry.updateModel.mockReset(); }
+  });
+
+  it.each((['load', 'embedding'] as const).flatMap((operation) => (
+    (['unchanged', 'sha256', 'revision'] as const).map((change) => ({ operation, change }))
+  )))('restores $operation native receipts through cached/details registry refresh ($change)', async ({ operation, change }) => {
+    const id = `org/resource-receipt-${operation}-${change}`;
+    const fileName = 'model.Q8_0.gguf';
+    const revision = 'revision-a';
+    const size = 25_008_064;
+    let persisted: ModelMetadata = {
+      ...makeLocalModel(id), size, hfRevision: revision, resolvedFileName: fileName,
+      downloadUrl: `https://huggingface.co/${id}/resolve/${revision}/${fileName}`,
+      sha256: TREE_SHA256, metadataTrust: 'trusted_remote',
+      roleEvidence: [{ role: 'embedding', source: 'manual', confidence: 'inferred' }],
+    };
+    const receipt = { role: 'embedding' as const, fileIdentity: getModelFileIdentity(persisted),
+      runtimeVersion: '0.13.0-rc.3', checkedAt: 1234, operation, status: 'passed' as const };
+    persisted.roleValidation = [receipt];
+    mockedRegistry.getModel.mockImplementation((modelId) => modelId === id ? persisted : undefined);
+    mockedRegistry.updateModel.mockImplementation((updated) => { persisted = updated; });
+    const cache = new ModelCatalogCacheStore();
+    cache.putModelSnapshots([{ ...persisted, roleEvidence: undefined }], 'anon');
+    expect(cache.getModelSnapshot(id, 'anon', Number.POSITIVE_INFINITY)?.roleValidation).toBeUndefined();
+    const service = new ModelCatalogService();
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => String(input).endsWith('/README.md')
+      ? { ok: false, status: 404, text: async () => '' }
+      : { ok: true, json: async () => ({ id, sha: change === 'revision' ? 'revision-b' : revision,
+        pipeline_tag: 'feature-extraction', siblings: [{ rfilename: fileName, size,
+          lfs: { sha256: change === 'sha256' ? OTHER_TREE_SHA256 : TREE_SHA256 } }] }) }) as jest.Mock;
+    try {
+      const cached = service.getCachedModel(id);
+      expect(cached?.roleValidation).toEqual([receipt]);
+      expect(cached?.roleEvidence).toEqual(persisted.roleEvidence);
+      const detailed = await service.getModelDetails(id);
+      expect(mockedRegistry.updateModel).toHaveBeenCalled();
+      const expectedReceipt = change === 'unchanged' ? [receipt] : undefined;
+      expect(detailed.roleValidation).toEqual(expectedReceipt);
+      expect(persisted.roleValidation).toEqual(expectedReceipt);
+      expect(persisted.roleEvidence).toContainEqual({ role: 'embedding', source: 'manual', confidence: 'inferred' });
+      expect(service.getCachedModel(id)?.roleValidation).toEqual(expectedReceipt);
+      // Reopening details must neither drop a valid receipt nor resurrect an old one.
+      expect((await service.getModelDetails(id)).roleValidation).toEqual(expectedReceipt);
+      expect(persisted.roleValidation).toEqual(expectedReceipt);
+    } finally {
+      service.dispose();
+      mockedRegistry.updateModel.mockReset();
+    }
   });
 
   it('preserves an installed Gemma MTP drafter across a compatible catalog refresh', () => {

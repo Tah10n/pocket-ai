@@ -362,6 +362,14 @@ jest.mock('../../src/services/HardwareListenerService', () => ({
 
 jest.mock('../../src/services/LLMEngineService', () => ({
   llmEngineService: {
+    getState: () => mockEngineState,
+    subscribe: (listener: (state: typeof mockEngineState) => void) => { listener(mockEngineState); return () => {}; },
+    getEffectiveLoadParameters: () => {
+      const { getModelLoadParametersForModel } = jest.requireMock('../../src/services/SettingsStore');
+      return mockEngineState.status === 'ready' ? getModelLoadParametersForModel(mockEngineState.activeModelId) : null;
+    },
+    hasActiveCompletion: () => false,
+    hasActiveContextOperation: () => false,
     ensurePersistedCapabilitySnapshot: (model: any) => {
       if (!model) {
         return null;
@@ -391,6 +399,10 @@ jest.mock('../../src/services/LLMEngineService', () => ({
 jest.mock('../../src/services/LocalStorageRegistry', () => ({
   registry: {
     getModel: (...args: any[]) => mockRegistryGetModel(...args),
+    getModels: () => {
+      const model = mockRegistryGetModel(mockDetailModel.id);
+      return model ? [model] : [];
+    },
     getModelsRevision: jest.fn(() => 0),
     subscribeModels: jest.fn(() => () => {}),
   },
@@ -401,6 +413,7 @@ jest.mock('../../src/services/StorageManagerService', () => ({
 }));
 
 jest.mock('../../src/services/SettingsStore', () => ({
+  sanitizeModelLoadParameters: jest.requireActual('../../src/services/SettingsStore').sanitizeModelLoadParameters,
   DEFAULT_MODEL_LOAD_PARAMETERS: {
     contextSize: 4096,
     gpuLayers: null,
@@ -504,6 +517,35 @@ describe('ModelDetailsScreen', () => {
     expect(lastModelVariantPickerSheetProps?.androidContentBlurTargetRef).toBe(blurTarget);
     expect(lastProjectorChoiceSheetProps?.androidContentBlurTargetRef).toBe(blurTarget);
     expect(lastErrorReportSheetProps?.androidContentBlurTargetRef).toBe(blurTarget);
+  });
+
+  it('offers a separate auxiliary selection and hides ordinary chat load for a declared embedding model', async () => {
+    const specialized: ModelMetadata = { ...mockDetailModel, localPath: 'embedding.gguf',
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, tags: [], architectures: [], modelType: undefined,
+      roleEvidence: [{ role: 'embedding', source: 'pipeline_tag', confidence: 'declared' }] };
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(specialized);
+    modelCatalogService.getModelDetails.mockResolvedValue(specialized);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('resources.select')).toBeTruthy();
+    expect(screen.getByTestId('resource-check-embedding')).toBeTruthy();
+    expect(screen.queryByText('models.load')).toBeNull();
+    expect(mockLoadModel).not.toHaveBeenCalled();
+    expect(screen.getByText('resources.futureFunctions')).toBeTruthy();
+  });
+
+  it('does not call a TTS profile complete merely because its base GGUF is installed', async () => {
+    const specialized: ModelMetadata = { ...mockDetailModel, localPath: 'speech.gguf',
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, tags: [], architectures: [], modelType: undefined,
+      roleEvidence: [{ role: 'tts', source: 'pipeline_tag', confidence: 'declared' }] };
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(specialized);
+    modelCatalogService.getModelDetails.mockResolvedValue(specialized);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('resources.profileMissing')).toBeTruthy();
+    expect(screen.queryByText('resources.profileReady')).toBeNull();
   });
 
   it('uses the shared compact rhythm for the details content', async () => {

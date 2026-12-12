@@ -2,7 +2,7 @@
   "name": "pocket-ai",
   "main": "expo-router/entry",
   "version": "1.6.3",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "description": "Offline-first local AI assistant for discovering, downloading, and chatting with GGUF models on-device.",
   "repository": {
     "type": "git",
@@ -16,6 +16,11 @@
     "node": ">=20.19.4"
   },
   "expo": {
+    "autolinking": {
+      "buildFromSource": [
+        "expo-audio"
+      ]
+    },
     "doctor": {
       "reactNativeDirectoryCheck": {
         "exclude": [
@@ -38,6 +43,7 @@
     "open-source"
   ],
   "scripts": {
+    "postinstall": "node ./patches/llama-rn-0.13.0-rc.3.js && node ./patches/expo-audio-55.0.18.js && node ./patches/phonemize-2.0.1.js && node ./patches/llama-rn-neu-assets.js && node ./modules/pocket-phonemizer/scripts/verify-data.mjs",
     "start": "expo start",
     "reset-project": "node ./scripts/reset-project.js",
     "android": "node ./scripts/run-android-dev.js",
@@ -57,6 +63,7 @@
     "android:scenarios:documents": "node ./scripts/android-scenarios.js --pack documents --apk-variant release --fail-on-skip",
     "android:scenarios:document-benchmark": "node ./scripts/android-scenarios.js --pack document-benchmark --apk-variant release --fail-on-skip",
     "android:scenarios:native": "node ./scripts/android-scenarios.js --pack native --apk-variant release --isolated-qa-install --fail-on-skip",
+    "android:scenarios:retrieval": "node ./scripts/android-scenarios.js --pack retrieval --apk-variant release --isolated-qa-install --fail-on-skip",
     "android:scenarios:extended": "node ./scripts/android-scenarios.js --pack extended",
     "android:screens": "node ./scripts/android-screen-capture.js",
     "android:screens:emulator": "node ./scripts/android-screen-capture.js --emulator",
@@ -88,6 +95,7 @@
     "verify:documents": "npm run anydoc:qa:verify && npm run anydoc:verify && node ./node_modules/jest/bin/jest.js --runInBand __tests__/services/DocumentContextService.test.ts __tests__/services/ChatAttachmentProcessorRegistry.test.ts __tests__/hooks/useChatSession.test.tsx __tests__/utils/chatAttachments.test.ts __tests__/utils/pdfTextExtraction.test.ts",
     "verify:documents:android": "npm run anydoc:setup -- --platform=android && npm run verify:documents && npm run anydoc:build:android",
     "verify:documents:ios": "npm run anydoc:setup -- --platform=ios && npm run verify:documents && npm run anydoc:build:ios",
+    "eas-build-post-install": "node ./scripts/eas-llama-build-setup.js",
     "eas-build-pre-install": "node ./modules/pocket-anydoc/scripts/eas-build-pre-install.mjs",
     "verify:mobile-change": "npm run anydoc:verify && npm run typecheck && npm run lint && npm test",
     "verify:mobile-change:android": "npm run verify:mobile-change && npm run android:scenarios:runtime",
@@ -103,7 +111,10 @@
     "build:android:eas:preview": "npx --yes eas-cli@18.5.0 build --platform android --profile preview",
     "build:android:eas:production": "npx --yes eas-cli@18.5.0 build --platform android --profile production",
     "build:ios:eas:production": "npx --yes eas-cli@18.5.0 build --platform ios --profile production",
-    "build:all:eas:production": "npx --yes eas-cli@18.5.0 build --platform all --profile production"
+    "build:all:eas:production": "npx --yes eas-cli@18.5.0 build --platform all --profile production",
+    "phonemizer:verify": "node ./modules/pocket-phonemizer/scripts/verify-data.mjs",
+    "phonemizer:generate-data": "node ./modules/pocket-phonemizer/scripts/build-data.mjs --write",
+    "phonemizer:test": "node ./modules/pocket-phonemizer/scripts/test-native.mjs"
   },
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.2",
@@ -116,6 +127,8 @@
     "@shopify/flash-list": "2.3.1",
     "base64-js": "^1.5.1",
     "expo": "~55.0.31",
+    "expo-asset": "55.0.20",
+    "expo-audio": "55.0.18",
     "expo-blur": "~55.0.18",
     "expo-build-properties": "~55.0.18",
     "expo-clipboard": "~55.0.17",
@@ -144,9 +157,10 @@
     "expo-web-browser": "~55.0.20",
     "i18next": "^26.4.0",
     "jest": "~29.7.0",
-    "llama.rn": "0.12.9",
+    "llama.rn": "0.13.0-rc.3",
     "nativewind": "^4.2.6",
     "pako": "^3.0.1",
+    "phonemize": "2.0.1",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "react-i18next": "^17.0.12",
@@ -186,22 +200,21 @@
     "@babel/core": "7.29.6",
     "@tootallnate/once": "3.0.1",
     "@xmldom/xmldom": "0.8.15",
-    "fast-xml-builder": "1.1.7",
     "js-yaml@3.14.2": "3.15.2",
     "js-yaml@4.1.1": "4.3.2",
     "minimatch@3.1.5": {
-      "brace-expansion": "1.1.18"
+      "brace-expansion": "1.1.22"
     },
     "minimatch@5.1.2": "5.1.9",
     "minimatch@10.2.5": {
-      "brace-expansion": "5.0.9"
+      "brace-expansion": "5.1.4"
     },
-    "node-forge@1.3.1": "1.4.0",
+    "node-forge@1.3.1": "1.4.4",
     "postcss": "8.5.23",
     "tar": "7.5.13",
     "yaml@2.6.0": "2.8.3",
     "react-native-markdown-display": {
-      "markdown-it": "14.3.0"
+      "markdown-it": "14.3.3"
     }
   },
   "private": true

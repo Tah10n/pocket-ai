@@ -1,3 +1,4 @@
+import { sanitizeLocalToolRun, sanitizeLocalToolSettings, type LocalToolRun, type LocalToolSettings, type LlmToolCall } from './localTools';
 import { getVisibleMessageContent } from '../utils/chatPresentation';
 import type {
   ChatImageAttachment,
@@ -6,6 +7,11 @@ import type {
 import type { InferenceCompletionTelemetry } from './models';
 import type { ChatAttachment, ChatDocumentAttachmentDraft, ChatMediaAttachmentDraft } from './attachments';
 import { normalizeReasoningEffort, type ReasoningEffort } from './reasoning';
+import { sanitizeAdvancedGenerationParameters, type AdvancedGenerationParameters } from '../utils/generationControls';
+import type { StructuredOutputValidation } from '../utils/structuredOutput';
+import { sanitizeLoraProfileAdapters, type LoraProfileAdapter } from '../utils/advancedLoadProfile';
+import type { ModelLoadParameters } from '../services/SettingsStore';
+import { sanitizeDocumentRetrievalSettings, type DocumentRetrievalSettings } from './documentRetrieval';
 
 export type ChatMessageRole = 'system' | 'user' | 'assistant';
 export type ChatMessageState = 'complete' | 'streaming' | 'stopped' | 'error';
@@ -14,7 +20,7 @@ export type ChatThreadStatus = 'idle' | 'generating' | 'stopped' | 'error';
 
 export const DOCUMENT_ATTACHMENT_MESSAGE_PLACEHOLDER = '[Document attachment]';
 
-export interface GenerationParamsSnapshot {
+export interface GenerationParamsSnapshot extends AdvancedGenerationParameters {
   temperature: number;
   topP: number;
   topK?: number;
@@ -47,6 +53,10 @@ export interface ChatMessage {
   state: ChatMessageState;
   tokensPerSec?: number;
   inferenceMetrics?: InferenceCompletionTelemetry;
+  generationSnapshot?: GenerationParamsSnapshot;
+  loadProfileSnapshot?: ModelLoadParameters;
+  structuredOutput?: StructuredOutputValidation;
+  toolRun?: LocalToolRun;
   errorCode?: string;
   errorMessage?: string;
   regeneratesMessageId?: string;
@@ -67,6 +77,9 @@ export interface ChatThread {
   presetId: string | null;
   presetSnapshot: PresetSnapshot;
   paramsSnapshot: GenerationParamsSnapshot;
+  loraSnapshot?: LoraProfileAdapter[];
+  toolSettings?: LocalToolSettings;
+  documentRetrieval?: DocumentRetrievalSettings;
   messages: ChatMessage[];
   createdAt: number;
   updatedAt: number;
@@ -86,7 +99,9 @@ export interface ConversationIndexItem {
 }
 
 export interface LlmChatMessage {
-  role: ChatMessageRole;
+  role: ChatMessageRole | 'tool';
+  tool_calls?: LlmToolCall[];
+  tool_call_id?: string;
   content: string;
   attachments?: (ChatImageAttachment | ChatAttachment)[];
   mediaPaths?: string[];
@@ -120,7 +135,10 @@ export type LlmContentPart =
   | LlmInputAudioContentPart;
 
 export interface LlmChatCompletionOptions {
+  toolRequest?: import('../services/LocalToolRequest').LocalToolRequest;
+  runOwner?: symbol;
   messages: LlmChatMessage[];
+  generation?: AdvancedGenerationParameters;
   /**
    * Model identity that must still own the native context when completion
    * starts. Chat callers pass the thread model so the service can enforce the
@@ -228,14 +246,14 @@ export function toConversationIndexItem(thread: ChatThread): ConversationIndexIt
     if (isModelSwitchMessage(message)) {
       continue;
     }
-    if (getVisibleMessageContent(message.role, message.content).trim().length > 0) {
+    if (getVisibleMessageContent(message.role, message.content, message.structuredOutput?.mode).trim().length > 0) {
       lastMessage = message;
       break;
     }
   }
 
   const lastMessagePreview = lastMessage
-    ? getVisibleMessageContent(lastMessage.role, lastMessage.content)
+    ? getVisibleMessageContent(lastMessage.role, lastMessage.content, lastMessage.structuredOutput?.mode)
     : undefined;
 
   return {
@@ -289,7 +307,7 @@ export function buildConversationIndex(
 
 export function sanitizeHydratedThread(thread: ChatThread): ChatThread {
   const sanitizedMessages = thread.messages.filter(
-    (message) => message.state !== 'streaming',
+    (message) => message.state !== 'streaming' || Boolean(message.toolRun),
   );
   const legacyThread = thread as ChatThread & {
     modelId?: unknown;
@@ -345,6 +363,7 @@ export function sanitizeHydratedThread(thread: ChatThread): ChatThread {
       ...message,
       kind,
       modelId: message.modelId ?? (currentModelId || undefined),
+      ...(message.toolRun ? { toolRun: message.toolRun.threadId === thread.id ? sanitizeLocalToolRun(message.toolRun, true) : undefined, state: message.state === 'streaming' ? 'stopped' : message.state } : {}),
     };
   });
 
@@ -354,17 +373,22 @@ export function sanitizeHydratedThread(thread: ChatThread): ChatThread {
   });
 
   const removedStreamingMessages = sanitizedMessages.length !== thread.messages.length;
+  const recoveredStreamingMessages = thread.messages.some(message => message.state === 'streaming' && message.toolRun);
   const legacyReasoningEnabled = (thread.paramsSnapshot as { reasoningEnabled?: unknown }).reasoningEnabled;
 
   return {
     ...thread,
     modelId: baseModelId,
     activeModelId,
+    loraSnapshot: sanitizeLoraProfileAdapters(thread.loraSnapshot),
+    ...(thread.toolSettings ? { toolSettings: sanitizeLocalToolSettings(thread.toolSettings) } : {}),
+    ...(thread.documentRetrieval ? { documentRetrieval: sanitizeDocumentRetrievalSettings(thread.documentRetrieval) } : {}),
     presetSnapshot: thread.presetSnapshot ?? {
       ...DEFAULT_PRESET_SNAPSHOT,
       id: thread.presetId ?? null,
     },
     paramsSnapshot: {
+      ...sanitizeAdvancedGenerationParameters(thread.paramsSnapshot),
       temperature: thread.paramsSnapshot.temperature,
       topP: thread.paramsSnapshot.topP,
       topK: thread.paramsSnapshot.topK ?? 40,
@@ -376,7 +400,7 @@ export function sanitizeHydratedThread(thread: ChatThread): ChatThread {
     },
     titleSource: thread.titleSource === 'manual' ? 'manual' : 'derived',
     messages: migratedMessages,
-    status: removedStreamingMessages && thread.status === 'generating' ? 'stopped' : thread.status,
-    updatedAt: removedStreamingMessages ? Date.now() : thread.updatedAt,
+    status: (removedStreamingMessages || recoveredStreamingMessages) && thread.status === 'generating' ? 'stopped' : thread.status,
+    updatedAt: removedStreamingMessages || recoveredStreamingMessages ? Date.now() : thread.updatedAt,
   };
 }

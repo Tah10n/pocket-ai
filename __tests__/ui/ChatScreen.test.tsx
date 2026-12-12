@@ -4,6 +4,9 @@ import { Alert, Keyboard, Platform, StyleSheet } from 'react-native';
 import type { ProjectorArtifact } from '../../src/types/multimodal';
 import { getThreadActiveModelId } from '../../src/types/chat';
 import type { ChatDocumentAttachmentDraft } from '../../src/types/attachments';
+import type { ModelLoadParameters } from '../../src/services/SettingsStore';
+import type { LoadModelOptions } from '../../src/services/LLMEngineService';
+import { presetManager } from '../../src/services/PresetManager';
 
 jest.mock('react-native-css-interop', () => {
   const mockReact = require('react');
@@ -27,6 +30,7 @@ jest.mock('@shopify/flash-list', () => {
       ListHeaderComponent,
       ListEmptyComponent,
       maintainVisibleContentPosition,
+      contentContainerStyle,
       onContentSizeChange,
       onScroll,
       onScrollBeginDrag,
@@ -44,6 +48,7 @@ jest.mock('@shopify/flash-list', () => {
           data,
           extraData,
           maintainVisibleContentPosition,
+          contentContainerStyle,
           onContentSizeChange,
           onScroll,
           onScrollBeginDrag,
@@ -118,6 +123,7 @@ const mockGetRecommendedLoadProfile = jest.fn<Promise<{ recommendedGpuLayers: nu
   })),
 );
 const mockLoadModel = jest.fn().mockResolvedValue(undefined);
+let mockEffectiveLoadParams: ModelLoadParameters | null = null;
 const mockRetryThinkingCapabilityDetection = jest.fn().mockResolvedValue(undefined);
 const mockGetTotalMemory = jest.fn().mockResolvedValue(8 * 1024 * 1024 * 1024);
 const mockRefreshModelMetadata = jest.fn((model) => Promise.resolve(model));
@@ -201,6 +207,8 @@ jest.mock('../../src/hooks/useLLMEngine', () => ({
     state: mockEngineState,
     loadModel: async (modelId: string, options?: any) => {
       await mockLoadModel(modelId, options);
+      const { getModelLoadParametersForModel } = jest.requireActual('../../src/services/SettingsStore');
+      mockEffectiveLoadParams = { ...getModelLoadParametersForModel(modelId), ...options?.loadParamsOverride };
       mockEngineState = {
         ...mockEngineState,
         activeModelId: modelId,
@@ -217,6 +225,17 @@ jest.mock('../../src/hooks/useChatImageAttachments', () => ({
 jest.mock('../../src/hooks/useChatDocumentAttachments', () => ({
   useChatDocumentAttachments: (options: any) => mockUseChatDocumentAttachments(options),
 }));
+
+jest.mock('../../src/services/AndroidQaLocalTools', () => {
+  const evidence = { status: 'idle', phase: 'idle', steps: [] };
+  return {
+    getAndroidQaLocalToolsEvidence: () => evidence,
+    subscribeAndroidQaLocalTools: () => () => {},
+    getAndroidQaLocalToolsHistoryMarker: () => '{}',
+    subscribeAndroidQaLocalToolsHistory: () => () => {},
+    runAndroidQaLocalTools: jest.fn().mockResolvedValue(undefined),
+  };
+});
 
 jest.mock('../../src/services/LLMEngineService', () => ({
   llmEngineService: {
@@ -240,8 +259,23 @@ jest.mock('../../src/services/LLMEngineService', () => ({
     getRecommendedLoadProfile: (modelId: string | null) => mockGetRecommendedLoadProfile(modelId),
     getRecommendedGpuLayers: () => mockGetRecommendedGpuLayers(),
     getState: () => mockEngineState,
+    getEffectiveLoadParameters: () => {
+      const { getModelLoadParametersForModel } = jest.requireActual('../../src/services/SettingsStore');
+      return mockEffectiveLoadParams ?? getModelLoadParametersForModel(mockEngineState.activeModelId);
+    },
+    applyLoadProfileTransaction: async (modelId: string, options: LoadModelOptions, isCurrent: () => boolean) => {
+      if (!isCurrent()) throw new Error('Stale load profile selection');
+      await mockLoadModel(modelId, options);
+      if (!isCurrent()) throw new Error('Stale load profile selection');
+      const { getModelLoadParametersForModel } = jest.requireActual('../../src/services/SettingsStore');
+      mockEffectiveLoadParams = { ...(options.loadParamsMode === 'replace' ? getModelLoadParametersForModel(null) : getModelLoadParametersForModel(modelId)), ...options.loadParamsOverride };
+      mockEngineState = { ...mockEngineState, activeModelId: modelId, status: 'ready' };
+      return mockEffectiveLoadParams;
+    },
     load: async (modelId: string, options?: any) => {
       await mockLoadModel(modelId, options);
+      const { getModelLoadParametersForModel } = jest.requireActual('../../src/services/SettingsStore');
+      mockEffectiveLoadParams = { ...getModelLoadParametersForModel(modelId), ...options?.loadParamsOverride };
       mockEngineState = {
         ...mockEngineState,
         activeModelId: modelId,
@@ -1021,6 +1055,7 @@ describe('ChatScreen', () => {
     mockIsStoppingGeneration = false;
     mockIsPreparingDocuments = false;
     mockLoadModel.mockReset();
+    mockEffectiveLoadParams = null;
     mockLoadModel.mockResolvedValue(undefined);
     mockRetryThinkingCapabilityDetection.mockReset();
     mockRetryThinkingCapabilityDetection.mockResolvedValue(undefined);
@@ -1110,6 +1145,311 @@ describe('ChatScreen', () => {
       activeThreadId: 'thread-1',
       newThreadRevision: 0,
     });
+  });
+
+  it.each(['success', 'cancel', 'background', 'close', 'thread', 'blur', 'model', 'unmount', 'timeout', 'drain-failure'] as const)(
+    'owns the real speech reference picker through parent AppState: %s', async outcome => {
+      const { AppState } = require('react-native') as typeof import('react-native');
+      const picker = require('expo-document-picker') as typeof import('expo-document-picker');
+      const files = require('expo-file-system/legacy') as typeof import('expo-file-system/legacy');
+      const tts = require('../../src/services/TtsService') as typeof import('../../src/services/TtsService');
+      const preparation = require('../../src/services/AudioPreparationService') as typeof import('../../src/services/AudioPreparationService');
+      const { audioSamplePreviewService } = require('../../src/services/AudioSamplePreviewService') as typeof import('../../src/services/AudioSamplePreviewService');
+      const { referenceVoiceStore } = require('../../src/services/ReferenceVoiceStore') as typeof import('../../src/services/ReferenceVoiceStore');
+      const navigation = require('@react-navigation/native') as { __setIsFocused: (value: boolean) => void };
+      const sharedMocks = [AppState.addEventListener, picker.getDocumentAsync, files.getInfoAsync, files.deleteAsync]
+        .filter(jest.isMockFunction).map(mock => ({ mock: mock as jest.Mock, implementation: (mock as jest.Mock).getMockImplementation() }));
+      const descriptor = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+      const listeners = new Set<(next: import('react-native').AppStateStatus) => void>();
+      const setAppState = (next: import('react-native').AppStateStatus) => {
+        Object.defineProperty(AppState, 'currentState', { configurable: true, value: next });
+        for (const listener of [...listeners]) listener(next);
+      };
+      Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+      navigation.__setIsFocused(true);
+      let selection = { profileId: 'qwen3-tts', modelName: 'Qwen', languages: ['en'], voiceModes: ['reference'] as const };
+      const state = { phase: null };
+      const savedState = { voices: [], selectedVoiceId: null };
+      const selected = createDeferred<import('expo-document-picker').DocumentPickerResult>();
+      const sourceUri = 'test-cache/reference-picked.wav';
+      const prepared = { uri: 'test-cache/audio-preparation/reference.wav', sourceSha256: 'a'.repeat(64),
+        identity: 'reference', sampleRate: 24000, sampleCount: 24000, durationMs: 1000, channels: 1, sizeBytes: 48044 };
+      const temporary = { uri: 'test-cache/audio-reference/reference.wav', sourceSha256: 'a'.repeat(64), durationMs: 1000,
+        sourceMimeType: 'audio/wav' as const, isCurrent: () => true, release: jest.fn().mockResolvedValue(undefined) };
+      const cancel = jest.spyOn(tts.ttsService, 'cancelAndClear').mockResolvedValue(undefined);
+      const prepare = jest.spyOn(preparation, 'prepareManagedAudio').mockResolvedValue(prepared as import('../../src/services/AudioPreparationService').PreparedAudio);
+      const retain = jest.spyOn(referenceVoiceStore, 'retainTemporarySource').mockResolvedValue(temporary);
+      const save = jest.spyOn(referenceVoiceStore, 'save');
+      const spies: jest.SpyInstance[] = [cancel, prepare, retain, save,
+        jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
+          listeners.add(listener); return { remove: () => { listeners.delete(listener); } };
+        }),
+        jest.spyOn(picker, 'getDocumentAsync').mockReturnValue(selected.promise),
+        jest.spyOn(tts, 'getTtsSelectionStatus').mockImplementation(() => selection),
+        jest.spyOn(tts.ttsService, 'getState').mockReturnValue(state),
+        jest.spyOn(tts.ttsService, 'subscribe').mockReturnValue(() => undefined),
+        jest.spyOn(preparation, 'discardPreparedAudio').mockResolvedValue(undefined),
+        jest.spyOn(preparation, 'waitForAudioPreparationDrain').mockResolvedValue(undefined),
+        jest.spyOn(audioSamplePreviewService, 'stop').mockResolvedValue(undefined),
+        jest.spyOn(referenceVoiceStore, 'hydrate').mockImplementation(() => undefined),
+        jest.spyOn(referenceVoiceStore, 'getState').mockReturnValue(savedState),
+        jest.spyOn(referenceVoiceStore, 'select').mockImplementation(() => undefined),
+        jest.spyOn(files, 'getInfoAsync').mockResolvedValue({ exists: false, uri: sourceUri, isDirectory: false }),
+      ];
+      const deletion = jest.spyOn(files, 'deleteAsync').mockResolvedValue(undefined);
+      spies.push(deletion);
+      const view = render(React.createElement(ChatScreen));
+      let unmounted = false;
+      try {
+        fireEvent.press(view.getByTestId('chat-speech-preview'));
+        await waitFor(() => expect(view.getByTestId('tts-preview-sheet')).toBeTruthy());
+        fireEvent.changeText(view.getByTestId('tts-text-input'), 'Keep this preview.');
+        if (outcome === 'background') {
+          await act(async () => { setAppState('background'); });
+          expect(view.queryByTestId('tts-preview-sheet')).toBeNull();
+          expect(cancel).toHaveBeenCalled();
+          return;
+        }
+        fireEvent.press(view.getByTestId('tts-voice-options'));
+        await waitFor(() => expect(view.getByTestId('tts-reference-import')).toBeEnabled());
+        if (outcome === 'drain-failure') cancel.mockRejectedValueOnce(new Error('native drain failed'));
+        fireEvent.press(view.getByTestId('tts-reference-import'));
+        if (outcome === 'drain-failure') {
+          await waitFor(() => expect(view.getByText('tts.errors.reference_invalid')).toBeTruthy());
+          expect(picker.getDocumentAsync).not.toHaveBeenCalled();
+          return;
+        }
+        await waitFor(() => expect(picker.getDocumentAsync).toHaveBeenCalledTimes(1));
+        const beforeBackground = cancel.mock.calls.length;
+        await act(async () => { setAppState('inactive'); setAppState('background'); });
+        expect(cancel.mock.calls.length).toBeGreaterThan(beforeBackground);
+        if (outcome === 'success' || outcome === 'cancel' || outcome === 'timeout') {
+          expect(view.getByTestId('tts-preview-sheet')).toBeTruthy();
+          expect(view.getByTestId('tts-text-input').props.value).toBe('Keep this preview.');
+        }
+        if (outcome === 'close') await act(async () => { fireEvent.press(view.getByTestId('tts-close')); });
+        if (outcome === 'thread') await act(async () => { useChatStore.setState({ activeThreadId: null }); });
+        if (outcome === 'blur') await act(async () => { navigation.__setIsFocused(false); view.rerender(React.createElement(ChatScreen)); });
+        if (outcome === 'model') await act(async () => {
+          selection = { ...selection, modelName: 'Replacement' };
+          updateSettings({ autoSelectTtsModel: !getSettings().autoSelectTtsModel });
+        });
+        if (outcome === 'unmount') { view.unmount(); unmounted = true; }
+        if (outcome === 'timeout') jest.useFakeTimers();
+        await act(async () => { selected.resolve(outcome === 'cancel' ? { canceled: true, assets: null }
+          : { canceled: false, assets: [{ uri: sourceUri, name: 'reference.wav', mimeType: 'audio/x-wav', lastModified: 1 }] });
+          await selected.promise;
+        });
+        expect(prepare).not.toHaveBeenCalled(); // Activity result may arrive before onResume.
+        if (outcome === 'timeout') {
+          await act(async () => { await jest.advanceTimersByTimeAsync(5001); });
+          jest.useRealTimers();
+        } else await act(async () => { setAppState('active'); });
+        if (outcome === 'success') {
+          await waitFor(() => expect(view.getByTestId('tts-reference-preview')).toBeEnabled());
+          expect(prepare).toHaveBeenCalledWith({ sourceUri, purpose: 'reference', sampleRate: 24000, assertCurrent: expect.any(Function) });
+          expect(retain).toHaveBeenCalledTimes(1);
+          fireEvent.press(view.getByTestId('tts-save-options'));
+          fireEvent.changeText(view.getByTestId('tts-reference-name'), 'Allowed sample');
+          expect(view.getByTestId('tts-reference-save')).toBeDisabled();
+          fireEvent.press(view.getByTestId('tts-reference-consent'));
+          await waitFor(() => expect(view.getByTestId('tts-reference-save')).toBeEnabled());
+          expect(save).not.toHaveBeenCalled();
+        } else {
+          expect(prepare).not.toHaveBeenCalled();
+          expect(retain).not.toHaveBeenCalled();
+        }
+        if (outcome !== 'cancel') await waitFor(() => expect(deletion).toHaveBeenCalledWith(sourceUri, { idempotent: true }));
+        if (outcome === 'cancel' || outcome === 'timeout') {
+          await waitFor(() => expect(view.getByTestId('tts-reference-import')).toBeEnabled());
+          await act(async () => { setAppState('background'); });
+          expect(view.queryByTestId('tts-preview-sheet')).toBeNull(); // No stale handoff exemption.
+        }
+      } finally {
+        jest.useRealTimers();
+        if (!unmounted) view.unmount();
+        selected.resolve({ canceled: true, assets: null });
+        await act(async () => { await selected.promise; });
+        navigation.__setIsFocused(true);
+        for (const spy of spies.reverse()) spy.mockRestore();
+        for (const { mock, implementation } of sharedMocks) if (implementation) mock.mockImplementation(implementation);
+        if (descriptor) Object.defineProperty(AppState, 'currentState', descriptor);
+        else Reflect.deleteProperty(AppState, 'currentState');
+      }
+    });
+  it('shows preset generation seeds, sends explicit draft edits, and resets them for a new draft', async () => {
+    const presetParameters = { ...getGenerationParametersForModel('author/model-q4'), temperature: 0.2,
+      output: { mode: 'json_object' as const }, template: { jinja: true, prefillText: '{' }, stop: [' END '] };
+    const presetSpy = jest.spyOn(presetManager, 'getPreset').mockReturnValue({ id: 'preset-1', name: 'Custom',
+      systemPrompt: 'System', isBuiltIn: false, generationParameters: presetParameters });
+    try {
+      useChatStore.setState({ activeThreadId: null });
+      const { getByTestId } = render(React.createElement(ChatScreen));
+      await act(async () => { fireEvent.press(getByTestId('model-controls-button')); });
+      expect(lastModelParametersSheetProps.params).toMatchObject(presetParameters);
+      await act(async () => { lastModelParametersSheetProps.onChangeParams({
+        output: { mode: 'gbnf', grammar: 'root ::= "yes"' }, template: { jinja: false }, stop: [],
+      }); });
+      expect(lastModelParametersSheetProps.params).toMatchObject({ temperature: 0.2,
+        output: { mode: 'gbnf', grammar: 'root ::= "yes"' }, template: { jinja: false }, stop: [] });
+      await act(async () => { await lastChatInputBarProps.onSendMessage('Reply'); });
+      expect(mockAppendUserMessage).toHaveBeenLastCalledWith('Reply', expect.objectContaining({ newThreadParameters: {
+        modelId: 'author/model-q4', presetId: 'preset-1', revision: useChatStore.getState().newThreadRevision,
+        paramsSnapshot: lastModelParametersSheetProps.params,
+      } }));
+      expect(presetParameters.output.mode).toBe('json_object');
+      expect(presetParameters.stop).toEqual([' END ']);
+      await act(async () => { lastModelParametersSheetProps.onResetParamField('temperature'); });
+      expect(lastModelParametersSheetProps.params.temperature).toBe(getGenerationParametersForModel(null).temperature);
+      expect(lastModelParametersSheetProps.params.output.mode).toBe('gbnf');
+      await act(async () => { useChatStore.setState({ newThreadRevision: useChatStore.getState().newThreadRevision + 1 }); });
+      expect(lastModelParametersSheetProps.params).toMatchObject(presetParameters);
+      await act(async () => { lastModelParametersSheetProps.onReset(); });
+      expect(lastModelParametersSheetProps.params.output).toBeUndefined();
+      expect(lastModelParametersSheetProps.params.temperature).toBe(getGenerationParametersForModel(null).temperature);
+    } finally { presetSpy.mockRestore(); }
+  });
+
+  it('keeps document retrieval lexical for existing chats and scopes explicit new-chat options to their draft', async () => {
+    const view = render(React.createElement(ChatScreen));
+    fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+    expect(view.getByTestId('chat-retrieval-mode-lexical').props.accessibilityState.selected).toBe(true);
+    expect(view.getByTestId('chat-retrieval-rerank').props.accessibilityState.checked).toBe(false);
+    expect(useChatStore.getState().getActiveThread().documentRetrieval).toBeUndefined();
+    await act(async () => { fireEvent.press(view.getByTestId('chat-retrieval-mode-hybrid')); view.rerender(React.createElement(ChatScreen)); });
+    await act(async () => { fireEvent.press(view.getByTestId('chat-retrieval-rerank')); view.rerender(React.createElement(ChatScreen)); });
+    expect(useChatStore.getState().getActiveThread().documentRetrieval).toEqual({ mode: 'hybrid', rerank: true });
+    await act(async () => { useChatStore.setState({ activeThreadId: null }); view.rerender(React.createElement(ChatScreen)); });
+    fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+    expect(view.getByTestId('chat-retrieval-mode-lexical').props.accessibilityState.selected).toBe(true);
+    await act(async () => { fireEvent.press(view.getByTestId('chat-retrieval-mode-hybrid')); });
+    await act(async () => { fireEvent.press(view.getByTestId('chat-retrieval-rerank')); });
+    await act(async () => { await lastChatInputBarProps.onSendMessage('Search this document'); });
+    expect(mockAppendUserMessage).toHaveBeenLastCalledWith('Search this document', expect.objectContaining({
+      newThreadDocumentRetrieval: { mode: 'hybrid', rerank: true },
+    }));
+    await act(async () => { useChatStore.setState({ newThreadRevision: useChatStore.getState().newThreadRevision + 1 }); });
+    fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+    expect(view.getByTestId('chat-retrieval-mode-lexical').props.accessibilityState.selected).toBe(true);
+    expect(view.getByTestId('chat-retrieval-rerank').props.accessibilityState.checked).toBe(false);
+  });
+
+  it('blocks document retrieval preparation overlap until cancellation has drained and shows the actual fallback', async () => {
+    reactI18nextMock.__setTranslationOverride('chat.retrieval.actualMode', 'Used: {{mode}}');
+    reactI18nextMock.__setTranslationOverride('chat.retrieval.fallback', 'Fallback: {{reason}}');
+    const preparation = jest.requireActual('../../src/services/DocumentRetrievalPreparation');
+    const status = jest.requireActual('../../src/services/DocumentRetrievalStatus');
+    const auxiliary = jest.requireActual('../../src/services/AuxiliaryModelService');
+    const pending = createDeferred<void>();
+    const documents = jest.spyOn(preparation, 'getDocumentRetrievalPreparationDocuments').mockReturnValue([
+      { attachmentId: 'doc-1', displayName: 'Report', status: 'not_ready' },
+    ]);
+    const selected = jest.spyOn(auxiliary, 'getAuxiliarySelection').mockImplementation(() => ({ name: 'Embedding B' }));
+    const prepare = jest.spyOn(preparation, 'prepareDocumentRetrieval').mockReturnValue(pending.promise);
+    const cancel = jest.spyOn(preparation, 'cancelDocumentRetrievalPreparation').mockImplementation(() => undefined);
+    const view = render(React.createElement(ChatScreen));
+    try {
+      fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+      await act(async () => { fireEvent.press(view.getByTestId('chat-retrieval-mode-hybrid')); view.rerender(React.createElement(ChatScreen)); });
+      const staleSendHandler = lastChatInputBarProps.onSendMessage;
+      await act(async () => { fireEvent.press(view.getByTestId('document-preparation-start-doc-1')); });
+      expect(prepare).toHaveBeenCalledWith('thread-1', ['doc-1']);
+      expect(lastChatInputBarProps.disabled).toBe(true);
+      expect(lastChatHeaderProps.canStartNewChat).toBe(false);
+      fireEvent.press(view.getByTestId('document-preparation-start-doc-1'));
+      await act(async () => { await staleSendHandler('Do not overlap'); });
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(mockAppendUserMessage).not.toHaveBeenCalled();
+      documents.mockReturnValue([{ attachmentId: 'doc-1', displayName: 'Report', status: 'preparing', processed: 2, total: 4 }]);
+      await act(async () => { status.updateDocumentRetrievalStatus('thread-1', {
+        preparation: { phase: 'preparing', attachmentId: 'doc-1', processed: 2, total: 4 },
+      }); });
+      expect(view.getByTestId('document-preparation-progress-doc-1').props.accessibilityValue.now).toBe(50);
+      fireEvent.press(view.getByTestId('document-preparation-cancel-doc-1'));
+      expect(cancel).toHaveBeenCalledWith('thread-1');
+      await act(async () => { status.updateDocumentRetrievalStatus('thread-1', {
+        preparation: { phase: 'cancelling', attachmentId: 'doc-1', processed: 2, total: 4 },
+      }); });
+      expect(view.getByTestId('document-preparation-cancel-doc-1').props.accessibilityState.disabled).toBe(true);
+      expect(lastChatInputBarProps.disabled).toBe(true);
+      await act(async () => {
+        status.updateDocumentRetrievalStatus('thread-1', { preparation: { phase: 'cancelled', processed: 2, total: 4 },
+          lastSearch: { actualMode: 'lexical', fallbackReason: 'profile_unverified' } });
+        pending.resolve();
+        await pending.promise;
+      });
+      expect(lastChatInputBarProps.disabled).toBe(false);
+      expect(view.getByText(/Fallback: chat.retrieval.reasons.profile_unverified/)).toBeTruthy();
+    } finally {
+      view.unmount(); status.clearDocumentRetrievalStatus();
+      documents.mockRestore(); selected.mockRestore(); prepare.mockRestore(); cancel.mockRestore();
+    }
+  });
+
+  it('releases the screen preparation owner after admission rejection so another explicit attempt can start', async () => {
+    const preparation = jest.requireActual('../../src/services/DocumentRetrievalPreparation');
+    const auxiliary = jest.requireActual('../../src/services/AuxiliaryModelService');
+    const status = jest.requireActual('../../src/services/DocumentRetrievalStatus');
+    const documents = jest.spyOn(preparation, 'getDocumentRetrievalPreparationDocuments').mockReturnValue([
+      { attachmentId: 'doc-1', displayName: 'Report', status: 'not_ready' },
+    ]);
+    const selected = jest.spyOn(auxiliary, 'getAuxiliarySelection').mockImplementation(() => ({ name: 'Embedding B' }));
+    const prepare = jest.spyOn(preparation, 'prepareDocumentRetrieval')
+      .mockRejectedValueOnce(new Error('work admission denied')).mockResolvedValue(undefined);
+    const view = render(React.createElement(ChatScreen));
+    try {
+      fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+      await act(async () => { fireEvent.press(view.getByTestId('chat-retrieval-mode-hybrid')); view.rerender(React.createElement(ChatScreen)); });
+      await act(async () => { fireEvent.press(view.getByTestId('document-preparation-start-doc-1')); });
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(lastChatInputBarProps.disabled).toBe(false);
+      expect(view.getByTestId('document-preparation-start-doc-1').props.accessibilityState.disabled).toBe(false);
+      await act(async () => { fireEvent.press(view.getByTestId('document-preparation-start-doc-1')); });
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(lastChatInputBarProps.disabled).toBe(false);
+    } finally {
+      view.unmount(); status.clearDocumentRetrievalStatus();
+      documents.mockRestore(); selected.mockRestore(); prepare.mockRestore();
+    }
+  });
+
+  it('edits advanced generation settings without contaminating another chat snapshot or history', async () => {
+    const first = useChatStore.getState().threads['thread-1'];
+    const second = { ...first, id: 'thread-2', paramsSnapshot: { ...first.paramsSnapshot, temperature: 0.2 } };
+    useChatStore.setState({ threads: { 'thread-1': first, 'thread-2': second } });
+    const { getByTestId, rerender } = render(React.createElement(ChatScreen));
+    await act(async () => { fireEvent.press(getByTestId('model-controls-button')); });
+    await act(async () => {
+      lastModelParametersSheetProps.onChangeParams({ nProbs: 0, stop: [], template: { jinja: false }, output: { mode: 'json_object' } });
+    });
+    expect(useChatStore.getState().threads['thread-1'].paramsSnapshot).toMatchObject({ nProbs: 0, stop: [], template: { jinja: false }, output: { mode: 'json_object' } });
+    expect(useChatStore.getState().threads['thread-2'].paramsSnapshot).toEqual(second.paramsSnapshot);
+    expect(useChatStore.getState().threads['thread-1'].messages).toBe(first.messages);
+    await act(async () => {
+      useChatStore.setState({ activeThreadId: 'thread-2' });
+      rerender(React.createElement(ChatScreen));
+    });
+    expect(lastModelParametersSheetProps.params.temperature).toBe(0.2);
+    expect(lastModelParametersSheetProps.params.output).toBeUndefined();
+    await act(async () => { lastModelParametersSheetProps.onChangeParams({ output: { mode: 'gbnf', grammar: 'root ::= "yes"' } }); });
+    expect(useChatStore.getState().threads['thread-1'].paramsSnapshot.output?.mode).toBe('json_object');
+    expect(useChatStore.getState().threads['thread-2'].paramsSnapshot.output?.mode).toBe('gbnf');
+  });
+
+  it('reloads a matching base model when the active chat requires a different LoRA scale', async () => {
+    const first = useChatStore.getState().threads['thread-1'];
+    const adapter = { artifactId: 'adapter', artifactIdentity: 'revision', baseModelIdentity: 'base', sizeBytes: 64, scale: 0.5 };
+    useChatStore.setState({ threads: { 'thread-1': { ...first, loraSnapshot: [adapter] } } });
+    mockEffectiveLoadParams = { contextSize: 4096, gpuLayers: 0, kvCacheType: 'f16', loraAdapters: [{ ...adapter, scale: 1 }] };
+    registry.saveModels([{ id: 'author/model-q4', name: 'Q4', author: 'Test', size: 1024,
+      localPath: 'base.gguf', lifecycleStatus: 'downloaded' }]);
+    render(React.createElement(ChatScreen));
+    await waitFor(() => expect(mockLoadModel).toHaveBeenCalledWith('author/model-q4', expect.objectContaining({
+      loadParamsOverride: expect.objectContaining({ loraAdapters: [adapter] }),
+    })));
+    await waitFor(() => expect(lastChatInputBarProps.disabled).toBe(false));
+    expect(useChatStore.getState().threads['thread-1'].messages).toBe(first.messages);
+    expect(mockEffectiveLoadParams?.loraAdapters).toEqual([adapter]);
   });
 
   it('exposes a stable stopped-thread banner for relaunch verification', () => {
@@ -3793,6 +4133,312 @@ describe('ChatScreen', () => {
     expect(useChatStore.getState().getActiveThread()?.activeModelId).toBe('author/model-q8');
   });
 
+  it.each([
+    { status: 'running', requiresForceStop: false },
+    { status: 'ready_for_cold_reopen', requiresForceStop: false },
+    { status: 'ready_for_deleted_reopen', requiresForceStop: false },
+    { status: 'failed', requiresForceStop: true },
+    { status: 'passed', requiresForceStop: false },
+    { status: 'idle', requiresForceStop: true },
+  ] as const)('keeps the Stage 5 QA loader owner while status=$status forceStop=$requiresForceStop', async ({
+    status, requiresForceStop,
+  }) => {
+    const qaBootstrap = jest.requireActual('../../src/services/AndroidQaDocumentModelBootstrap');
+    const qaRetrieval = jest.requireActual('../../src/services/AndroidQaDocumentRetrieval');
+    const gate = jest.spyOn(qaBootstrap, 'isAndroidQaDocumentModelBootstrapEnabled').mockReturnValue(true);
+    const evidence = jest.spyOn(qaRetrieval, 'getAndroidQaDocumentRetrievalEvidence').mockReturnValue({
+      ...qaRetrieval.getAndroidQaDocumentRetrievalEvidence(), status, requiresForceStop,
+    });
+    registry.saveModels([{
+      id: 'author/model-q4', name: 'Model Q4', author: 'Test', size: 1024,
+      localPath: 'model-q4.gguf', lifecycleStatus: 'downloaded',
+    }]);
+    const view = render(React.createElement(ChatScreen));
+    try {
+      await act(async () => {
+        mockEngineState = { status: 'idle', loadProgress: 0, activeModelId: null };
+        view.rerender(React.createElement(ChatScreen));
+      });
+      expect(mockLoadModel).not.toHaveBeenCalled();
+      expect(getThreadActiveModelId(useChatStore.getState().getActiveThread())).toBe('author/model-q4');
+    } finally {
+      view.unmount(); evidence.mockRestore(); gate.mockRestore();
+    }
+  });
+
+  it.each([
+    { qaEnabled: true, status: 'running', shouldLoad: false },
+    { qaEnabled: true, status: 'failed', shouldLoad: false },
+    { qaEnabled: true, status: 'passed', shouldLoad: false },
+    { qaEnabled: true, status: 'idle', shouldLoad: true },
+    { qaEnabled: false, status: 'failed', shouldLoad: true },
+  ] as const)('handles an unloaded active chat while QA=$qaEnabled status=$status', async ({
+    qaEnabled, status, shouldLoad,
+  }) => {
+    const qaBootstrap = jest.requireActual('../../src/services/AndroidQaDocumentModelBootstrap');
+    const qaSmoke = jest.requireActual('../../src/services/AndroidQaInferenceSmoke');
+    const qaGateSpy = jest.spyOn(qaBootstrap, 'isAndroidQaDocumentModelBootstrapEnabled')
+      .mockReturnValue(qaEnabled);
+    const snapshot = { schemaVersion: 1, status, phase: 'unload',
+      requiresForceStop: status === 'failed', steps: [] };
+    const evidenceSpy = jest.spyOn(qaSmoke, 'getAndroidQaInferenceSmokeEvidence')
+      .mockReturnValue(snapshot);
+    registry.saveModels([{
+      id: 'author/model-q4', name: 'Model Q4', author: 'Test', size: 1024,
+      localPath: 'model-q4.gguf', lifecycleStatus: 'downloaded',
+    }]);
+    const view = render(React.createElement(ChatScreen));
+    try {
+      expect(mockLoadModel).not.toHaveBeenCalled();
+      // Match the real unload publication while the same store chat stays active.
+      await act(async () => {
+        mockEngineState = { status: 'idle', loadProgress: 0, activeModelId: null };
+        view.rerender(React.createElement(ChatScreen));
+      });
+      if (shouldLoad) {
+        await waitFor(() => expect(mockLoadModel).toHaveBeenCalledWith(
+          'author/model-q4', expect.objectContaining({ preferLastWorkingProfile: true }),
+        ));
+      } else {
+        expect(mockLoadModel).not.toHaveBeenCalled();
+        expect(mockEngineState.status).toBe('idle');
+      }
+      expect(getThreadActiveModelId(useChatStore.getState().getActiveThread())).toBe('author/model-q4');
+    } finally {
+      view.unmount();
+      evidenceSpy.mockRestore();
+      qaGateSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    { status: 'running', requiresForceStop: false, terminalStatus: 'native_passed' },
+    { status: 'failed', requiresForceStop: true, terminalStatus: 'idle' },
+  ] as const)('keeps the TTS QA loader owner through $status and resumes ordinary loading only after cleanup', async ({
+    status, requiresForceStop, terminalStatus,
+  }) => {
+    const qaBootstrap = jest.requireActual('../../src/services/AndroidQaDocumentModelBootstrap');
+    const qaGeneration = jest.requireActual('../../src/services/AndroidQaGenerationEvidence');
+    const qaTts = jest.requireActual<typeof import('../../src/services/AndroidQaTts')>('../../src/services/AndroidQaTts');
+    const qaSmoke = jest.requireActual('../../src/services/AndroidQaInferenceSmoke');
+    const qaRetrieval = jest.requireActual('../../src/services/AndroidQaDocumentRetrieval');
+    const qaIndex = jest.requireActual('../../src/services/AndroidQaDocumentIndexPublication');
+    const gate = jest.spyOn(qaBootstrap, 'isAndroidQaDocumentModelBootstrapEnabled').mockReturnValue(true);
+    const generationGate = jest.spyOn(qaGeneration, 'isAndroidQaGenerationEvidenceEnabled').mockReturnValue(true);
+    // A filtered TTS run has no earlier native pack to suppress the ordinary loader.
+    const legacySpies = [
+      jest.spyOn(qaSmoke, 'getAndroidQaInferenceSmokeEvidence').mockReturnValue({
+        ...qaSmoke.getAndroidQaInferenceSmokeEvidence(), status: 'idle', requiresForceStop: false,
+      }),
+      jest.spyOn(qaRetrieval, 'getAndroidQaDocumentRetrievalEvidence').mockReturnValue({
+        ...qaRetrieval.getAndroidQaDocumentRetrievalEvidence(), status: 'idle', requiresForceStop: false,
+      }),
+      jest.spyOn(qaIndex, 'getAndroidQaDocumentIndexPublicationEvidence').mockReturnValue({
+        ...qaIndex.getAndroidQaDocumentIndexPublicationEvidence(), status: 'idle', requiresForceStop: false,
+      }),
+    ];
+    let snapshot: ReturnType<typeof qaTts.getAndroidQaTtsEvidence> = { ...qaTts.getAndroidQaTtsEvidence(), status, requiresForceStop,
+      phase: status === 'running' ? 'prepare' : 'cleanup' };
+    const listeners = new Set<() => void>();
+    const evidenceSpy = jest.spyOn(qaTts, 'getAndroidQaTtsEvidence').mockImplementation(() => snapshot);
+    const subscribeSpy = jest.spyOn(qaTts, 'subscribeAndroidQaTts').mockImplementation((listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+    registry.saveModels([{
+      id: 'author/model-q4', name: 'Model Q4', author: 'Test', size: 1024,
+      localPath: 'model-q4.gguf', lifecycleStatus: 'downloaded',
+    }]);
+    const deferredLoad = createDeferred<void>();
+    mockLoadModel.mockImplementationOnce(() => deferredLoad.promise);
+    const originalThread = useChatStore.getState().getActiveThread()!;
+    // The real hook keeps loadModel stable, so terminal QA must wake the effect through its own dependency.
+    const engineHook = jest.requireMock('../../src/hooks/useLLMEngine');
+    const hookBoundary = engineHook.useLLMEngine();
+    const stableHookSpy = jest.spyOn(engineHook, 'useLLMEngine').mockImplementation(() => ({
+      ...hookBoundary, state: mockEngineState,
+    }));
+    const view = render(React.createElement(ChatScreen));
+    try {
+      let ownedThreadId = '';
+      // QA activates its own thread, then its explicit reload publishes INITIALIZING.
+      await act(async () => {
+        ownedThreadId = useChatStore.getState().createThread({ modelId: 'author/model-q4',
+          title: 'Android speech QA', presetId: null, presetSnapshot: originalThread.presetSnapshot,
+          paramsSnapshot: originalThread.paramsSnapshot, loraSnapshot: [] });
+        mockEngineState = { status: 'initializing', loadProgress: 0, activeModelId: 'author/model-q4' };
+        view.rerender(React.createElement(ChatScreen));
+      });
+      expect(mockLoadModel).not.toHaveBeenCalled();
+      expect(useChatStore.getState().activeThreadId).toBe(ownedThreadId);
+      await act(async () => {
+        mockEngineState = { status: 'idle', loadProgress: 0, activeModelId: null };
+        view.rerender(React.createElement(ChatScreen));
+      });
+      const threadBeforeCleanup = JSON.stringify(useChatStore.getState().getActiveThread());
+      expect(mockLoadModel).not.toHaveBeenCalled();
+      expect(lastChatInputBarProps.disabled).toBe(true);
+      // Only the real external-store QA publication changes; no engine/store rerender is injected.
+      await act(async () => {
+        snapshot = { ...snapshot, status: terminalStatus, requiresForceStop: false, phase: 'complete' };
+        for (const listener of [...listeners]) listener();
+      });
+      await waitFor(() => expect(mockLoadModel).toHaveBeenCalledTimes(1));
+      expect(mockLoadModel).toHaveBeenCalledWith('author/model-q4', expect.objectContaining({
+        preferLastWorkingProfile: true, loadParamsOverride: expect.objectContaining({ loraAdapters: [] }),
+      }));
+      expect(lastChatInputBarProps.disabled).toBe(true);
+      expect(JSON.stringify(useChatStore.getState().getActiveThread())).toBe(threadBeforeCleanup);
+      await act(async () => {
+        deferredLoad.resolve(undefined);
+        await deferredLoad.promise;
+      });
+      await waitFor(() => expect(lastChatInputBarProps.disabled).toBe(false));
+      expect(mockLoadModel).toHaveBeenCalledTimes(1);
+      expect(useChatStore.getState().activeThreadId).toBe(ownedThreadId);
+      expect(JSON.stringify(useChatStore.getState().getActiveThread())).toBe(threadBeforeCleanup);
+    } finally {
+      deferredLoad.resolve(undefined);
+      view.unmount();
+      stableHookSpy.mockRestore(); subscribeSpy.mockRestore(); evidenceSpy.mockRestore(); generationGate.mockRestore(); gate.mockRestore();
+      for (const spy of legacySpies) spy.mockRestore();
+    }
+  });
+
+  it.each([
+    { status: 'running', requiresForceStop: false, terminalStatus: 'native_passed' },
+    { status: 'failed', requiresForceStop: true, terminalStatus: 'failed' },
+  ] as const)('keeps the Stage 7 owner through $status and its deferred drain before ordinary loading or speech', async ({
+    status, requiresForceStop, terminalStatus,
+  }) => {
+    const qaBootstrap = jest.requireActual('../../src/services/AndroidQaDocumentModelBootstrap');
+    const qaGeneration = jest.requireActual('../../src/services/AndroidQaGenerationEvidence');
+    const qaStage7 = jest.requireActual<typeof import('../../src/services/AndroidQaAudioStage7')>('../../src/services/AndroidQaAudioStage7');
+    const qaTts = jest.requireActual('../../src/services/AndroidQaTts');
+    const qaSmoke = jest.requireActual('../../src/services/AndroidQaInferenceSmoke');
+    const qaRetrieval = jest.requireActual('../../src/services/AndroidQaDocumentRetrieval');
+    const qaIndex = jest.requireActual('../../src/services/AndroidQaDocumentIndexPublication');
+    const gate = jest.spyOn(qaBootstrap, 'isAndroidQaDocumentModelBootstrapEnabled').mockReturnValue(true);
+    // Stage 7 ownership is independent of the old generation/TTS QA flag.
+    const generationGate = jest.spyOn(qaGeneration, 'isAndroidQaGenerationEvidenceEnabled').mockReturnValue(false);
+    const stage7Gate = jest.spyOn(qaStage7, 'isAndroidQaAudioStage7Enabled').mockReturnValue(true);
+    const legacySpies = [
+      jest.spyOn(qaTts, 'getAndroidQaTtsEvidence').mockReturnValue({
+        ...qaTts.getAndroidQaTtsEvidence(), status: 'idle', requiresForceStop: false,
+      }),
+      jest.spyOn(qaSmoke, 'getAndroidQaInferenceSmokeEvidence').mockReturnValue({
+        ...qaSmoke.getAndroidQaInferenceSmokeEvidence(), status: 'idle', requiresForceStop: false,
+      }),
+      jest.spyOn(qaRetrieval, 'getAndroidQaDocumentRetrievalEvidence').mockReturnValue({
+        ...qaRetrieval.getAndroidQaDocumentRetrievalEvidence(), status: 'idle', requiresForceStop: false,
+      }),
+      jest.spyOn(qaIndex, 'getAndroidQaDocumentIndexPublicationEvidence').mockReturnValue({
+        ...qaIndex.getAndroidQaDocumentIndexPublicationEvidence(), status: 'idle', requiresForceStop: false,
+      }),
+    ];
+    let snapshot: ReturnType<typeof qaStage7.getAndroidQaAudioStage7Evidence> = {
+      ...qaStage7.getAndroidQaAudioStage7Evidence(), status: 'idle', phase: 'idle', requiresForceStop: false,
+    };
+    const listeners = new Set<() => void>();
+    const evidenceSpy = jest.spyOn(qaStage7, 'getAndroidQaAudioStage7Evidence').mockImplementation(() => snapshot);
+    const subscribeSpy = jest.spyOn(qaStage7, 'subscribeAndroidQaAudioStage7').mockImplementation((listener: () => void) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    });
+    registry.saveModels([{
+      id: 'author/model-q4', name: 'Model Q4', author: 'Test', size: 1024,
+      localPath: 'model-q4.gguf', lifecycleStatus: 'downloaded',
+    }]);
+    // Before the fix an ordinary saved-profile load races QA and raises the observed busy alert.
+    mockLoadModel.mockRejectedValue(new Error('busy'));
+    const originalThread = useChatStore.getState().getActiveThread()!;
+    const engineHook = jest.requireMock('../../src/hooks/useLLMEngine');
+    const hookBoundary = engineHook.useLLMEngine();
+    const stableHookSpy = jest.spyOn(engineHook, 'useLLMEngine').mockImplementation(() => ({
+      ...hookBoundary, state: mockEngineState,
+    }));
+    const qaDrain = createDeferred<void>();
+    const ordinaryLoad = createDeferred<void>();
+    const view = render(React.createElement(ChatScreen));
+    try {
+      let ownedThreadId = '';
+      await act(async () => {
+        snapshot = { ...snapshot, status: 'running', phase: 'prepare', mode: 'voices' };
+        for (const listener of [...listeners]) listener();
+        ownedThreadId = useChatStore.getState().createThread({ modelId: 'author/model-q4',
+          title: 'Android Stage 7 voices QA', presetId: null, presetSnapshot: originalThread.presetSnapshot,
+          paramsSnapshot: originalThread.paramsSnapshot, loraSnapshot: [] });
+        mockEngineState = { status: 'initializing', loadProgress: 0, activeModelId: 'author/model-q4' };
+        view.rerender(React.createElement(ChatScreen));
+      });
+      expect(mockLoadModel).not.toHaveBeenCalled();
+      // Native initialization can settle before the QA finally/drain has released ownership.
+      await act(async () => {
+        snapshot = { ...snapshot, status, requiresForceStop, phase: 'complete' };
+        for (const listener of [...listeners]) listener();
+        mockEngineState = { status: 'idle', loadProgress: 0, activeModelId: null };
+        view.rerender(React.createElement(ChatScreen));
+      });
+      const threadBeforeCleanup = JSON.stringify(useChatStore.getState().getActiveThread());
+      expect(mockLoadModel).not.toHaveBeenCalled();
+      expect(alertSpy).not.toHaveBeenCalled();
+      expect(useChatStore.getState().activeThreadId).toBe(ownedThreadId);
+      fireEvent.press(view.getByTestId('chat-speech-preview'));
+      expect(view.queryByTestId('tts-preview-sheet')).toBeNull();
+      mockLoadModel.mockImplementation(() => ordinaryLoad.promise);
+      const settledQa = qaDrain.promise.then(() => {
+        snapshot = { ...snapshot, status: terminalStatus, requiresForceStop: false, phase: 'complete' };
+        for (const listener of [...listeners]) listener();
+      });
+      // No engine or thread rerender: the actual Stage 7 subscription must wake the consumer.
+      await act(async () => { qaDrain.resolve(undefined); await settledQa; });
+      await waitFor(() => expect(mockLoadModel).toHaveBeenCalledTimes(1));
+      expect(mockLoadModel).toHaveBeenCalledWith('author/model-q4', expect.objectContaining({ preferLastWorkingProfile: true }));
+      expect(JSON.stringify(useChatStore.getState().getActiveThread())).toBe(threadBeforeCleanup);
+      await act(async () => { ordinaryLoad.resolve(undefined); await ordinaryLoad.promise; });
+      await waitFor(() => expect(lastChatInputBarProps.disabled).toBe(false));
+      expect(alertSpy).not.toHaveBeenCalled();
+      expect(mockLoadModel).toHaveBeenCalledTimes(1);
+    } finally {
+      qaDrain.resolve(undefined); ordinaryLoad.resolve(undefined);
+      view.unmount();
+      expect(listeners.size).toBe(0);
+      stableHookSpy.mockRestore(); subscribeSpy.mockRestore(); evidenceSpy.mockRestore(); stage7Gate.mockRestore();
+      generationGate.mockRestore(); gate.mockRestore();
+      for (const spy of legacySpies) spy.mockRestore();
+    }
+  });
+
+  it.each([
+    { enabled: true, status: 'idle', requiresForceStop: false },
+    { enabled: true, status: 'failed', requiresForceStop: false },
+    { enabled: false, status: 'running', requiresForceStop: false },
+    { enabled: false, status: 'failed', requiresForceStop: true },
+  ] as const)('preserves ordinary model auto-load for Stage 7 enabled=$enabled status=$status forceStop=$requiresForceStop', async ({
+    enabled, status, requiresForceStop,
+  }) => {
+    const qaBootstrap = jest.requireActual('../../src/services/AndroidQaDocumentModelBootstrap');
+    const qaStage7 = jest.requireActual<typeof import('../../src/services/AndroidQaAudioStage7')>('../../src/services/AndroidQaAudioStage7');
+    const gate = jest.spyOn(qaBootstrap, 'isAndroidQaDocumentModelBootstrapEnabled').mockReturnValue(enabled);
+    const stage7Gate = jest.spyOn(qaStage7, 'isAndroidQaAudioStage7Enabled').mockReturnValue(enabled);
+    const evidenceSpy = jest.spyOn(qaStage7, 'getAndroidQaAudioStage7Evidence').mockReturnValue({
+      ...qaStage7.getAndroidQaAudioStage7Evidence(), status, requiresForceStop, phase: 'complete',
+    });
+    registry.saveModels([{
+      id: 'author/model-q4', name: 'Model Q4', author: 'Test', size: 1024,
+      localPath: 'model-q4.gguf', lifecycleStatus: 'downloaded',
+    }]);
+    mockEngineState = { status: 'idle', loadProgress: 0, activeModelId: null };
+    const view = render(React.createElement(ChatScreen));
+    try {
+      await waitFor(() => expect(mockLoadModel).toHaveBeenCalledTimes(1));
+      expect(mockLoadModel).toHaveBeenCalledWith('author/model-q4', expect.objectContaining({ preferLastWorkingProfile: true }));
+      expect(alertSpy).not.toHaveBeenCalled();
+    } finally {
+      view.unmount(); evidenceSpy.mockRestore(); stage7Gate.mockRestore(); gate.mockRestore();
+    }
+  });
+
   it('blocks input and auto-loads the exact active-thread model without rewriting the thread', async () => {
     registry.saveModels([
       {
@@ -4962,7 +5608,7 @@ describe('ChatScreen', () => {
     expect(queryByText('Saved user prompt')).toBeNull();
   });
 
-  it('keeps the empty-chat copy below the floating header', () => {
+  it('keeps document controls and empty-chat copy below the floating header with one measured inset', () => {
     const scrollInsets = require('../../src/hooks/useTabBarContentInset');
     const insetSpy = jest.spyOn(scrollInsets, 'useFloatingScrollInsets').mockReturnValue({
       paddingTop: 180,
@@ -4977,12 +5623,23 @@ describe('ChatScreen', () => {
 
       const { getByTestId } = render(React.createElement(ChatScreen));
 
-      expect(StyleSheet.flatten(getByTestId('chat-empty-state').props.style)).toMatchObject({
+      expect(StyleSheet.flatten(getByTestId('chat-document-controls-region').props.style)).toMatchObject({
         paddingTop: 180,
       });
+      expect(StyleSheet.flatten(getByTestId('chat-empty-state').props.style)?.paddingTop).toBeUndefined();
     } finally {
       insetSpy.mockRestore();
     }
+  });
+
+  it('reserves the floating header once above document controls and the existing transcript', () => {
+    const scrollInsets = jest.requireActual('../../src/hooks/useTabBarContentInset');
+    const insetSpy = jest.spyOn(scrollInsets, 'useFloatingScrollInsets').mockReturnValue({ paddingTop: 180, paddingBottom: 0 });
+    try {
+      const view = render(React.createElement(ChatScreen));
+      expect(StyleSheet.flatten(view.getByTestId('chat-document-controls-region').props.style).paddingTop).toBe(180);
+      expect(view.getByTestId('chat-flash-list').props.contentContainerStyle.paddingTop).toBe(4);
+    } finally { insetSpy.mockRestore(); }
   });
 
   it('shows an alert instead of throwing when header new chat fails synchronously', () => {
@@ -6093,6 +6750,7 @@ describe('ChatScreen', () => {
 
     expect(mockLoadModel).toHaveBeenCalledWith('author/model-q4', {
       forceReload: true,
+      loadParamsMode: 'replace',
       loadParamsOverride: expect.objectContaining({
         contextSize: 8192,
         gpuLayers: null,
@@ -6175,6 +6833,7 @@ describe('ChatScreen', () => {
 
     expect(mockLoadModel).toHaveBeenNthCalledWith(1, 'author/model-q4', {
       forceReload: true,
+      loadParamsMode: 'replace',
       loadParamsOverride: expect.objectContaining({ mtpEnabled: false }),
     });
     expect(getSettings().modelLoadParamsByModelId['author/model-q4']?.mtpEnabled).toBeUndefined();
@@ -6185,6 +6844,7 @@ describe('ChatScreen', () => {
 
     expect(mockLoadModel).toHaveBeenNthCalledWith(2, 'author/model-q4', {
       forceReload: true,
+      loadParamsMode: 'replace',
       loadParamsOverride: expect.objectContaining({ mtpEnabled: false }),
     });
     expect(getSettings().modelLoadParamsByModelId['author/model-q4']?.mtpEnabled).toBe(false);
@@ -6238,6 +6898,7 @@ describe('ChatScreen', () => {
 
     expect(mockLoadModel).toHaveBeenNthCalledWith(1, 'author/model-q4', {
       forceReload: true,
+      loadParamsMode: 'replace',
       loadParamsOverride: expect.objectContaining({
         contextSize: 8192,
         gpuLayers: 6,
@@ -6283,7 +6944,7 @@ describe('ChatScreen', () => {
         contextSize: 8192,
         gpuLayers: 6,
         kvCacheType: 'f16',
-      });
+        });
     });
   });
 
@@ -6686,5 +7347,24 @@ describe('ChatScreen', () => {
       expect(lastModelParametersSheetProps?.loadParamsDraft.contextSize).toBe(loweredCeiling);
       expect(getByTestId('context-size-value').props.children).toBe(String(loweredCeiling));
     });
+  });
+
+  it('shows the ordinary chat and bounded evidence without developer buttons in manual QA mode', () => {
+    const qaGeneration = jest.requireActual('../../src/services/AndroidQaGenerationEvidence');
+    const generationGate = jest.spyOn(qaGeneration, 'isAndroidQaGenerationEvidenceEnabled').mockReturnValue(true);
+    const previous = process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS;
+    process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS = '0';
+    const view = render(React.createElement(ChatScreen));
+    try {
+      expect(view.queryByTestId('chat-qa-arm-before-first-output')).toBeNull();
+      expect(view.queryByTestId('chat-qa-start-background-task')).toBeNull();
+      expect(view.getAllByTestId('chat-qa-tts-playback-state').length).toBeGreaterThan(0);
+      expect(lastChatInputBarProps).toBeTruthy();
+    } finally {
+      view.unmount();
+      generationGate.mockRestore();
+      if (previous === undefined) delete process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS;
+      else process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS = previous;
+    }
   });
 });

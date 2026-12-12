@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Tah10n/pocket-ai/blob/main/LICENSE">
-    <img src="https://img.shields.io/github/license/Tah10n/pocket-ai?style=flat-square" alt="License" />
+    <img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License" />
   </a>
   <a href="https://github.com/Tah10n/pocket-ai/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/Tah10n/pocket-ai/ci.yml?style=flat-square&label=CI" alt="CI" />
@@ -67,6 +67,9 @@
 - MTP speculative decoding for compatible GGUF models, including embedded MTP models and Gemma models that publish a separate MTP draft GGUF
 - RAM-aware safety checks that block loading models that won't fit
 - Context window bounded by model metadata and estimated device RAM headroom
+- Experimental [local speech](docs/local-tts.md) with an editable preview and explicit
+  synthesize/play/pause/stop/replay controls; exact English/Mandarin profiles require
+  separate device and speech-content verification
 
 ### Chat & History
 
@@ -76,6 +79,11 @@
   Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, and text-based PDF files
 - Follow-up document questions can reuse bounded parsed context while it remains in the
   current app session, without uploading or reparsing the source file
+- Document search defaults to Keywords; explicitly choose Hybrid and optional local
+  reranking, using separately selected compatible auxiliary models
+- Prepare selected chat documents for bounded encrypted embedding indexes; compatible
+  vectors can survive restart while their original owned files remain available.
+  Parsed-source handles remain limited to the current app session
 - In-chat model switching keeps one conversation thread while recording when the active model changes
 - Per-message model metadata keeps edits, regeneration, and history restoration aligned with the model that produced each turn
 - System prompt presets for different assistant behaviors
@@ -167,6 +175,8 @@ an ordered, destructive recovery matrix:
 npm run android:scenarios:runtime -- --fail-on-skip
 npm run android:scenarios:attachments -- --fail-on-skip
 npm run android:scenarios:native
+npm run android:scenarios:retrieval -- --emulator
+node scripts/android-scenarios.js --emulator --pack inference --isolated-qa-install --fail-on-skip
 npm run android:scenarios:documents
 npm run android:scenarios:branch-regeneration -- --fail-on-skip
 ```
@@ -176,6 +186,38 @@ side-by-side `.qa` application ID, preserves the installed user app, verifies Gl
 Chat, Models, and Settings in light and dark modes, and exercises foreground-service behavior
 with notification permission granted, denied, and the background-actions channel blocked.
 It restores the isolated package's original theme, notification permission, and channel state.
+
+The explicit inference pack uses verified public models to check CPU generation, stop/retry,
+fresh-chat isolation, and unload/reload with real native token counters. It then prepares a
+pinned MiniLM embedding model through the download manager, checks it through the production
+resource owner, restores the chat model, and generates another response. It then removes
+the unused embedding fixture, verifies that the chat context and history were retained,
+and generates again without reloading the chat model. The final Stage 3 scenario checks
+JSON/schema/GBNF, template and prefill token counts, cancellation recovery and bounded
+probabilities. It downloads a pinned 4.9 MB LoRA adapter through the same resource manager,
+measures its effect and scale changes against repeated baseline probabilities, removes it,
+and verifies LoRA restoration across an auxiliary embedding check and deletion protection.
+See the [LoRA fixture and acceptance protocol](docs/validation/llama-rn-stage3/lora-fixture.md),
+[model resource acceptance](docs/llama-rn-013-stage2-acceptance.md) and
+[runtime device validation](docs/runtime-hardening-device-validation.md#explicit-android-cpu-lifecycle-smoke).
+
+The explicit retrieval pack retains the Stage 1–4 CPU baseline and adds the fixed English/Russian
+document corpus, LoRA/tool handoff, Stop, and compatible encrypted-index reuse and deletion after
+cold restarts. Keywords remains the default; Hybrid and local reranking are explicit choices.
+The [Stage 5 acceptance report](docs/llama-rn-013-stage5-acceptance.md) records the complete
+Android CPU native protocol, including cold index reuse and deletion after another restart,
+on its exact source/APK. Ordinary EN/RU control captures and measured touch bounds are reported separately, with explicit capture and answer-quality limits.
+
+The explicit TTS pack adds token and continuous speech scenarios. Provide an absolute
+local clip directory outside this checkout and published artifacts for independent local
+ASR; the runner does not upload speech. BlueMagpie audio and weights must remain in local
+evaluation. See [Local speech](docs/local-tts.md#native-build-and-verification) and the
+[Stage 6 acceptance worksheet](docs/validation/llama-rn-stage6/acceptance.md).
+
+```powershell
+$env:POCKET_AI_TTS_AUDIO_OUTPUT_DIR = 'D:\LocalSpeechQa'
+node scripts/android-scenarios.js --emulator --pack tts --apk-variant release --isolated-qa-install --fail-on-skip
+```
 
 The document pack uses checked-in synthetic fixtures, requires a loaded local model, and
 verifies exact source/build/install provenance. See
@@ -211,7 +253,9 @@ This project uses Conventional Commit-style **PR titles** to drive automated ver
 | [Changelog](CHANGELOG.md) | Release history |
 | [Privacy & Disclosures](docs/privacy-disclosures.md) | Data handling and privacy policies |
 | [Multimodal Attachments](docs/multimodal-attachments.md) | Local attachment lifecycle, runtime media contracts, and privacy boundaries |
-| [Document Processing](docs/document-processing.md) | Offline formats, session-only retrieval, native architecture, limits, and maintenance |
+| [Document Processing](docs/document-processing.md) | Offline formats, Keywords/Hybrid search, encrypted derived indexes, native architecture, limits, and maintenance |
+| [Local Tools](docs/local-tools.md) | Per-chat functions, permissions, execution limits and compatibility |
+| [Local Speech](docs/local-tts.md) | Experimental TTS profiles, preview/player, limits, privacy and separate device/content verification |
 | [Model Parameters](docs/model-parameters.md) | Generation settings, load profiles, and chat snapshot behavior |
 | [Runtime Performance](docs/runtime-performance.md) | Bounded streaming, persistence, model-load, catalog, cache-scan, and tracing contracts |
 | [Android Build Guide](docs/android-build.md) | Deterministic Android release builds, signing, provenance, and current-head QA |
@@ -260,4 +304,4 @@ assets/      App icons, splash assets, and static images
 
 ## License
 
-MIT — see [LICENSE](LICENSE) for details.
+The eSpeak-enabled application is distributed under GPL-3.0-or-later. Original project MIT grants remain in [LICENSE](LICENSE). See [distribution and source requirements](DISTRIBUTION.md) and [GPL text](COPYING.GPL-3.0).

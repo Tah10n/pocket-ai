@@ -1,12 +1,17 @@
 import {
   UNKNOWN_MODEL_GPU_LAYERS_CEILING,
   getModelLoadParametersForModel,
+  getGenerationParametersForModel,
   getSettings,
   getSettingsStorage,
+  invalidateSettingsStorageForPrivateReset,
+  clearAuxiliaryBindingsForModel,
   resetSettingsRuntimeForPrivateStorageReset,
   resetSettings,
+  resetGenerationParametersForModel,
   subscribeSettings,
   updateModelLoadParametersForModel,
+  updateGenerationParametersForModel,
   updateSettings,
 } from '../src/services/SettingsStore';
 
@@ -18,6 +23,85 @@ describe('SettingsStore', () => {
 
   it('defaults allowCellularDownloads to false', () => {
     expect(getSettings().allowCellularDownloads).toBe(false);
+  });
+
+  it('enables automatic installed TTS selection for fresh and legacy settings without a TTS binding', () => {
+    expect(getSettings().autoSelectTtsModel).toBe(true);
+    getSettingsStorage().set('app_settings', JSON.stringify({ language: 'ru' }));
+    expect(getSettings().autoSelectTtsModel).toBe(true);
+    expect(JSON.parse(getSettingsStorage().getString('app_settings')!).autoSelectTtsModel).toBe(true);
+  });
+
+  it.each([true, false])('retains automatic TTS preference %s across a fresh storage handle', autoSelectTtsModel => {
+    updateSettings({ autoSelectTtsModel });
+    invalidateSettingsStorageForPrivateReset();
+    expect(getSettings().autoSelectTtsModel).toBe(autoSelectTtsModel);
+    expect(JSON.parse(getSettingsStorage().getString('app_settings')!).autoSelectTtsModel).toBe(autoSelectTtsModel);
+  });
+
+  it('migrates a legacy explicit TTS binding with automatic selection disabled', () => {
+    const tts = { modelId: 'tts/custom', fileIdentity: 'custom-file-identity' };
+    getSettingsStorage().set('app_settings', JSON.stringify({ auxiliaryModels: { tts } }));
+    expect(getSettings()).toMatchObject({ auxiliaryModels: { tts }, autoSelectTtsModel: false });
+    clearAuxiliaryBindingsForModel(tts.modelId);
+    expect(getSettings()).toMatchObject({ auxiliaryModels: {}, autoSelectTtsModel: false });
+  });
+
+  it('disables fallback when a malformed explicit TTS binding is sanitized away', () => {
+    getSettingsStorage().set('app_settings', JSON.stringify({ autoSelectTtsModel: true,
+      auxiliaryModels: { tts: { modelId: 'tts/custom', fileIdentity: '' } } }));
+    expect(getSettings()).toMatchObject({ auxiliaryModels: {}, autoSelectTtsModel: false });
+    invalidateSettingsStorageForPrivateReset();
+    expect(getSettings().autoSelectTtsModel).toBe(false);
+  });
+
+  it('keeps automatic TTS disabled when removing an explicit binding even if it was manually re-enabled', () => {
+    updateSettings({ autoSelectTtsModel: true, auxiliaryModels: {
+      tts: { modelId: 'tts/custom', fileIdentity: 'custom-file-identity' },
+      embedding: { modelId: 'embedding/custom', fileIdentity: 'embedding-file-identity' },
+    } });
+    clearAuxiliaryBindingsForModel('tts/custom');
+    expect(getSettings()).toMatchObject({ autoSelectTtsModel: false, auxiliaryModels: {
+      embedding: { modelId: 'embedding/custom', fileIdentity: 'embedding-file-identity' },
+    } });
+  });
+
+  it('restores the automatic TTS preference on an explicit settings reset', () => {
+    updateSettings({ autoSelectTtsModel: false });
+    resetSettings();
+    expect(getSettings().autoSelectTtsModel).toBe(true);
+  });
+
+  it.each([null, 'test/model'])('clears optional generation fields explicitly for %s without changing unrelated values', (modelId) => {
+    updateGenerationParametersForModel(modelId, { temperature: 0, nProbs: 3, stop: [' END '],
+      template: { jinja: false }, output: { mode: 'json_object' } });
+    updateGenerationParametersForModel(modelId, { nProbs: undefined, stop: undefined, template: undefined, output: undefined });
+    const params = getGenerationParametersForModel(modelId);
+    expect(params.temperature).toBe(0);
+    expect(params.nProbs).toBeUndefined();
+    expect(params.stop).toBeUndefined();
+    expect(params.template).toBeUndefined();
+    expect(params.output).toBeUndefined();
+  });
+
+  it('clears independent cache overrides while preserving the legacy cache and meaningful zero false or empty values', () => {
+    updateModelLoadParametersForModel('test/model', { kvCacheType: 'q8_0', cacheTypeK: 'f32', cacheTypeV: 'f16',
+      ropeFreqScale: 0, noExtraBufts: false, loraAdapters: [] });
+    updateModelLoadParametersForModel('test/model', { cacheTypeK: undefined, cacheTypeV: undefined });
+    expect(getModelLoadParametersForModel('test/model')).toMatchObject({ kvCacheType: 'q8_0',
+      ropeFreqScale: 0, noExtraBufts: false, loraAdapters: [] });
+    expect(getModelLoadParametersForModel('test/model').cacheTypeK).toBeUndefined();
+    expect(getModelLoadParametersForModel('test/model').cacheTypeV).toBeUndefined();
+  });
+
+  it('clears advanced global fields on reset and preserves explicit zero false and empty arrays before reset', () => {
+    updateSettings({ nProbs: 0, stop: [], template: { jinja: false }, output: { mode: 'json_object' } });
+    expect(getSettings()).toMatchObject({ nProbs: 0, stop: [], template: { jinja: false } });
+    resetGenerationParametersForModel(null);
+    expect(getSettings().nProbs).toBeUndefined();
+    expect(getSettings().stop).toBeUndefined();
+    expect(getSettings().template).toBeUndefined();
+    expect(getSettings().output).toBeUndefined();
   });
 
   it('persists allowCellularDownloads changes', () => {

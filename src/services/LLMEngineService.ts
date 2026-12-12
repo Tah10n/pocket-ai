@@ -1429,6 +1429,7 @@ function normalizeMessagesForStrictRoleAlternation(
 
 class LLMEngineService {
   private context: LlamaContext | null = null;
+  private queuedPromptCacheActive = false;
   private activeNativeInitParams: LlamaContextInitParams | null = null;
   private nextParallelRequestId = 0;
   private comparisonDiagnostics: ComparisonMemoryProfile | undefined;
@@ -1724,6 +1725,7 @@ class LLMEngineService {
       this.loadedContextDisablesContextShiftForMultimodal = false;
     }
     this.context = context;
+    this.queuedPromptCacheActive = false;
     this.contextGeneration += 1;
     exactPromptTokenCache.invalidateContext();
     this.preparedRequestCache.clear();
@@ -4693,6 +4695,15 @@ class LLMEngineService {
             if (request.params.n_predict === 0 || (request.params.n_probs ?? 0) > 0
               || runOwner || toolRequest || hasToolProtocol(requestMessages)
               || requestMediaInputOccurrenceCount > 0 || activeSpeculativeConfig) {
+              // Slot zero overwrites the KV sequence without updating the serial
+              // decoder's prefix and checkpoints. Invalidate both before reuse.
+              if (this.queuedPromptCacheActive) {
+                await context.clearCache(true);
+                this.assertContextStillCurrent(context, contextGeneration);
+                this.assertExpectedCompletionModel(expectedModelId);
+                this.assertCompletionNotInterrupted(interruptGeneration);
+                this.queuedPromptCacheActive = false;
+              }
               return runCompletionOnContext(request);
             }
             await enableParallelContext(context, { n_parallel: 1, n_batch: this.initNBatch ?? 512 });
@@ -4703,6 +4714,7 @@ class LLMEngineService {
               this.assertContextStillCurrent(context, contextGeneration);
               this.assertCompletionNotInterrupted(interruptGeneration);
               const id = `chat-${contextGeneration}-${++this.nextParallelRequestId}`;
+              this.queuedPromptCacheActive = true;
               return await startParallelCompletion({ ...request, context, onToken: data => {
                 if (this.context !== context || this.contextGeneration !== contextGeneration) return;
                 clearTimeout(watchdog);

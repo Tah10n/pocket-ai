@@ -386,6 +386,7 @@ describe('LLMEngineService', () => {
     (llamaRn.initLlama as jest.Mock).mockImplementation(async (options?: { n_gpu_layers?: number }) => ({
       model: { metadata: { 'general.architecture': 'qwen2', 'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.pre': 'qwen2' } },
       completion: (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock,
+      clearCache: jest.fn().mockResolvedValue(undefined),
       getFormattedChat: getFormattedChatMock(),
       tokenize: (llamaRn as unknown as { __tokenizeMock: jest.Mock }).__tokenizeMock,
       initMultimodal: getInitMultimodalMock(),
@@ -902,6 +903,62 @@ describe('LLMEngineService', () => {
 
     expect(capturedContext.release).toHaveBeenCalledTimes(1);
     expect(service.orphanedContextReleasePromise).toBeNull();
+  });
+
+  it('invalidates the serial prompt cache only on return from a queued decode', async () => {
+    await llmEngineService.load('test/model', { forceReload: true });
+    const { context } = llmEngineService as unknown as { context: import('llama.rn').LlamaContext };
+    const clear = jest.fn().mockResolvedValue(undefined);
+    context.clearCache = clear;
+    const messages = [{ role: 'user' as const, content: 'Repeat the shared prefix.' }];
+    const probe = () => llmEngineService.chatCompletion({ messages, generation: { nProbs: 2 } });
+    await llmEngineService.prefillPrompt({ messages });
+    await llmEngineService.chatCompletion({ messages });
+    expect(clear).not.toHaveBeenCalled();
+    await probe();
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    expect(clear).toHaveBeenCalledWith(true);
+    expect(clear.mock.invocationCallOrder[0]).toBeLessThan(completion.mock.invocationCallOrder[2]);
+    await probe();
+    expect(clear).toHaveBeenCalledTimes(1);
+    await llmEngineService.chatCompletion({ messages });
+    await llmEngineService.prefillPrompt({ messages });
+    expect(clear).toHaveBeenCalledTimes(2);
+    expect(context.parallel.completion).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not decode or forget a pending cache reset if switching from the queue fails', async () => {
+    await llmEngineService.load('test/model', { forceReload: true });
+    const { context } = llmEngineService as unknown as { context: import('llama.rn').LlamaContext };
+    const clear = jest.fn().mockRejectedValueOnce(new Error('cache reset failed')).mockResolvedValue(undefined);
+    context.clearCache = clear;
+    const messages = [{ role: 'user' as const, content: 'Repeat the shared prefix.' }];
+    await llmEngineService.chatCompletion({ messages });
+    await expect(llmEngineService.prefillPrompt({ messages })).rejects.toThrow('cache reset failed');
+    expect(context.completion).toHaveBeenCalledTimes(1);
+    await llmEngineService.prefillPrompt({ messages });
+    expect(clear).toHaveBeenCalledTimes(2);
+    expect(context.completion).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors Stop while resetting the cache before a serial completion', async () => {
+    await llmEngineService.load('test/model', { forceReload: true });
+    const { context } = llmEngineService as unknown as { context: import('llama.rn').LlamaContext };
+    const messages = [{ role: 'user' as const, content: 'A' }];
+    await llmEngineService.chatCompletion({ messages });
+    let started!: () => void;
+    let finish!: () => void;
+    const resetStarted = new Promise<void>(resolve => { started = resolve; });
+    const resetPending = new Promise<void>(resolve => { finish = resolve; });
+    context.clearCache = jest.fn(() => { started(); return resetPending; });
+    const attempt = llmEngineService.chatCompletion({ messages, generation: { nProbs: 2 } }).catch(error => error);
+    await resetStarted;
+    const stop = llmEngineService.stopCompletion();
+    finish();
+    await stop;
+    await expect(attempt).resolves.toMatchObject({ code: 'engine_not_ready' });
+    expect(context.completion).toHaveBeenCalledTimes(1);
+    expect(llmEngineService.hasActiveCompletion()).toBe(false);
   });
 
   it('keeps prompt state available across two normal turns without an unconditional cache clear', async () => {

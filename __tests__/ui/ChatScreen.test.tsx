@@ -3143,11 +3143,10 @@ describe('ChatScreen', () => {
   });
 
   it('aligns the composer with the reported IME edge even when Android excludes system bars', () => {
-    // 1080 x 2412, density 3. The IME starts at y=1599 px. Using window
-    // height minus keyboard height instead would move the input up by 32 dp.
+    // 1080 x 2412, density 3. The IME starts at y=1599 px. Subtracting
+    // 255 from the 756 dp app window would incorrectly give 501 dp.
     const keyboardTopY = getAndroidKeyboardTopY({
       screenHeight: 804,
-      windowHeight: 756,
       keyboardHeight: 255,
       reportedScreenY: 533,
     });
@@ -3276,7 +3275,6 @@ describe('ChatScreen', () => {
       androidKeyboardInset: 0,
       shouldFloatComposerOverContent: true,
       isKeyboardVisible: false,
-      gap: 12,
     })).toBe(168);
   });
 
@@ -3287,7 +3285,6 @@ describe('ChatScreen', () => {
       androidKeyboardInset: 220,
       shouldFloatComposerOverContent: true,
       isKeyboardVisible: true,
-      gap: 12,
     })).toBe(296);
   });
 
@@ -3298,7 +3295,6 @@ describe('ChatScreen', () => {
       androidKeyboardInset: 220,
       shouldFloatComposerOverContent: false,
       isKeyboardVisible: true,
-      gap: 12,
     })).toBe(92);
   });
 

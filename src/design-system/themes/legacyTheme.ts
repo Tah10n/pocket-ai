@@ -197,6 +197,7 @@ export const screenLayoutMetrics = {
   contentTopInset: 16,
   // ChatInputBar already provides bottom padding inside the measured container.
   keyboardComposerGap: 0,
+  floatingComposerListGap: 12,
   cardRadius: 20,
   cardInnerRadius: 16,
   cardPaddingHorizontal: 16,

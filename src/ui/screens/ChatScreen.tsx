@@ -617,14 +617,12 @@ export function getChatListBottomChromeInset({
     androidKeyboardInset,
     shouldFloatComposerOverContent,
     isKeyboardVisible,
-    gap = screenLayoutMetrics.keyboardComposerGap,
 }: {
     composerContainerHeight: number;
     tabBarInset: number;
     androidKeyboardInset: number;
     shouldFloatComposerOverContent: boolean;
     isKeyboardVisible: boolean;
-    gap?: number;
 }) {
     if (!shouldFloatComposerOverContent) {
         return tabBarInset;
@@ -634,8 +632,7 @@ export function getChatListBottomChromeInset({
         tabBarInset,
         androidKeyboardInset,
         isKeyboardVisible,
-        gap,
-    }) + gap;
+    }) + screenLayoutMetrics.floatingComposerListGap;
 }
 
 export function shouldRenderAndroidKeyboardSpacer({

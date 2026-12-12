@@ -100,12 +100,25 @@ describe('DocumentRetrievalRuntime production adapter', () => {
     expect(llmEngineService.runWithAuxiliarySequence).not.toHaveBeenCalled();
   });
 
-  it.each([null, { availableBytes: 2 ** 30, freeBytes: 1, thresholdBytes: 0, lowMemory: false },
-    { availableBytes: 8 * 2 ** 30, freeBytes: 8 * 2 ** 30, thresholdBytes: 0, lowMemory: true }])(
-    'rejects unknown, strict-free-limited or low-memory budgets: %j', async snapshot => {
-      jest.mocked(getSystemMemorySnapshot).mockResolvedValue(snapshot as never);
-      await expect(resolveRetrievalRuntimeBinding('embedding', options()).request.beforeInit?.()).rejects.toMatchObject({ code: 'model_unavailable' });
-    });
+  it.each([
+    [null, 'memory_unknown'],
+    [{ availableBytes: 0 }, 'memory_unknown'],
+    [{ availableBytes: 2 ** 30, freeBytes: 1, thresholdBytes: 0, lowMemory: false }, 'memory_insufficient'],
+    [{ availableBytes: 8 * 2 ** 30, freeBytes: 8 * 2 ** 30, thresholdBytes: 0, lowMemory: true }, 'memory_insufficient'],
+    [{ availableBytes: 8 * 2 ** 30, pressureLevel: 'critical' }, 'memory_insufficient'],
+    [{ availableBytes: 8 * 2 ** 30, platform: 'android', freeBytes: 1, pressureLevel: 'warning' }, 'memory_insufficient'],
+    [{ availableBytes: 8 * 2 ** 30, platform: 'android', freeBytes: 1, pressureLevel: 'normal', processAvailableBytes: 5 }, 'memory_insufficient'],
+  ] as const)('reports the limiting memory condition for %j', async (snapshot, code) => {
+    jest.mocked(getSystemMemorySnapshot).mockResolvedValue(snapshot as never);
+    await expect(resolveRetrievalRuntimeBinding('embedding', options()).request.beforeInit?.()).rejects.toMatchObject({ code });
+    expect(getSystemMemorySnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports an unreadable memory snapshot without leaking native errors', async () => {
+    jest.mocked(getSystemMemorySnapshot).mockRejectedValueOnce(new Error('private native detail'));
+    await expect(resolveRetrievalRuntimeBinding('embedding', options()).request.beforeInit?.()).rejects.toMatchObject({ code: 'memory_unknown' });
+    expect(getSystemMemorySnapshot).toHaveBeenCalledTimes(1);
+  });
 
   it('accounts for live model/work buffers, retained cache and restoration headroom', async () => {
     expect(estimateRetrievalWorkingBytes(embeddingProfile)).toBe(embeddingProfile.modelBytes * 2 + 256 * 2 ** 20
@@ -114,7 +127,57 @@ describe('DocumentRetrievalRuntime production adapter', () => {
     const budget = estimateRetrievalWorkingBytes(embeddingProfile);
     jest.mocked(getSystemMemorySnapshot).mockResolvedValue({ availableBytes: budget, freeBytes: budget,
       thresholdBytes: 1, lowMemory: false } as never);
-    await expect(resolveRetrievalRuntimeBinding('embedding', options()).request.beforeInit?.()).rejects.toMatchObject({ code: 'model_unavailable' });
+    await expect(resolveRetrievalRuntimeBinding('embedding', options()).request.beforeInit?.()).rejects.toMatchObject({ code: 'memory_insufficient' });
+  });
+
+  it.each(['recover', 'still short', 'pressure rises', 'drops after verification', 'cancel', 'selection change'] as const)(
+    'checks a transient Android free-memory shortfall once and preserves ownership on %s', async situation => {
+      jest.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const required = estimateRetrievalWorkingBytes(embeddingProfile);
+        const normal = { platform: 'android', pressureLevel: 'normal', lowMemory: false, availableBytes: 3 * 2 ** 30, freeBytes: required };
+        const short = { ...normal, freeBytes: required - 1 };
+        const read = jest.mocked(getSystemMemorySnapshot);
+        read.mockResolvedValueOnce(short as never);
+        read.mockResolvedValue((situation === 'recover' ? normal : short) as never);
+        if (situation === 'pressure rises') read.mockResolvedValueOnce({ ...normal, pressureLevel: 'warning' } as never);
+        if (situation === 'drops after verification') read.mockResolvedValueOnce(normal as never);
+        const request = resolveRetrievalRuntimeBinding('embedding', { ...options(), signal: controller.signal }).request;
+        const attempt = request.beforeInit!().catch(error => error);
+        await jest.advanceTimersByTimeAsync(5);
+        expect(read).toHaveBeenCalledTimes(1);
+        if (situation === 'cancel') controller.abort();
+        if (situation === 'selection change') jest.mocked(getAuxiliarySelection).mockReturnValue(undefined);
+        await jest.advanceTimersByTimeAsync(1000);
+        if (situation === 'recover') {
+          await expect(attempt).resolves.toBeUndefined();
+        } else {
+          const code = situation === 'cancel' ? 'cancelled' : situation === 'selection change' ? 'ownership_changed' : 'memory_insufficient';
+          await expect(attempt).resolves.toMatchObject({ code });
+        }
+        const rechecked = situation === 'recover' || situation === 'drops after verification';
+        expect(validateAuxiliaryFile).toHaveBeenCalledTimes(rechecked ? 2 : 1);
+        const retry = situation === 'still short' || situation === 'pressure rises';
+        expect(read).toHaveBeenCalledTimes(rechecked ? 3 : retry ? 2 : 1);
+      } finally { jest.useRealTimers(); }
+    });
+
+  it.each([false, true])('requires measured free memory on retry, after integrity check: %s', async afterIntegrity => {
+    jest.useFakeTimers();
+    try {
+      const required = estimateRetrievalWorkingBytes(embeddingProfile);
+      const snapshot = { platform: 'android', pressureLevel: 'normal', lowMemory: false, availableBytes: 3 * 2 ** 30 };
+      const read = jest.mocked(getSystemMemorySnapshot);
+      read.mockResolvedValueOnce({ ...snapshot, freeBytes: required - 1 } as never);
+      if (afterIntegrity) read.mockResolvedValueOnce({ ...snapshot, freeBytes: required } as never);
+      read.mockResolvedValue(snapshot as never);
+      const attempt = resolveRetrievalRuntimeBinding('embedding', options()).request.beforeInit!().catch(error => error);
+      await jest.advanceTimersByTimeAsync(1000);
+      await expect(attempt).resolves.toMatchObject({ code: 'memory_unknown' });
+      expect(validateAuxiliaryFile).toHaveBeenCalledTimes(afterIntegrity ? 2 : 1);
+      expect(read).toHaveBeenCalledTimes(afterIntegrity ? 3 : 2);
+    } finally { jest.useRealTimers(); }
   });
 
   it('rechecks same-file hash identity after a deferred integrity check', async () => {

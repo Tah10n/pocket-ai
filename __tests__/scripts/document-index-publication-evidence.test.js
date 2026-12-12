@@ -83,6 +83,10 @@ describe('publication QA host evidence boundary', () => {
       'turn=fifth_new_chat, operation=answer_match, callback=1');
     expect(() => validateDocumentIndexPublicationEvidence(input)).toThrow();
   });
+  it.each(['memory_unknown', 'memory_insufficient'])('retains the %s fallback reason on a document turn', fallbackReason => {
+    const turnProgress = { turn: 'fifth_existing_chat', operation: 'status_cache', actualMode: 'lexical', fallbackReason };
+    expect(sanitizeDocumentIndexPublicationEvidence({ ...completeEvidence(), turnProgress }).turnProgress).toEqual(turnProgress);
+  });
   it('preserves fallback/cache/profile diagnostics while required acceptance counts still fail', () => {
     const diagnostics = { turn: 'fifth_existing_chat', operation: 'status_cache', callbackCount: 1, attachmentCount: 1,
       actualMode: 'lexical', fallbackReason: 'invalid_ranking', cacheFailure: 'cache_write_failed', noReady: true,

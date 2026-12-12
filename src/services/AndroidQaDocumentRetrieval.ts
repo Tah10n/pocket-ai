@@ -59,6 +59,7 @@ const OPERATION_APP_ERRORS = [...Object.values(LOCAL_TOOL_RUN_ERROR_CODES), 'act
   'model_not_found', 'model_load_blocked', 'model_load_failed', 'model_incompatible', 'model_memory_insufficient',
   'model_memory_warning', 'storage_private_unavailable', 'message_too_long', 'chat_model_not_loaded', 'chat_model_mismatch', 'chat_history_busy'] as const satisfies readonly AppErrorCode[];
 const RETRIEVAL_ERRORS = ['model_unavailable', 'profile_unverified', 'index_not_ready', 'index_stale', 'quota_exceeded',
+  'memory_unknown', 'memory_insufficient',
   'input_too_large', 'invalid_vector', 'invalid_ranking', 'native_failed', 'cancelled', 'ownership_changed', 'restore_failed'] as const;
 const PROBABILITY_ERRORS = ['probabilities_missing', 'probabilities_invalid', 'probability_support_mismatch',
   'probability_overlap_insufficient', 'probability_receipt_invalid'] as const;

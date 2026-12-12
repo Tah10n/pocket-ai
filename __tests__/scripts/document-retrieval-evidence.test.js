@@ -174,6 +174,16 @@ it.each([
   expect(JSON.stringify(unknown)).not.toContain('private');
 });
 
+it.each(['memory_unknown', 'memory_insufficient'])('retains %s without accepting a keyword fallback as a hybrid pass', reason => {
+  const input = receipt();
+  input.cases[1].fallbackReason = reason;
+  input.steps.find(step => step.id === 'stop_prepare').fallbackReason = reason;
+  const safe = sanitizeDocumentRetrievalEvidence(input);
+  expect(safe.cases[1].fallbackReason).toBe(reason);
+  expect(safe.steps.find(step => step.id === 'stop_prepare').fallbackReason).toBe(reason);
+  expect(() => validateDocumentRetrievalEvidence(input)).toThrow();
+});
+
 it('retains bounded Stop preparation failure diagnostics without accepting fallback or leaking payloads', () => {
   const input = receipt(); input.status = 'failed'; input.phase = 'stop_prepare'; input.failureCode = 'assertion';
   const pending = input.steps.find(step => step.id === 'stop_prepare');

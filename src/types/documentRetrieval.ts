@@ -15,6 +15,7 @@ export function sanitizeDocumentRetrievalSettings(value: unknown): DocumentRetri
 }
 
 export type DocumentRetrievalIssue = 'model_unavailable' | 'profile_unverified' | 'index_not_ready'
+  | 'memory_unknown' | 'memory_insufficient'
   | 'index_stale' | 'quota_exceeded' | 'input_too_large' | 'invalid_vector'
   | 'invalid_ranking' | 'native_failed' | 'cancelled' | 'ownership_changed' | 'restore_failed' | 'cache_write_failed';
 

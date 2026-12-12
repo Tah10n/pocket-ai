@@ -463,6 +463,8 @@
       },
       "reasons": {
         "model_unavailable": "The selected model is unavailable.",
+        "memory_unknown": "Couldn’t check available memory. Try again later.",
+        "memory_insufficient": "Not enough memory. Try closing other apps and searching again.",
         "profile_unverified": "This model's document-search settings are not verified.",
         "index_not_ready": "The document has not been prepared.",
         "index_stale": "The document or selected model changed. Prepare it again.",

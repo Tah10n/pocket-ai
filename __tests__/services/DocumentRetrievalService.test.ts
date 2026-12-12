@@ -311,6 +311,18 @@ describe('DocumentRetrievalService production routing', () => {
     expect(storage.data.size).toBe(0);
   });
 
+  it.each(['memory_unknown', 'memory_insufficient'] as const)('keeps keyword results and restores the chat after %s', async reason => {
+    jest.mocked(getSystemMemorySnapshot).mockResolvedValue((reason === 'memory_unknown' ? null
+      : { availableBytes: 3 * 2 ** 30, freeBytes: 1, lowMemory: false }) as never);
+    const result = await retrieveDocumentCandidates('water', [entry()], hybrid, options());
+    expect(result).toMatchObject({ actualMode: 'lexical', fallbackReason: reason });
+    expect(result.candidates[0]).toMatchObject({ attachmentId: 'manual', chunk: { text: 'Orchids require water.', pageNumber: 3 } });
+    expect(sequenceEvents.at(-1)).toBe('restore:A');
+    expect(contexts.embedding.embedding).not.toHaveBeenCalled();
+    expect(contexts.reranker.rerank).not.toHaveBeenCalled();
+    expect(storage.data.size).toBe(0);
+  });
+
   it.each(['model_unavailable', 'profile_unverified'] as const)('falls back before native ownership for %s', async reason => {
     selected.embedding = reason === 'model_unavailable' ? undefined : { ...selected.embedding!, sha256: 'c'.repeat(64) };
     const result = await retrieveDocumentCandidates('water', [entry()], hybrid, options());

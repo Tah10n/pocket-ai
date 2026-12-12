@@ -6,6 +6,7 @@ const BOOLEANS = ['noReady', 'oldIndexesRetained', 'historyRetained', 'attachmen
 const SEED_OPERATIONS = ['seed_create', 'seed_idle_before', 'seed_parse', 'seed_prepare', 'seed_idle_after', 'seed_ready', 'seed_owners', 'seed_native_counts'];
 const SEED_COUNTERS = ['documentEmbeddings', 'queryEmbeddings', 'rerankCalls', 'nativeStarted', 'nativeSettled', 'restored'];
 const RETRIEVAL_ERRORS = ['model_unavailable', 'profile_unverified', 'index_not_ready', 'index_stale', 'quota_exceeded', 'input_too_large',
+  'memory_unknown', 'memory_insufficient',
   'invalid_vector', 'invalid_ranking', 'native_failed', 'cancelled', 'ownership_changed', 'restore_failed', 'cache_write_failed'];
 const SEED_ERRORS = [...RETRIEVAL_ERRORS, 'engine_busy', 'engine_unloading', 'model_load_failed', 'engine_recovery_required'];
 const TURN_OPERATIONS = ['new_thread_begin', 'profile_check', 'dispatch', 'after_append', 'terminal_history', 'answer_match',

@@ -106,6 +106,14 @@ it.each([['en', en], ['ru', ru]] as const)('shows selected model names and actua
   expect(view.getByText(locale.chat.retrieval.embeddingModel.replace('{{name}}', 'Embedding B'))).toBeTruthy();
   expect(view.getByText(locale.chat.retrieval.rerankerModel.replace('{{name}}', 'Reranker C'))).toBeTruthy();
   expect(view.getByText(locale.chat.retrieval.description)).toBeTruthy();
+  for (const reason of ['memory_unknown', 'memory_insufficient'] as const) {
+    view.rerender(<ChatDocumentRetrievalControl {...base} settings={{ mode: 'hybrid', rerank: true }}
+      actualMode="lexical" fallbackReason={reason} />);
+    const text = view.getByTestId('chat-retrieval-actual-mode').props.children.join('');
+    expect(text).toContain(locale.chat.retrieval.modes.lexical);
+    expect(text).toContain(locale.chat.retrieval.reasons[reason]);
+    expect(text).not.toContain(locale.chat.retrieval.reasons.model_unavailable);
+  }
 });
 
 it.each(['quota_exceeded', 'cache_write_failed'] as const)('reports an unsaved %s cache without relabeling Hybrid context as a fallback', reason => {

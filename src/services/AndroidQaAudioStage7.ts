@@ -10,6 +10,7 @@ import { DEFAULT_PRESET_SNAPSHOT } from '../types/chat';
 import { TtsError, sanitizeTtsObservation, sanitizePhonemizerFailure, isTtsFailureStage, type TtsFailureStage, type TtsTerminationDiagnostics, type PhonemizerFailure, type TtsObservation, type TtsVoiceSelection } from '../types/tts';
 import { getCompanionBindingIdentity, getCompanionSourceIdentity } from '../utils/modelArtifacts';
 import { getModelFileIdentity } from '../utils/modelRoles';
+import { AppError } from './AppError';
 import { audioRecordingService } from './AudioRecordingService';
 import { AudioPreparationError, prepareManagedAudio, discardPreparedAudio, type PreparedAudio } from './AudioPreparationService';
 import { audioSamplePreviewService } from './AudioSamplePreviewService';
@@ -109,6 +110,26 @@ async function playback(audio: PreparedAudio): Promise<void> {
   await audioSamplePreviewService.stop();
 }
 function safeFailureCode(error: unknown): string {
+  // Mirror the host allowlist. Do not expose arbitrary error codes, native
+  // messages, paths or details in the accessibility tree or QA artifacts.
+  if (error instanceof AppError) {
+    switch (error.code) {
+      case 'audio_decoder_memory_insufficient':
+      case 'audio_decoder_size_limit':
+      case 'chat_attachment_unsupported_type':
+      case 'chat_attachment_corrupt':
+      case 'multimodal_not_ready':
+      case 'model_memory_insufficient':
+      case 'model_load_blocked':
+      case 'model_load_failed':
+      case 'engine_busy':
+      case 'engine_not_ready':
+      case 'chat_model_mismatch':
+      case 'message_too_long':
+        return error.code;
+      default: return 'qa_operation_failed';
+    }
+  }
   if (error instanceof AudioPreparationError) {
     let fallback: string;
     switch (error.code) {

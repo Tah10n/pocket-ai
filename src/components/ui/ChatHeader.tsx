@@ -137,9 +137,9 @@ export const ChatHeader = ({
                     tone="accent"
                     onPress={onOpenPresetSelector}
                     disabled={!canOpenPresetSelector}
-                    accessibilityLabel={t('chat.headerPresetAccessibilityLabel')}
+                    accessibilityLabel={`${t('chat.headerPresetAccessibilityLabel')}, ${presetLabel}`}
                     trailingIconName="keyboard-arrow-down"
-                    className="min-w-0"
+                    className={modelLabel ? 'min-w-0 max-w-[40%] shrink-0' : 'min-w-0'}
                   />
                 ) : null}
 

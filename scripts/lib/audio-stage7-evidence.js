@@ -15,6 +15,9 @@ const NUMBERS = ['sampleRate', 'sampleCount', 'durationMs', 'sizeBytes', 'callba
 const BOOLEANS = ['profileRestored', 'chatUnchanged', 'interrupted', 'noAutomaticResume', 'headerValidated',
   'speakerBaked', 'selected', 'contentMatched', 'completionDrained'];
 const FAILURES = ['qa_operation_failed', 'host_continuation_timeout', 'isolated_package_required', 'preview_not_playing',
+  'audio_decoder_memory_insufficient', 'audio_decoder_size_limit', 'chat_attachment_unsupported_type', 'chat_attachment_corrupt',
+  'multimodal_not_ready', 'model_memory_insufficient', 'model_load_blocked', 'model_load_failed', 'engine_busy',
+  'engine_not_ready', 'chat_model_mismatch', 'message_too_long',
   'audio_preparation_invalid_audio', 'audio_preparation_limit', 'audio_preparation_cancelled',
   'audio_preparation_failed', 'audio_preparation_cleanup_failed',
   'audio_preparation_native_result', 'audio_preparation_prepared_uri', 'audio_preparation_channels',

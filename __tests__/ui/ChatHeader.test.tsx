@@ -99,6 +99,11 @@ describe('ChatHeader', () => {
     );
 
     expect(getByText(modelLabel).props.numberOfLines).toBe(1);
+    expect(mockScreenChip.mock.calls[0][0]).toEqual(expect.objectContaining({
+      label: 'Helpful Assistant',
+      accessibilityLabel: expect.stringContaining('Helpful Assistant'),
+      className: expect.stringContaining('shrink-0'),
+    }));
   });
 
   it('exposes stable native ids for the title and model selector', () => {

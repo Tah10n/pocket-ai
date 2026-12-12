@@ -1,3 +1,4 @@
+import { AppError } from '../../src/services/AppError';
 import { AppState } from 'react-native';
 import { checkAndroidQaStage7ColdVoice, continueAndroidQaAudioStage7, getAndroidQaAudioStage7Evidence,
   isAndroidQaAudioStage7Enabled, runAndroidQaStage7Input, runAndroidQaStage7Recording,
@@ -357,6 +358,23 @@ it('requires actual background finalization rather than the return-to-foreground
   continueAndroidQaAudioStage7(); await work;
   expect(getAndroidQaAudioStage7Evidence()).toMatchObject({ status: 'failed', failureCode: 'background_not_finalized' });
 });
+it.each(['audio_decoder_memory_insufficient', 'model_load_failed', 'multimodal_not_ready'] as const)(
+  'preserves the safe input failure %s without publishing its payload', async code => {
+    mockChatCompletion.mockRejectedValueOnce(new AppError(code, 'private message', { details: { uri: 'file:///personal.wav' } }));
+    await runAndroidQaStage7Input();
+    const evidence = getAndroidQaAudioStage7Evidence();
+    expect(evidence).toMatchObject({ status: 'failed', failureCode: code });
+    expect(sanitizeAudioStage7Evidence(evidence)).toMatchObject({ failureCode: code });
+    expect(JSON.stringify(evidence)).not.toMatch(/private message|personal.wav/);
+    expect(mockEngineModel).toBe('base');
+  },
+);
+it('rejects untrusted input errors even when they claim a recognized code', async () => {
+  mockChatCompletion.mockRejectedValueOnce({ code: 'audio_decoder_memory_insufficient' });
+  await runAndroidQaStage7Input();
+  expect(getAndroidQaAudioStage7Evidence().failureCode).toBe('qa_operation_failed');
+});
+
 it('sends separately prepared imported and recorded WAVs through the real input_audio service contract', async () => {
   mockPrep.mockImplementation(async ({ sourceUri }: { sourceUri: string }) => ({ uri: sourceUri, sampleRate: 16000,
     sampleCount: sourceUri.endsWith('input-orange-seven.wav') ? 57280 : 1000,

@@ -153,7 +153,6 @@ const FALLBACK_FLASH_LIST_AUTO_SCROLL_BOTTOM_THRESHOLD_RATIO = 0.02;
 const FALLBACK_TOP_K = 40;
 const FALLBACK_MIN_P = 0.05;
 const FALLBACK_REPETITION_PENALTY = 1;
-const SHOULD_USE_KEYBOARD_AVOIDING_VIEW = Platform.OS === 'ios';
 const KEYBOARD_SPACER_SETTLE_EPSILON = 0.5;
 const VISION_READINESS_TRANSLATION_KEYS: Record<MultimodalReadinessStatus, string> = {
     ready: 'chat.visionReadiness.ready',
@@ -3860,7 +3859,7 @@ const ChatScreenContent = () => {
                 </Box>
             </ScreenAndroidContentBlurTarget>
 
-            {SHOULD_USE_KEYBOARD_AVOIDING_VIEW ? (
+            {Platform.OS === 'ios' ? (
                     <View
                         testID="chat-keyboard-avoiding-view"
                         onLayout={handleComposerContainerLayout}

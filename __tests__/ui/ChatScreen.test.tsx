@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
-import { Alert, Keyboard, Platform, StyleSheet } from 'react-native';
+import { Alert, Dimensions, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import type { ProjectorArtifact } from '../../src/types/multimodal';
 import { getThreadActiveModelId } from '../../src/types/chat';
 import type { ChatDocumentAttachmentDraft } from '../../src/types/attachments';
@@ -3030,6 +3030,10 @@ describe('ChatScreen', () => {
 
   it('clears stale Android keyboard spacing when the document picker returns without a hide event', async () => {
     Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const screenHeight = Dimensions.get('screen').height;
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 360, 56, 0, screenHeight - 56);
+    });
     const keyboardListeners = new Map<string, Array<(event: any) => void>>();
     const addKeyboardListenerSpy = jest.spyOn(Keyboard, 'addListener').mockImplementation((eventName, listener) => {
       keyboardListeners.set(eventName, [
@@ -3052,7 +3056,7 @@ describe('ChatScreen', () => {
         listener({
           endCoordinates: {
             height: 320,
-            screenY: 2080,
+            screenY: screenHeight - 320,
           },
         });
       });
@@ -3081,6 +3085,7 @@ describe('ChatScreen', () => {
       expect(getByTestId('model-warmup-banner-container').props.style.bottom)
         .toBe(hiddenKeyboardBannerBottom);
     } finally {
+      measure.mockRestore();
       dismissKeyboardSpy.mockRestore();
       addKeyboardListenerSpy.mockRestore();
     }
@@ -3142,28 +3147,49 @@ describe('ChatScreen', () => {
     })).toBe(48);
   });
 
-  it('aligns the composer with the reported IME edge even when Android excludes system bars', () => {
-    // 1080 x 2412, density 3. The IME starts at y=1599 px. Subtracting
-    // 255 from the 756 dp app window would incorrectly give 501 dp.
-    const keyboardTopY = getAndroidKeyboardTopY({
-      screenHeight: 804,
-      keyboardHeight: 255,
-      reportedScreenY: 533,
+  it('keeps the measured Android composer at the IME edge across resize, hide and reopen', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const dimensions = jest.spyOn(Dimensions, 'get').mockImplementation(name => ({
+      width: 360, height: name === 'screen' ? 804 : 756, scale: 3, fontScale: 1,
+    }));
+    const keyboard = jest.spyOn(Keyboard, 'addListener');
+    let bottom = 756;
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 360, 56, 0, bottom - 56);
     });
-    expect(keyboardTopY).toBe(533);
-    const spacer = getAndroidKeyboardSpacerHeight({
-      viewportCompensation: 255,
-      composerBottomY: 804,
-      keyboardTopY,
-    });
-    expect(spacer).toBe(271);
-    // A second layout or a multiline edit must not accumulate another gap.
-    expect(getAndroidKeyboardSpacerHeight({
-      viewportCompensation: 255,
-      currentSpacerHeight: spacer,
-      composerBottomY: 804 - spacer,
-      keyboardTopY,
-    })).toBe(spacer);
+    try {
+      const { getByTestId, queryByTestId } = render(React.createElement(ChatScreen));
+      const emit = (event: 'keyboardDidShow' | 'keyboardDidChangeFrame' | 'keyboardDidHide') => {
+        act(() => {
+          for (const [name, listener] of keyboard.mock.calls) {
+            if (name === event) {
+              listener({
+                endCoordinates: { height: 255, screenY: 533, screenX: 0, width: 360 },
+                duration: 0,
+                easing: 'keyboard',
+              });
+            }
+          }
+        });
+      };
+      const spacer = () => getByTestId('chat-android-keyboard-spacer').props.style.height;
+      // The 756 dp app window excludes system bars. Its overlap is 756 - 533.
+      emit('keyboardDidShow');
+      expect(spacer()).toBe(223);
+      bottom = 533;
+      emit('keyboardDidChangeFrame');
+      expect(spacer()).toBe(223);
+      emit('keyboardDidHide');
+      expect(queryByTestId('chat-android-keyboard-spacer')).toBeNull();
+      // On reopening with the viewport already resized, no spacer is needed.
+      emit('keyboardDidShow');
+      expect(queryByTestId('chat-android-keyboard-spacer')).toBeNull();
+    } finally {
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
+      measure.mockRestore();
+      keyboard.mockRestore();
+      dimensions.mockRestore();
+    }
   });
 
   it('does not add an extra gap when Android already resized to the keyboard', () => {

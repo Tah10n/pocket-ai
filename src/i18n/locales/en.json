@@ -844,7 +844,7 @@
   },
   "conversations": {
     "title": "All Conversations",
-    "subtitle": "Search, rename, open, and delete saved chats.",
+    "subtitle": "Find and manage saved chats",
     "newChat": "New Chat",
     "searchPlaceholder": "Search conversations",
     "openErrorTitle": "Cannot open conversation",

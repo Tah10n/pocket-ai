@@ -5,7 +5,9 @@ Patch revision: `pocket-mobile-4`.
 The mobile crate and the vendored AnyDoc and Calamine manifests require
 `zip` 9.0.5 or later in the 9.x series for archive validation. All three use
 the same locked version with only the deflate feature enabled. The spreadsheet
-readers propagate errors from archive entry names before building lookup tables.
+readers propagate errors from archive entry names before building lookup tables
+or reading embedded pictures. The two patched manifests declare Rust 1.89 as
+the minimum required by the locked ZIP reader.
 
 `UPSTREAM.json` is the machine-readable source of truth. All four retained
 packages keep their upstream license files in their respective `vendor/`

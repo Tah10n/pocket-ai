@@ -4,6 +4,8 @@ import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/re
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuxiliaryModelsScreen } from '../../src/ui/screens/AuxiliaryModelsScreen';
 import { useFeatureModels } from '../../src/hooks/useFeatureModels';
+import * as generation from '../../src/services/ChatGenerationService';
+import { documentIndexStore } from '../../src/services/DocumentIndexStore';
 import { registry } from '../../src/services/LocalStorageRegistry';
 import { getAuxiliarySelection, selectAuxiliaryModel } from '../../src/services/AuxiliaryModelService';
 import { getRetrievalModelMetadata, VERIFIED_RETRIEVAL_PROFILES } from '../../src/services/DocumentRetrievalProfiles';
@@ -78,6 +80,80 @@ describe('model settings by feature', () => {
     jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
   });
   afterEach(() => { jest.restoreAllMocks(); });
+
+  function mockIndexes() {
+    const usage = jest.spyOn(documentIndexStore, 'getCacheUsage').mockReturnValue({ count: 4, hasData: true });
+    const clearIfUnchanged = jest.fn(() => {
+      usage.mockReturnValue({ count: 0, hasData: false });
+      return true;
+    });
+    const prepare = jest.spyOn(documentIndexStore, 'prepareCacheClear').mockReturnValue({ count: 4, clearIfUnchanged });
+    const busy = jest.spyOn(generation, 'hasActiveChatGenerationWork').mockReturnValue(false);
+    return { usage, prepare, clearIfUnchanged, busy };
+  }
+  function confirmIndexes() {
+    const [title, message, buttons] = jest.mocked(Alert.alert).mock.calls.slice(-1)[0];
+    expect(title).toBe('featureModels.clearIndexesTitle');
+    expect(message).toBe('featureModels.clearIndexesBody');
+    expect(buttons?.some(button => button.style === 'cancel')).toBe(true);
+    const confirm = buttons?.find(button => button.style === 'destructive')!.onPress!;
+    act(() => { confirm(); });
+  }
+
+  it('only manages indexes in search settings and clears them after an explicit confirmation', () => {
+    const { usage, clearIfUnchanged } = mockIndexes();
+    const speech = render(screen('speech'));
+    expect(speech.queryByTestId('feature-clear-indexes')).toBeNull();
+    expect(usage).not.toHaveBeenCalled();
+    speech.unmount();
+    const view = render(screen('search'));
+    expect(view.getByText('featureModels.indexesFull')).toBeTruthy();
+    fireEvent.press(view.getByTestId('feature-clear-indexes'));
+    expect(clearIfUnchanged).not.toHaveBeenCalled();
+    confirmIndexes();
+    expect(clearIfUnchanged).toHaveBeenCalledTimes(1);
+    expect(view.queryByTestId('feature-clear-indexes')).toBeNull();
+    expect(view.getByText('featureModels.indexesCleared')).toBeTruthy();
+    expect(getSettings().activeModelId).toBe('chat/current');
+  });
+
+  it('does not clear during generation or if a confirmation outlives its screen', () => {
+    const { busy, clearIfUnchanged, prepare } = mockIndexes();
+    const view = render(screen('search'));
+    busy.mockReturnValue(true);
+    fireEvent.press(view.getByTestId('feature-clear-indexes'));
+    expect(prepare).not.toHaveBeenCalled();
+    expect(view.getByText('featureModels.indexesBusy')).toBeTruthy();
+    busy.mockReturnValue(false);
+    fireEvent.press(view.getByTestId('feature-clear-indexes'));
+    busy.mockReturnValue(true);
+    confirmIndexes();
+    expect(clearIfUnchanged).not.toHaveBeenCalled();
+    busy.mockReturnValue(false);
+    fireEvent.press(view.getByTestId('feature-clear-indexes'));
+    view.unmount();
+    confirmIndexes();
+    expect(clearIfUnchanged).not.toHaveBeenCalled();
+  });
+
+  it('refreshes a changed cache and lets the user retry partial cleanup without exposing private details', () => {
+    const { clearIfUnchanged, usage, prepare } = mockIndexes();
+    const view = render(screen('search'));
+    prepare.mockReturnValueOnce(null);
+    fireEvent.press(view.getByTestId('feature-clear-indexes'));
+    expect(view.getByText('featureModels.indexesBusy')).toBeTruthy();
+    fireEvent.press(view.getByTestId('feature-clear-indexes'));
+    clearIfUnchanged.mockReturnValueOnce(false);
+    confirmIndexes();
+    expect(view.getByText('featureModels.indexesChanged')).toBeTruthy();
+    fireEvent.press(view.getByTestId('feature-clear-indexes'));
+    usage.mockReturnValue({ count: 0, hasData: true });
+    clearIfUnchanged.mockImplementationOnce(() => { throw new Error('private document name'); });
+    confirmIndexes();
+    expect(view.getByText('featureModels.indexesFailed')).toBeTruthy();
+    expect(JSON.stringify(view.toJSON())).not.toContain('private document name');
+    expect(view.getByTestId('feature-clear-indexes')).toBeTruthy();
+  });
 
   it.each([['default', 'light'], ['default', 'dark'], ['glass', 'light'], ['glass', 'dark']] as const)
     ('keeps the model title readable in %s %s and opens without downloads', (theme, mode) => {

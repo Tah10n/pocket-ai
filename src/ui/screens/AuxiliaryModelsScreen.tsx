@@ -3,6 +3,7 @@ import { Alert, Linking } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { DocumentIndexCacheCard } from '@/components/models/DocumentIndexCacheCard';
 import { Box } from '@/components/ui/box';
 import { Button, ButtonText } from '@/components/ui/button';
 import { HeaderBar } from '@/components/ui/HeaderBar';
@@ -185,6 +186,7 @@ export function AuxiliaryModelsScreen({ feature }: { feature: ModelFeature }) {
               );
             })}
             {visible.map(item => <FeatureOption key={item.source.id} option={item} controller={controller} />)}
+            {!speech ? <DocumentIndexCacheCard /> : null}
             {speech && visible.length < options.length ? (
               <Button action="secondary" testID="feature-more-voices" disabled={busy} onPress={() => setExpanded(true)}>
                 <ButtonText>{t('featureModels.moreVoices')}</ButtonText>

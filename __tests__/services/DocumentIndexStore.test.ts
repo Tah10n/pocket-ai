@@ -1,6 +1,10 @@
 jest.mock('../../src/store/storage', () => ({ getAppStorage: jest.fn() }));
 
 import type { AppStorageFacade } from '../../src/store/storage';
+import * as privateStorage from '../../src/services/storage';
+import {
+  clearDocumentRetrievalStatus, getDocumentRetrievalStatus, subscribeDocumentRetrievalStatus, updateDocumentRetrievalStatus,
+} from '../../src/services/DocumentRetrievalStatus';
 import {
   DocumentIndexStore, validateDocumentVector, type DocumentIndexRow, type PrivateDocumentIndex,
 } from '../../src/services/DocumentIndexStore';
@@ -65,6 +69,95 @@ async function finish<T>(operation: Promise<T>): Promise<T> {
 describe('DocumentIndexStore private derived data', () => {
   beforeEach(() => jest.useFakeTimers());
   afterEach(() => jest.useRealTimers());
+
+  it('releases the shared quota on confirmation while retaining other private records', async () => {
+    const { facade, data } = createPrivateStorage();
+    const store = new DocumentIndexStore(() => facade);
+    data.set('chat-store:unrelated', 'messages');
+    data.set('document-retrieval-v10:other', 'other data');
+    for (let id = 0; id < DOCUMENT_RETRIEVAL_LIMITS.documents; id++) {
+      await finish(store.publish('chat', String(id), createIndex(), () => {}));
+    }
+    const pending = store.prepareCacheClear()!;
+    expect(pending.count).toBe(4);
+    expect(JSON.stringify(pending)).not.toContain('chat');
+    await expect(finish(store.publish('other', 'new', createIndex(), () => {}))).rejects.toMatchObject({ code: 'quota_exceeded' });
+    expect(pending.clearIfUnchanged()).toBe(true);
+    expect([...data.entries()]).toEqual([['chat-store:unrelated', 'messages'], ['document-retrieval-v10:other', 'other data']]);
+    expect(facade.clearAll).not.toHaveBeenCalled();
+    expect(store.getCacheUsage()).toEqual({ count: 0, hasData: false });
+    await finish(store.publish('other', 'new', createIndex(), () => {}));
+    expect(pending.clearIfUnchanged()).toBe(false);
+    expect(store.inspect('other', 'new')).toEqual(createIdentity());
+  });
+
+  it('rejects stale confirmations during a write, after same-slot replacement, and after invalidation', async () => {
+    const { facade } = createPrivateStorage();
+    const store = new DocumentIndexStore(() => facade);
+    await finish(store.publish('a', 'doc', createIndex(), () => {}));
+    const original = store.prepareCacheClear()!;
+    const next = createIndex(2);
+    const operation = store.publish('a', 'doc', next, () => {});
+    expect(store.prepareCacheClear()).toBeNull();
+    expect(original.clearIfUnchanged()).toBe(false);
+    await finish(operation);
+    expect(store.getCacheUsage().count).toBe(original.count);
+    expect(original.clearIfUnchanged()).toBe(false);
+    const reviewed = store.prepareCacheClear()!;
+    store.invalidate();
+    expect(reviewed.clearIfUnchanged()).toBe(false);
+    await expect(finish(store.read('a', 'doc', next.identity, () => {}))).resolves.toEqual(next);
+  });
+
+  it('checks private storage again when confirming and reports incomplete removal', async () => {
+    const { facade, data } = createPrivateStorage();
+    const store = new DocumentIndexStore(() => facade);
+    await finish(store.publish('a', 'doc', createIndex(), () => {}));
+    const pending = store.prepareCacheClear()!;
+    const writable = jest.spyOn(privateStorage, 'isPrivateStorageWritable').mockReturnValue(false);
+    try {
+      expect(() => pending.clearIfUnchanged()).toThrow();
+      expect(facade.remove).not.toHaveBeenCalled();
+    } finally { writable.mockRestore(); }
+    const shard = [...data.keys()].find(key => !key.endsWith('ready'))!;
+    facade.remove.mockImplementation(key => key !== shard && data.delete(key));
+    expect(() => store.prepareCacheClear()!.clearIfUnchanged()).toThrow();
+    expect(store.getCacheUsage()).toEqual({ count: 0, hasData: true });
+    facade.remove.mockImplementation(key => data.delete(key));
+    expect(store.prepareCacheClear()!.clearIfUnchanged()).toBe(true);
+    expect(data.size).toBe(0);
+  });
+
+  it('refreshes readiness after clearing, even for a restored chat, without changing the last search', async () => {
+    const { facade } = createPrivateStorage();
+    const store = new DocumentIndexStore(() => facade);
+    await finish(store.publish('restored', 'doc', createIndex(), () => {}));
+    const previous = getDocumentRetrievalStatus('restored');
+    const result = { lastSearch: { actualMode: 'hybrid' as const }, searchedAttachmentIds: ['doc'] };
+    updateDocumentRetrievalStatus('live', { ...result, preparation: { phase: 'ready', processed: 1, total: 1 },
+      cacheFailures: [{ attachmentId: 'doc', reason: 'quota_exceeded' }] });
+    const changed = jest.fn();
+    const unsubscribe = subscribeDocumentRetrievalStatus(changed);
+    try {
+      expect(store.prepareCacheClear()!.clearIfUnchanged()).toBe(true);
+      expect(getDocumentRetrievalStatus('restored')).not.toBe(previous);
+      expect(getDocumentRetrievalStatus('live')).toStrictEqual(result);
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+      clearDocumentRetrievalStatus();
+    }
+  });
+
+  it('never removes the shards of a manifest that could not be removed', async () => {
+    const { facade, data } = createPrivateStorage();
+    const store = new DocumentIndexStore(() => facade);
+    await finish(store.publish('a', 'doc', createIndex(), () => {}));
+    facade.remove.mockImplementation(key => !key.endsWith('ready') && data.delete(key));
+    expect(() => store.prepareCacheClear()!.clearIfUnchanged()).toThrow();
+    expect(store.getCacheUsage().count).toBe(1);
+    await expect(finish(store.read('a', 'doc', createIdentity(), () => {}))).resolves.toEqual(createIndex());
+  });
 
   it('publishes bounded immutable shards before readiness and reuses the index after restart', async () => {
     const { facade, data } = createPrivateStorage();

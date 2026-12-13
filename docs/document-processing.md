@@ -29,6 +29,8 @@ Cosine selection keeps the strongest subchunk for each original structural chunk
 
 ## Private index identity and limits
 
+Open **Settings → Document search** to see how many of the four shared index slots are in use. When saved indexes are present, **Clear indexes** asks for confirmation before clearing them across all chats. Messages, attachments, downloaded models and model selections stay on the device. Hybrid search may need to prepare documents again. Clearing indexes frees shared capacity but does not change the size limit for an individual document.
+
 Indexes are bounded derived private data in encrypted storage. They contain vectors, bounded embedding subchunks covering the complete structural source, and existing structural metadata; they are separate from persisted chat messages and process-local parser handles. Their compatibility fingerprint includes original document SHA-256, extraction processor/version/canonical format and native parser commit, source byte/chunk counts, chunking/preprocessing version, exact embedding SHA-256/revision/bytes, tokenizer and special-token policy, query/document prefixes, pooling, normalization, dimensions, vector format and runtime/source-patch identity.
 
 | Derived retrieval resource | Maximum |

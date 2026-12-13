@@ -5,6 +5,7 @@ import {
   documentIndexFingerprint, type DocumentIndexIdentity,
 } from '../types/documentRetrieval';
 import { utf8Bytes } from './LocalToolLimits';
+import { resetDocumentIndexStatus } from './DocumentRetrievalStatus';
 import { isPrivateStorageWritable, PrivateStorageUnavailableError } from './storage';
 
 export interface DocumentIndexRow {
@@ -349,6 +350,45 @@ export class DocumentIndexStore {
   /** Metadata only: UI never copies vectors or document text into its state. */
   public inspect(threadId: string, attachmentId: string): DocumentIndexIdentity | null {
     return this.readManifest(this.storageProvider(), scopeKey(threadId, attachmentId))?.identity ?? null;
+  }
+
+  private cacheKeys(storage: AppStorageFacade): string[] {
+    if (!isPrivateStorageWritable()) throw new DocumentRetrievalError('ownership_changed');
+    return storage.getAllKeys().filter(key => key.startsWith(PREFIX));
+  }
+
+  public getCacheUsage(): { count: number; hasData: boolean } {
+    const keys = this.cacheKeys(this.storageProvider());
+    return { count: keys.filter(key => key.endsWith('ready')).length, hasData: keys.length > 0 };
+  }
+
+  /** The dialog sees only an aggregate. Each shard key includes its publication job ID. */
+  public prepareCacheClear(): { count: number; clearIfUnchanged: () => boolean } | null {
+    if (this.activeWrite) return null;
+    const epoch = this.globalEpoch;
+    const keys = this.cacheKeys(this.storageProvider()).sort();
+    const manifests = keys.filter(key => key.endsWith('ready'));
+    return {
+      count: manifests.length,
+      clearIfUnchanged: () => {
+        if (this.activeWrite || epoch !== this.globalEpoch || !keys.length) return false;
+        const storage = this.storageProvider();
+        const current = this.cacheKeys(storage).sort();
+        if (keys.length !== current.length || keys.some((key, index) => key !== current[index])) return false;
+        this.invalidate();
+        try {
+          // Never leave a readable manifest pointing to partially removed shards.
+          for (const key of manifests) storage.remove(key);
+          if (manifests.some(key => storage.contains(key))) throw new DocumentRetrievalError('cache_write_failed');
+          for (const key of keys) if (!key.endsWith('ready')) storage.remove(key);
+          if (this.cacheKeys(storage).length) throw new DocumentRetrievalError('cache_write_failed');
+          this.epochs.clear();
+          return true;
+        } finally {
+          resetDocumentIndexStatus();
+        }
+      },
+    };
   }
 
   /** Invalidate in-flight publication synchronously even if encrypted storage is blocked. */

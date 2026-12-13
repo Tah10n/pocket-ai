@@ -6,11 +6,11 @@ export type DocumentRetrievalStatus = {
   lastSearch?: { actualMode: 'lexical' | 'hybrid' | 'lexical+rerank' | 'hybrid+rerank'; fallbackReason?: DocumentRetrievalIssue };
   searchedAttachmentIds?: readonly string[];
 };
-const EMPTY: DocumentRetrievalStatus = Object.freeze({});
+let emptyStatus: DocumentRetrievalStatus = Object.freeze({});
 const states = new Map<string, DocumentRetrievalStatus>();
 const listeners = new Set<() => void>();
 
-export function getDocumentRetrievalStatus(threadId: string): DocumentRetrievalStatus { return states.get(threadId) ?? EMPTY; }
+export function getDocumentRetrievalStatus(threadId: string): DocumentRetrievalStatus { return states.get(threadId) ?? emptyStatus; }
 export function subscribeDocumentRetrievalStatus(listener: () => void): () => void {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
@@ -22,6 +22,16 @@ export function updateDocumentRetrievalStatus(threadId: string, patch: DocumentR
 }
 export function clearDocumentRetrievalStatus(threadId?: string): void {
   if (threadId) states.delete(threadId); else states.clear();
+  listeners.forEach(listener => listener());
+}
+
+/** Refresh readiness even in a restored chat with no process-local search result. */
+export function resetDocumentIndexStatus(): void {
+  emptyStatus = Object.freeze({});
+  for (const [threadId, { lastSearch, searchedAttachmentIds }] of states) {
+    if (lastSearch) states.set(threadId, { lastSearch, searchedAttachmentIds });
+    else states.delete(threadId);
+  }
   listeners.forEach(listener => listener());
 }
 

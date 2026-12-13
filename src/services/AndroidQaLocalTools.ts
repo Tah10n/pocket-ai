@@ -10,6 +10,7 @@ import type { ChatDocumentAttachmentDraft } from '../types/attachments';
 import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../types/models';
 import { getModelFileIdentity } from '../utils/modelRoles';
 import { isAndroidQaDocumentModelBootstrapEnabled } from './AndroidQaDocumentModelBootstrap';
+import { getAndroidQaLocalToolsThread, QA_TOOL_THREAD_TITLE, setAndroidQaLocalToolsThreadId } from './AndroidQaLocalToolsHistory';
 import { getAndroidQaStage3Evidence } from './AndroidQaStage3';
 import { chatAttachmentStorageService, materializeDocumentDraftsForProcessing } from './ChatAttachmentStorageService';
 import { chatAttachmentProcessorRegistry } from './ChatAttachmentProcessorRegistry';
@@ -231,6 +232,8 @@ async function execute({ operationTimeoutMs = 210000, downloadTimeoutMs = 900000
   try {
     if (getAndroidQaStage3Evidence().status !== 'passed' || llmEngineService.hasActiveCompletion()
       || llmEngineService.hasAuxiliaryContextOperation()) throw new QaFailure('precondition');
+    // A crash mid-run must never hand a previous or partial chat to recovery.
+    setAndroidQaLocalToolsThreadId(null);
     phase('prepare_model'); await prepareFixture(downloadTimeoutMs); pass({ id: 'prepare_model', fixtureVerified: true });
     phase('cpu_load'); touchedContext = true;
     await bounded(llmEngineService.load(ANDROID_QA_TOOL_FIXTURE.repository, { forceReload: true, loadParamsMode: 'replace',
@@ -242,7 +245,7 @@ async function execute({ operationTimeoutMs = 210000, downloadTimeoutMs = 900000
     pass({ id: 'cpu_load', cpuConfirmed: true });
     check(useChatStore.getState().beginNewThread());
     threadId = useChatStore.getState().createThread({ modelId: ANDROID_QA_TOOL_FIXTURE.repository,
-      title: 'Android local tools QA', presetId: null, presetSnapshot: DEFAULT_PRESET_SNAPSHOT,
+      title: QA_TOOL_THREAD_TITLE, presetId: null, presetSnapshot: DEFAULT_PRESET_SNAPSHOT,
       paramsSnapshot: { temperature: 0, topP: 1, maxTokens: 768, seed: 42 } });
     const required: LocalToolSettings = { enabled: true, allowedTools: ['calculate'], toolChoice: 'required' };
     await runCase('calculate_required', 'Use calculate to evaluate 17+25. Then return only the numeric result.', required);
@@ -296,7 +299,12 @@ async function execute({ operationTimeoutMs = 210000, downloadTimeoutMs = 900000
         if (originalModel && originalProfile) await bounded(llmEngineService.load(originalModel, { forceReload: true,
           loadParamsMode: 'replace', loadParamsOverride: originalProfile }), operationTimeoutMs);
         else await bounded(llmEngineService.unload(), operationTimeoutMs);
-        useChatStore.getState().setActiveThread(originalThread);
+        check(useChatStore.getState().setActiveThread(originalThread));
+        if (completed) {
+          check(threadId);
+          setAndroidQaLocalToolsThreadId(threadId);
+          check(getAndroidQaLocalToolsThread(ANDROID_QA_TOOL_FIXTURE.repository)?.id === threadId);
+        }
       } catch {
         if (threadId) useChatStore.getState().renameThread(threadId, `Android local tools QA failed ${Date.now()}`);
         publish({ status: 'failed', phase: 'cleanup', failureCode: 'cleanup_failed', requiresForceStop: true });
@@ -314,9 +322,8 @@ export function resetAndroidQaLocalToolsForTests(): void {
 
 /** Stable privacy-safe snapshot of the synthetic acceptance chat, including process-local work count. */
 export function getAndroidQaLocalToolsHistoryMarker(): string {
-  const threads = Object.values(useChatStore.getState().threads).filter(thread =>
-    thread.title === 'Android local tools QA' && thread.modelId === ANDROID_QA_TOOL_FIXTURE.repository);
-  const runs = threads.flatMap(thread => thread.messages.flatMap(message => message.toolRun ? [message.toolRun] : []));
+  const thread = getAndroidQaLocalToolsThread(ANDROID_QA_TOOL_FIXTURE.repository);
+  const runs = thread?.messages.flatMap(message => message.toolRun ? [message.toolRun] : []) ?? [];
   const calls = runs.flatMap(run => run.rounds.flatMap(round => round.calls));
   const canonical = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(canonical);
@@ -325,10 +332,10 @@ export function getAndroidQaLocalToolsHistoryMarker(): string {
       .map(([key, child]) => [key, canonical(child)]));
     return value;
   };
-  const serialized = JSON.stringify(canonical(runs));
+  const serialized = JSON.stringify(canonical({ threadId: thread?.id, runs }));
   let hash = 2166136261;
   for (let index = 0; index < serialized.length; index++) hash = Math.imul(hash ^ serialized.charCodeAt(index), 16777619) >>> 0;
-  return JSON.stringify({ hydrated: useChatStore.persist.hasHydrated(), threadCount: threads.length,
+  return JSON.stringify({ hydrated: useChatStore.persist.hasHydrated(), threadCount: thread ? 1 : 0,
     runCount: runs.length, callCount: calls.length, completedCalls: calls.filter(call => call.status === 'completed').length,
     pendingCalls: calls.filter(call => call.status === 'running' || call.status === 'proposed').length,
     runningRuns: runs.filter(run => run.status === 'running').length,
@@ -337,8 +344,9 @@ export function getAndroidQaLocalToolsHistoryMarker(): string {
   });
 }
 export function subscribeAndroidQaLocalToolsHistory(listener: () => void): () => void {
+  const progress = subscribeAndroidQaLocalTools(listener);
   const store = useChatStore.subscribe(listener);
   const hydration = useChatStore.persist.onFinishHydration(listener);
   const engine = llmEngineService.subscribe(listener);
-  return () => { store(); hydration(); engine(); };
+  return () => { progress(); store(); hydration(); engine(); };
 }

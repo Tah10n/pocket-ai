@@ -5,6 +5,13 @@ const mockBaseline = jest.fn(() => ({ status: 'failed' }));
 const mockLoad = jest.fn();
 const mockRun = jest.fn();
 const mockDownload = jest.fn();
+const mockHistory = new Map<string, string>();
+const mockReadHistory = jest.fn((key: string) => mockHistory.get(key));
+jest.mock('../../src/store/storage', () => ({ getAppStorage: () => ({
+  getString: mockReadHistory,
+  set: (key: string, value: string) => mockHistory.set(key, value),
+  remove: (key: string) => mockHistory.delete(key),
+}) }));
 jest.mock('../../src/services/AndroidQaDocumentModelBootstrap', () => ({ isAndroidQaDocumentModelBootstrapEnabled: () => mockEnabled() }));
 jest.mock('../../src/services/AndroidQaStage3', () => ({ getAndroidQaStage3Evidence: () => mockBaseline() }));
 jest.mock('../../src/services/LocalToolRun', () => ({ runLocalToolCompletion: (...args: unknown[]) => mockRun(...args), LocalToolRunError: class extends Error {}, getLocalToolRunStartCount: () => 0 }));
@@ -12,13 +19,45 @@ jest.mock('../../src/services/LLMEngineService', () => ({ llmEngineService: {
   load: (...args: unknown[]) => mockLoad(...args), getEffectiveLoadParameters: () => null,
   getState: () => ({ activeModelId: null }), hasActiveCompletion: () => false, hasAuxiliaryContextOperation: () => false,
 } }));
-jest.mock('../../src/store/chatStore', () => ({ useChatStore: { getState: () => ({ activeThreadId: null }) } }));
+jest.mock('../../src/store/chatStore', () => ({ useChatStore: {
+  getState: () => ({ activeThreadId: null, threads: {} }), persist: { hasHydrated: () => true },
+} }));
 jest.mock('../../src/store/downloadStore', () => ({ useDownloadStore: { getState: () => ({ addToQueue: mockDownload }) } }));
 jest.mock('../../src/services/LocalStorageRegistry', () => ({ registry: {} }));
 jest.mock('../../src/services/ModelDownloadManager', () => ({ getModelDownloadManager: jest.fn() }));
 jest.mock('../../src/services/ChatAttachmentStorageService', () => ({}));
 jest.mock('../../src/services/ChatAttachmentProcessorRegistry', () => ({}));
-beforeEach(() => { jest.clearAllMocks(); resetAndroidQaLocalToolsForTests(); mockEnabled.mockReturnValue(true); mockBaseline.mockReset().mockReturnValue({ status: 'failed' }); });
+beforeEach(() => { jest.clearAllMocks(); mockHistory.clear(); resetAndroidQaLocalToolsForTests(); mockEnabled.mockReturnValue(true); mockBaseline.mockReset().mockReturnValue({ status: 'failed' }); });
+afterEach(() => { jest.restoreAllMocks(); });
+it('keeps the current QA chat distinct from an earlier run with the same title and identical results', () => {
+  const fixture = jest.requireActual('../../docs/validation/llama-rn-stage4/tool-fixture.json');
+  const store = jest.requireMock('../../src/store/chatStore').useChatStore;
+  const makeThread = (id: string) => ({ id, title: 'Android local tools QA', modelId: fixture.model.repository,
+    messages: [{ toolRun: { status: 'completed', rounds: [{ calls: [{ status: 'completed' }] }] } }] });
+  const prior = makeThread('previous-chat');
+  const current = makeThread('current-chat');
+  const state = { threads: { [prior.id]: prior, [current.id]: current } };
+  jest.spyOn(store, 'getState').mockReturnValue(state);
+  const key = 'android-qa:local-tools-thread:v1';
+  mockHistory.set(key, current.id);
+  const marker = JSON.parse(getAndroidQaLocalToolsHistoryMarker());
+  expect(marker).toMatchObject({ hydrated: true, threadCount: 1, runCount: 1, callCount: 1, completedCalls: 1 });
+  expect(JSON.stringify(marker)).not.toContain(current.id);
+  mockHistory.set(key, prior.id);
+  expect(JSON.parse(getAndroidQaLocalToolsHistoryMarker()).digest).not.toBe(marker.digest);
+  prior.modelId = 'different-model';
+  expect(JSON.parse(getAndroidQaLocalToolsHistoryMarker()).threadCount).toBe(0);
+  mockHistory.set(key, 'deleted-chat');
+  expect(JSON.parse(getAndroidQaLocalToolsHistoryMarker()).threadCount).toBe(0);
+  mockHistory.clear();
+  expect(JSON.parse(getAndroidQaLocalToolsHistoryMarker()).threadCount).toBe(0);
+  mockReadHistory.mockImplementationOnce(() => { throw new Error('locked'); });
+  expect(JSON.parse(getAndroidQaLocalToolsHistoryMarker()).threadCount).toBe(0);
+  mockReadHistory.mockClear();
+  mockEnabled.mockReturnValue(false);
+  expect(JSON.parse(getAndroidQaLocalToolsHistoryMarker()).threadCount).toBe(0);
+  expect(mockReadHistory).not.toHaveBeenCalled();
+});
 it('does no QA work outside the explicit isolated Android QA build', async () => {
   mockEnabled.mockReturnValue(false);
   await runAndroidQaLocalTools();
@@ -84,6 +123,7 @@ it('reports reference presence honestly without asserting prose semantics', () =
 });
 
 it('preserves a settled native answer before a failed QA assertion and retains its diagnostic chat', async () => {
+  mockHistory.set('android-qa:local-tools-thread:v1', 'previous-chat');
   const fixture = jest.requireActual('../../docs/validation/llama-rn-stage4/tool-fixture.json');
   const registry = jest.requireMock('../../src/services/LocalStorageRegistry').registry;
   registry.getModel = () => ({ id: fixture.model.repository, resolvedFileName: fixture.model.filename,
@@ -101,7 +141,7 @@ it('preserves a settled native answer before a failed QA assertion and retains i
     beginNewThread: () => true, createThread: () => { state.activeThreadId = 'qa-thread'; return 'qa-thread'; },
     updateThreadToolSettings: jest.fn(), appendMessage: jest.fn(), createAssistantPlaceholder: () => 'assistant',
     patchAssistantMessage: jest.fn(), finalizeAssistantTurn: finalize, renameThread: rename, deleteThread: remove,
-    setActiveThread: jest.fn() };
+    setActiveThread: jest.fn(() => true) };
   const store = jest.requireMock('../../src/store/chatStore').useChatStore;
   store.getState = () => state; store.persist = { hasHydrated: () => true };
   mockBaseline.mockReturnValue({ status: 'passed' });
@@ -121,6 +161,7 @@ it('preserves a settled native answer before a failed QA assertion and retains i
   expect(finalize).toHaveBeenCalledWith('qa-thread', 'assistant', expect.objectContaining({ outcome: 'success', content: actualNativeAnswer }));
   expect(rename).toHaveBeenCalledWith('qa-thread', expect.stringMatching(/^Android local tools QA failed \d+$/));
   expect(remove).not.toHaveBeenCalled();
+  expect(mockHistory.has('android-qa:local-tools-thread:v1')).toBe(false);
   expect(getAndroidQaLocalToolsEvidence().steps.find(step => step.id === 'calculate_required')).toMatchObject({
     nativeSteps: 2, executedCalls: 1, resultReturned: true, referenceMatched: true, finalReferencePresent: false, status: 'failed' });
   expect(JSON.parse(getAndroidQaLocalToolsHistoryMarker()).threadCount).toBe(0);

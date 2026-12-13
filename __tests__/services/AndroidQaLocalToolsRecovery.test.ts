@@ -48,6 +48,7 @@ beforeEach(() => {
   jest.clearAllMocks(); mockValues.clear(); mockEnabled.mockReturnValue(true); mockBusy.mockReturnValue(false); mockStarts.mockReturnValue(3);
   mockFile.mockResolvedValue({ exists: true }); resetAndroidQaLocalToolsRecoveryForTests(); mockPresented = undefined;
   const qa = thread();
+  mockValues.set('android-qa:local-tools-thread:v1', qa.id);
   mockState = { activeThreadId: null, threads: { qa, sentinel: { ...qa, id: 'sentinel', title: 'Other chat', messages: [] } },
     getThread: (id: string) => id === 'qa' && mockPresented ? mockPresented : mockState.threads[id],
     setActiveThread: (id: string) => { mockState.activeThreadId = id; return true; },
@@ -89,6 +90,27 @@ it('fails preconditions before touching a busy engine or downloading fixtures', 
   mockBusy.mockReturnValue(true); const hook = actions(); await runAndroidQaLocalToolsRecovery(() => hook);
   expect(getAndroidQaLocalToolsRecoveryEvidence()).toMatchObject({ status: 'failed', failureCode: 'precondition' });
   expect(mockLoad).not.toHaveBeenCalled(); expect(hook.appendUserMessage).not.toHaveBeenCalled();
+});
+it('recovers only the saved QA chat on a repeated run and leaves older same-title chats intact', async () => {
+  const previous = { ...thread(), id: 'previous', messages: [] };
+  mockState.threads.previous = previous;
+  const before = JSON.stringify(previous);
+  await runAndroidQaLocalToolsRecovery(() => actions());
+  expect(getAndroidQaLocalToolsRecoveryEvidence().status).toBe('ready_for_cold_reopen');
+  resetAndroidQaLocalToolsRecoveryForTests(); mockStarts.mockReturnValue(0);
+  await checkAndroidQaLocalToolsRecoveryAfterColdReopen();
+  expect(getAndroidQaLocalToolsRecoveryEvidence().status).toBe('passed');
+  expect(JSON.stringify(mockState.threads.previous)).toBe(before);
+});
+it.each(['missing', 'deleted', 'foreign'])('does not select a matching title when the QA reference is %s', async state => {
+  const key = 'android-qa:local-tools-thread:v1';
+  if (state === 'missing') mockValues.delete(key);
+  else mockValues.set(key, state === 'foreign' ? 'sentinel' : 'deleted');
+  const hook = actions();
+  await runAndroidQaLocalToolsRecovery(() => hook);
+  expect(getAndroidQaLocalToolsRecoveryEvidence()).toMatchObject({ status: 'failed', failureCode: 'precondition' });
+  expect(mockLoad).not.toHaveBeenCalled();
+  expect(hook.appendUserMessage).not.toHaveBeenCalled();
 });
 it('checks hook partial status, both Stop rollbacks and an actual rejected write before seeding the legacy journal', async () => {
   const hook = actions(); await runAndroidQaLocalToolsRecovery(() => hook);
@@ -136,6 +158,14 @@ it('rejects changed raw parsed content even when the stored visible presentation
 it('does not count a reopened process that starts tool work as no-reexecution', async () => {
   const hook = actions(); await runAndroidQaLocalToolsRecovery(() => hook);
   resetAndroidQaLocalToolsRecoveryForTests(); mockStarts.mockReturnValue(1);
+  await checkAndroidQaLocalToolsRecoveryAfterColdReopen();
+  expect(getAndroidQaLocalToolsRecoveryEvidence()).toMatchObject({ status: 'failed', failureCode: 'assertion' });
+});
+it('rejects a changed QA reference after the recovery checkpoint is written', async () => {
+  await runAndroidQaLocalToolsRecovery(() => actions());
+  expect(getAndroidQaLocalToolsRecoveryEvidence().status).toBe('ready_for_cold_reopen');
+  resetAndroidQaLocalToolsRecoveryForTests(); mockStarts.mockReturnValue(0);
+  mockValues.set('android-qa:local-tools-thread:v1', 'deleted');
   await checkAndroidQaLocalToolsRecoveryAfterColdReopen();
   expect(getAndroidQaLocalToolsRecoveryEvidence()).toMatchObject({ status: 'failed', failureCode: 'assertion' });
 });

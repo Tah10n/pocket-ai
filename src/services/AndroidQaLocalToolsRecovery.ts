@@ -10,6 +10,7 @@ import type { LocalToolSettings } from '../types/localTools';
 import type { LlamaCompletionResult } from './LlamaRuntimeAdapter';
 import { isAndroidQaDocumentModelBootstrapEnabled } from './AndroidQaDocumentModelBootstrap';
 import { ANDROID_QA_TOOL_FIXTURE, hasAndroidQaVisibleAnswer } from './AndroidQaLocalTools';
+import { getAndroidQaLocalToolsThread } from './AndroidQaLocalToolsHistory';
 import { getLocalToolRunStartCount } from './LocalToolRun';
 import { llmEngineService } from './LLMEngineService';
 import { registry } from './LocalStorageRegistry';
@@ -110,10 +111,9 @@ async function execute(getActions: () => AndroidQaLocalToolsHookActions, timeout
   const pass = (receipt: Receipt) => publish({ steps: [...evidence.steps, { ...receipt, status: 'passed' }] });
   try {
     if (llmEngineService.hasActiveCompletion() || llmEngineService.hasAuxiliaryContextOperation()) throw new QaFailure('precondition');
-    const threads = Object.values(useChatStore.getState().threads).filter(thread => thread.title === 'Android local tools QA'
-      && thread.modelId === ANDROID_QA_TOOL_FIXTURE.repository);
-    if (threads.length !== 1 || threads[0].messages.length < 8) throw new QaFailure('precondition');
-    const retained = threads[0]; threadId = retained.id;
+    const retained = getAndroidQaLocalToolsThread(ANDROID_QA_TOOL_FIXTURE.repository);
+    if (!retained || retained.messages.length < 8) throw new QaFailure('precondition');
+    threadId = retained.id;
     check(retained.messages.some(message => message.toolRun?.rounds.some(round => round.calls.some(call => call.status === 'completed'))));
     const uris = attachmentUris(retained); check(uris.length > 0 && await attachmentsExist(uris));
     const fixture = registry.getModel(ANDROID_QA_TOOL_FIXTURE.repository);
@@ -252,6 +252,7 @@ export async function checkAndroidQaLocalToolsRecoveryAfterColdReopen(): Promise
     const saved = JSON.parse(raw) as { threadId: string; checkpointId: string; digest: string; otherChats: string;
       attachmentUris: string[]; steps: Receipt[]; processStarts: number };
     check(useChatStore.persist.hasHydrated());
+    check(getAndroidQaLocalToolsThread(ANDROID_QA_TOOL_FIXTURE.repository)?.id === saved.threadId);
     const thread = useChatStore.getState().getThread(saved.threadId); check(thread);
     const receipt: Receipt = { id: 'empty_checkpoint_cold_recovery', status: 'passed', emptyWriteRejected: true,
       legacyCheckpointSeeded: true, legacyCheckpointRejected: true,

@@ -1166,6 +1166,115 @@ describe('android-smoke screenshot capture', () => {
   ].join('\n');
   const other = fullscreen.replace(pkg, 'com.example.qa.other');
 
+  const launcher = 'Window{f32 u0 com.android.launcher3/.Launcher}';
+  const displaysHeader = 'WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)';
+  const windowsHeader = 'WINDOW MANAGER WINDOWS (dumpsys window windows)';
+  const windowDump = (historical, current) => [
+    'WINDOW MANAGER LAST ANR (dumpsys window lastanr)',
+    `  Window #0 ${historical}:`,
+    '    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION}',
+    '    isVisible=true',
+    'WINDOW MANAGER POLICY STATE (dumpsys window policy)',
+    '  mAwake=true',
+    displaysHeader,
+    '  Display: mDisplayId=0',
+    `    mCurrentFocus=${current}`,
+    `    mObscuringWindow=${current}`,
+    `    mTopFullscreenOpaqueWindowState=${current}`,
+    windowsHeader,
+    '  Window #0 Window{b u0 StatusBar}:',
+    '    mAttrs={(0,0)(fillxfill) ty=STATUS_BAR}',
+    '    isVisible=true',
+    `  Window #1 ${current}:`,
+    '    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION}',
+    '    isVisible=true',
+  ].join('\n');
+
+  it('uses live windows even when the last ANR recorded a different fullscreen application', () => {
+    expect(hasFullscreenAppWindow(windowDump(launcher, owned), pkg)).toBe(true);
+    expect(hasFullscreenAppWindow(windowDump(owned, launcher), pkg)).toBe(false);
+  });
+
+  const currentDump = windowDump(owned, owned);
+  const policyHeader = 'WINDOW MANAGER POLICY STATE (dumpsys window policy)';
+  const olderDump = windowDump(launcher, owned).replace(policyHeader, [
+    'Last ANR continued',
+    displaysHeader,
+    `  mCurrentFocus=${launcher}`,
+    `  mObscuringWindow=${launcher}`,
+    policyHeader,
+  ].join('\n'));
+  const replacement = owned.replace('{a ', '{d ');
+
+  it('ignores the extra display section inside the Android 12–14 ANR archive', () => {
+    expect(hasFullscreenAppWindow(olderDump.replace(/\n/g, '\r\n'), pkg)).toBe(true);
+    const topOnly = olderDump.replace(`mObscuringWindow=${owned}`, '');
+    expect(hasFullscreenAppWindow(topOnly, pkg)).toBe(true);
+    expect(hasFullscreenAppWindow(olderDump.slice(0, olderDump.indexOf(policyHeader)), pkg)).toBe(false);
+  });
+
+  const beforeWindows = currentDump.slice(0, currentDump.indexOf(windowsHeader));
+  const overlay = '\n  Window #2 Window{c u0 example/.Overlay}:\n    mAttrs={ty=APPLICATION_OVERLAY}';
+  it('refuses a live overlay even when all focus and fullscreen markers belong to the app', () => {
+    expect(hasFullscreenAppWindow(`${currentDump}${overlay}\n    isVisible=true`, pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(`${currentDump}${overlay}\n    isVisible=false`, pkg)).toBe(true);
+  });
+
+  it.each([
+    ['missing policy boundary', currentDump.replace(policyHeader, '')],
+    ['repeated policy boundary', currentDump.replace(policyHeader, `${policyHeader}\n${policyHeader}`)],
+    ['mixed active tokens', currentDump.replace(`mObscuringWindow=${owned}`, `mObscuringWindow=${replacement}`)],
+    ['stale app window token', currentDump.replace(`#1 ${owned}`, `#1 ${replacement}`)],
+    ['hidden app window', currentDump.replace(/isVisible=true$/, 'isVisible=false')],
+    ['package name inside an unrelated title', windowDump(owned, `Window{f u0 example/.Other ${pkg}/.MainActivity}`)],
+    ['missing windows section', beforeWindows],
+    ['empty windows section', beforeWindows + windowsHeader],
+    ['truncated live window', currentDump.slice(0, currentDump.lastIndexOf('isVisible='))],
+    ['truncated overlay', currentDump + overlay],
+    ['visible foreign window without a type', currentDump + '\n  Window #2 Window{c u0 example/.Overlay}:\n    isVisible=true'],
+    ['conflicting visibility', currentDump + overlay + '\n    isVisible=false\n    isVisible=true'],
+    ['ambiguous windows header', currentDump.replace(windowsHeader, 'WINDOW MANAGER WINDOWS (dumpsys window displays)')],
+    ['duplicate display header', currentDump.replace(displaysHeader, `${displaysHeader}\n${displaysHeader}`)],
+    ['duplicate windows header', currentDump.replace(windowsHeader, `${windowsHeader}\n${windowsHeader}`)],
+  ])('refuses unproven live window state (%s)', (_reason, dump) => {
+    expect(hasFullscreenAppWindow(dump, pkg)).toBe(false);
+  });
+
+  it.each(['stable', 'replaced', 'overlay'])('checks both sides of a capture after an ANR (%s)', mode => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-window-history-'));
+    const destination = path.join(tempDir, 'capture.png');
+    const log = jest.fn();
+    let frames = 0;
+    const spawnSync = jest.fn((_cmd, args) => {
+      if (args.includes('uiautomator')) {
+        return { status: 0, stdout: `<hierarchy><node package="${pkg}" resource-id="home-screen-content" /></hierarchy>` };
+      }
+      if (args.includes('dumpsys')) {
+        frames += 1;
+        if (frames === 1) return { status: 0, stdout: olderDump };
+        if (mode === 'overlay') return { status: 0, stdout: currentDump + overlay + '\n    isVisible=true' };
+        return { status: 0, stdout: windowDump(launcher, mode === 'replaced' ? replacement : owned) };
+      }
+      if (args.includes('screencap')) return { status: 0, stdout: pngBuffer };
+      throw new Error('unexpected capture command');
+    });
+    try {
+      const save = () => saveScreenshot('adb', 'device', destination, pkg, { spawnSync, log, requireHome: true });
+      if (mode === 'stable') {
+        save();
+        expect(fs.readFileSync(destination)).toEqual(pngBuffer);
+      } else {
+        expect(save).toThrow(/Cannot confirm/);
+        expect(fs.existsSync(destination)).toBe(false);
+        const reason = mode === 'replaced' ? 'window_changed' : 'window_overlay';
+        expect(log.mock.calls).toEqual([[`Bootstrap screenshot refused (after-direct, ${reason}).`]]);
+      }
+      expect(frames).toBe(2);
+    } finally {
+      fs.rmSync(tempDir, { force: true, recursive: true });
+    }
+  });
+
   it('requires fullscreen and refuses competing windows even with focus', () => {
     expect(hasFullscreenAppWindow(fullscreen, pkg)).toBe(true);
     expect(hasFullscreenAppWindow('', pkg)).toBe(false);

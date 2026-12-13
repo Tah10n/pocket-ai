@@ -3108,20 +3108,68 @@ function hasExpoDevClientDependency() {
   );
 }
 
-function hasFullscreenAppWindow(output, appPackage) {
-  const lines = output.split(/\r?\n/u).map((line) => line.trim());
+function liveWindowState(output) {
+  // A single dumpsys includes old windows in LAST ANR. Android 12–14 can
+  // also repeat DISPLAY CONTENTS there. POLICY STATE starts the live data.
+  const headers = [...output.matchAll(/^[ \t]*WINDOW MANAGER (LAST ANR|POLICY STATE|DISPLAY CONTENTS|WINDOWS)\b.*$/gmu)];
+  if (!headers.length) {
+    return /^\s*WINDOW MANAGER /mu.test(output) ? null : { status: output, windows: output };
+  }
+  const policy = headers.filter((entry) => entry[1] === "POLICY STATE");
+  const history = headers.filter((entry) => entry[1] === "LAST ANR");
+  if (policy.length > 1 || history.length > 1) return null;
+  if (history.length && (
+    history[0] !== headers[0]
+    || history[0][0].trim() !== "WINDOW MANAGER LAST ANR (dumpsys window lastanr)"
+    || !policy.length
+  )) return null;
+
+  if (!history.length && policy.length && policy[0] !== headers[0]) return null;
+  const start = policy[0]?.index ?? 0;
+  if (policy.length && policy[0][0].trim() !== "WINDOW MANAGER POLICY STATE (dumpsys window policy)") return null;
+  const sections = headers.filter((entry) => entry.index >= start && entry[1] !== "POLICY STATE");
+  if (sections.length !== 2
+    || sections[0][0].trim() !== "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)"
+    || sections[1][0].trim() !== "WINDOW MANAGER WINDOWS (dumpsys window windows)") return null;
+
+  return { status: output.slice(start), windows: output.slice(sections[1].index) };
+}
+
+function inspectFullscreenWindow(output, appPackage) {
+  const live = liveWindowState(output);
+  if (!appPackage || !live) return { issue: "window_sections" };
+
+  const lines = live.status.split(/\r?\n/u).map((line) => line.trim());
   const focused = lines.filter((line) => line.startsWith("mCurrentFocus="));
   const fullscreen = lines.filter((line) => /^(?:mObscuringWindow|mTopFullscreenOpaqueWindowState)=/u.test(line));
-  const owned = (line) => line.includes(` ${appPackage}/`);
-  if (focused.length !== 1 || !owned(focused[0]) || !fullscreen.length || !fullscreen.every(owned)) {
-    return false;
+  const token = (line) => /^(?:\w+=)?(Window\{[^}\r\n]+\})/u.exec(line)?.[1];
+  const owned = (id) => /^Window\{\S+ u\d+ ([^/\s}]+)\//u.exec(id)?.[1] === appPackage;
+  const active = token(focused[0]);
+  if (focused.length !== 1 || !active || !owned(active)) return { issue: "window_focus" };
+  if (!fullscreen.length || !fullscreen.every((line) => token(line) === active)) {
+    return { issue: "window_fullscreen" };
   }
+
   // UI Automator can expose only the active pane, while screencap reads the whole display.
-  return !output.split(/^\s*Window #\d+ Window\{/mu).slice(1).some((window) => (
-    !owned(window.split("\n", 1)[0])
-    && /\bisVisible=true\b/u.test(window)
-    && /\bty=(?:BASE_APPLICATION|APPLICATION\w*|\w*OVERLAY|INPUT_METHOD\w*|NOTIFICATION_SHADE|SYSTEM_ALERT|SYSTEM_DIALOG|SYSTEM_ERROR|TOAST|PHONE)\b/u.test(window)
-  ));
+  let activeVisible = false;
+  for (const entry of live.windows.split(/^[ \t]*Window #\d+ /mu).slice(1)) {
+    const id = token(entry);
+    const visibility = entry.match(/\bisVisible=(?:true|false)\b/gu);
+    if (!id || visibility?.length !== 1) return { issue: "window_incomplete" };
+    if (visibility[0] === "isVisible=false") continue;
+    if (id === active) activeVisible = true;
+    if (owned(id)) continue;
+    const type = /\bty=(\w+)\b/u.exec(entry)?.[1];
+    if (!type) return { issue: "window_incomplete" };
+    if (/^(?:BASE_APPLICATION|APPLICATION\w*|\w*OVERLAY|INPUT_METHOD\w*|NOTIFICATION_SHADE|SYSTEM_ALERT|SYSTEM_DIALOG|SYSTEM_ERROR|TOAST|PHONE)$/u.test(type)) {
+      return { issue: "window_overlay" };
+    }
+  }
+  return activeVisible ? { active } : { issue: "window_not_visible" };
+}
+
+function hasFullscreenAppWindow(output, appPackage) {
+  return Boolean(inspectFullscreenWindow(output, appPackage).active);
 }
 
 function saveScreenshot(adbPath, serial, outputPath, appPackage, options = {}) {
@@ -3130,11 +3178,17 @@ function saveScreenshot(adbPath, serial, outputPath, appPackage, options = {}) {
     || (options.requireHome && !isAppJsReadyUiHierarchy(hierarchy, appPackage, options))) {
     throw new Error("Cannot confirm the requested app surface for the bootstrap screenshot.");
   }
-  const confirmWindow = () => {
+  let initialWindow;
+  const confirmWindow = (stage) => {
     const windows = runCapture(adbPath, ["-s", serial, "shell", "dumpsys", "window"], options);
-    if (!hasFullscreenAppWindow(windows, appPackage)) {
+    const current = inspectFullscreenWindow(windows, appPackage);
+    const issue = current.issue || (initialWindow && initialWindow !== current.active && "window_changed");
+    if (issue) {
+      // Both labels are fixed here. Never print dumpsys content or window titles.
+      (options.log || log)(`Bootstrap screenshot refused (${stage}, ${issue}).`);
       throw new Error("Cannot confirm a fullscreen app window for the bootstrap screenshot.");
     }
+    initialWindow = current.active;
   };
   captureAndroidScreenshot(adbPath, serial, outputPath, { ...options, confirmWindow });
 }
@@ -3234,7 +3288,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
   const runSpawnSync = options.spawnSync ?? spawnSync;
   const commandTimeoutMs = options.commandTimeoutMs ?? screenshotAdbCommandTimeoutMs;
 
-  options.confirmWindow?.();
+  options.confirmWindow?.("before-direct");
   const directCapture = runSpawnSync(
     adbPath,
     ["-s", serial, "exec-out", "screencap", "-p"],
@@ -3249,7 +3303,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
   }
 
   if (directCapture.status === 0 && isCompletePngBuffer(directCapture.stdout)) {
-    options.confirmWindow?.();
+    options.confirmWindow?.("after-direct");
     fs.writeFileSync(outputPath, directCapture.stdout);
     return;
   }
@@ -3257,7 +3311,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
   log("Direct screencap failed; retrying screenshot capture via a temporary device file.");
 
   const remotePath = `/data/local/tmp/pocket-ai-qa-${process.pid}-${Date.now()}.png`;
-  options.confirmWindow?.();
+  options.confirmWindow?.("before-fallback");
   const remoteCapture = runSpawnSync(
     adbPath,
     ["-s", serial, "shell", "screencap", "-p", remotePath],
@@ -3276,7 +3330,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
       throw new Error("Failed to capture an Android screenshot.");
     }
 
-    options.confirmWindow?.();
+    options.confirmWindow?.("after-fallback");
     const pullResult = runSpawnSync(
       adbPath,
       ["-s", serial, "pull", remotePath, outputPath],

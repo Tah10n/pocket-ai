@@ -1427,9 +1427,9 @@ const ChatScreenContent = () => {
         composerPresentation: resolvedTheme.components.chat.composerPresentation,
         isKeyboardVisible: isAndroidKeyboardVisible,
     });
-    // A resized window can end at the IME itself, leaving no room for an
-    // absolute tab bar. Use the same visibility signal as the composer.
-    useChatTabBarVisibility(isScreenFocused && shouldFloatComposerOverContent && isAndroidKeyboardOpen);
+    // Android can move the whole window above the IME in split screen.
+    // Attached tabs would still occupy a row there, even with zero overlap.
+    useChatTabBarVisibility(isScreenFocused && isAndroidKeyboardOpen);
     const androidFloatingComposerBottomOffset = getAndroidFloatingComposerBottomOffset({
         tabBarInset,
         androidKeyboardInset,

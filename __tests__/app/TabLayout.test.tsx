@@ -118,7 +118,7 @@ describe('TabLayout', () => {
     expect(tabBarBackground.key).toBe('glass-light');
   });
 
-  it.each(['default', 'glass'])('only removes the floating tab overlay while typing in %s', themeId => {
+  it.each(['default', 'glass'])('hides the tab bar while typing in chat and restores it in %s', themeId => {
     const { resolveTheme } = require('../../src/design-system/themes/resolver');
     const resolvedTheme = resolveTheme(themeId, 'light');
     mockThemeContext = { colors: resolvedTheme.colors, resolvedTheme };
@@ -127,11 +127,7 @@ describe('TabLayout', () => {
     const [, setHidden] = getTabs();
     expect(getTabs()[0].tabBar).toBeUndefined();
     act(() => setHidden(true));
-    if (themeId === 'glass') {
-      expect(getTabs()[0].tabBar()).toBeNull();
-    } else {
-      expect(getTabs()[0].tabBar).toBeUndefined();
-    }
+    expect(getTabs()[0].tabBar()).toBeNull();
     expect(view.getByTestId('tab-chat')).toBeTruthy();
     act(() => setHidden(false));
     expect(getTabs()[0].tabBar).toBeUndefined();

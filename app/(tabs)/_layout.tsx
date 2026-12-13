@@ -59,7 +59,7 @@ export default function TabLayout() {
   const tabs = (
     <Tabs
       backBehavior="history"
-      tabBar={isFloatingTabBar && hideChatTabs ? () => null : undefined}
+      tabBar={hideChatTabs ? () => null : undefined}
       screenOptions={{
         tabBarActiveTintColor: colors.tabBarActive,
         tabBarInactiveTintColor: colors.tabBarInactive,

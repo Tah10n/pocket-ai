@@ -3186,12 +3186,48 @@ describe('ChatScreen', () => {
       expect(observe).toHaveBeenCalledTimes(2);
       act(() => observe.mock.calls[1][1](533));
       expect(spacer()).toBe(223);
-      expect(setHidden).not.toHaveBeenCalled();
+      expect(setHidden).toHaveBeenLastCalledWith(true);
       view.unmount();
+      expect(setHidden).toHaveBeenLastCalledWith(false);
       expect(stop).toHaveBeenCalledTimes(2);
     } finally {
       Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
       measure.mockRestore();
+      observe.mockRestore();
+    }
+  });
+
+  it('reclaims the standard tab bar in a resized split window even when the IME needs no spacer', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(jest.fn());
+    const focused = jest.spyOn(jest.requireMock('@react-navigation/native'), 'useIsFocused').mockReturnValue(true);
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 360, 56, 0, 177);
+    });
+    const setHidden = jest.fn();
+    const chat = () => (
+      <ChatTabBarVisibilityContext.Provider value={setHidden}>
+        <ChatScreen />
+      </ChatTabBarVisibilityContext.Provider>
+    );
+    try {
+      const view = render(chat());
+      const update = observe.mock.calls[0][1];
+      expect(setHidden).not.toHaveBeenCalled();
+      // Android moved the lower window up. Its local bottom is already at the IME edge.
+      act(() => update(233));
+      expect(view.queryByTestId('chat-android-keyboard-spacer')).toBeNull();
+      expect(setHidden).toHaveBeenLastCalledWith(true);
+      act(() => update(null));
+      expect(setHidden).toHaveBeenLastCalledWith(false);
+      act(() => update(233));
+      focused.mockReturnValue(false);
+      view.rerender(chat());
+      expect(setHidden.mock.calls).toEqual([[true], [false], [true], [false]]);
+    } finally {
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
+      measure.mockRestore();
+      focused.mockRestore();
       observe.mockRestore();
     }
   });

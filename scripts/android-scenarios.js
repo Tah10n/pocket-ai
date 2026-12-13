@@ -9,6 +9,7 @@ const { createTtsPublicSnapshotReader, getTtsControlTap, runTtsPublicControls } 
 const { resolveExternalTtsDirectory, exportLocalTtsClip, assertTtsPrivateFileAccess } = require("./lib/tts-local-export");
 const { normalizeAndroidQaInstance } = require("./android-qa-application-id");
 
+const { randomBytes } = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const { sanitizeModelResourcesEvidence, waitForModelResourcesEvidence } = require("./lib/model-resources-evidence");
@@ -261,8 +262,6 @@ const DOCUMENT_RACE_SETTLEMENT_MARGIN_MS = 5_000;
 const DOCUMENT_RACE_POST_CANCEL_HORIZON_MS =
   DOCUMENT_NATIVE_CONVERSION_DEADLINE_MS + DOCUMENT_RACE_SETTLEMENT_MARGIN_MS;
 const DOCUMENT_RACE_SENTINEL_POLL_INTERVAL_MS = 1_000;
-const DOCUMENT_QA_REMOTE_DIRECTORY = "/sdcard/Download/PocketAI-Document-QA";
-const DOCUMENT_QA_REMOTE_DIRECTORY_NAME = "PocketAI-Document-QA";
 const DOCUMENT_PICKER_SEARCH_RESOURCE_IDS = ["option_menu_search", "action_search"];
 const DOCUMENT_PICKER_SEARCH_LABELS = ["Search", "Поиск"];
 const DOCUMENT_PICKER_CONFIRM_LABELS = ["Open", "Открыть", "Select", "Выбрать"];
@@ -4252,7 +4251,7 @@ async function runDocumentQaScenario(ctx, definition) {
   return withDocumentQaFixtures(ctx, definition.fixtureIds, async (session) => {
     if (definition.kind === "success") {
       const iteration = await runDocumentSuccessIteration(ctx, session, {
-        promptSentinel: buildDocumentQaPromptSentinel(definition.id),
+        promptSentinel: buildDocumentQaPromptSentinel(session.marker, definition.id),
       });
       return {
         details: {
@@ -4264,7 +4263,7 @@ async function runDocumentQaScenario(ctx, definition) {
     }
     if (definition.kind === "session-follow-up") {
       const iteration = await runDocumentSessionFollowUpIteration(ctx, session, {
-        promptSentinel: buildDocumentQaPromptSentinel(definition.id),
+        promptSentinel: buildDocumentQaPromptSentinel(session.marker, definition.id),
       });
       return {
         details: {
@@ -4280,7 +4279,7 @@ async function runDocumentQaScenario(ctx, definition) {
     }
     if (definition.kind === "error") {
       const iteration = await runDocumentErrorIteration(ctx, session, {
-        promptSentinel: buildDocumentQaPromptSentinel(definition.id),
+        promptSentinel: buildDocumentQaPromptSentinel(session.marker, definition.id),
       });
       return {
         details: {
@@ -4309,10 +4308,10 @@ async function runAndroidDocumentBenchmarkCase(ctx, definition) {
       const hasExpectedError = session.fixtures.some((entry) => entry.fixture.expectedErrorCode);
       const result = hasExpectedError
         ? await runDocumentErrorIteration(ctx, session, {
-            promptSentinel: buildDocumentQaPromptSentinel("bench", definition.id, index),
+            promptSentinel: buildDocumentQaPromptSentinel(session.marker, "bench", definition.id, index),
           })
         : await runDocumentSuccessIteration(ctx, session, {
-            promptSentinel: buildDocumentQaPromptSentinel("bench", definition.id, index),
+            promptSentinel: buildDocumentQaPromptSentinel(session.marker, "bench", definition.id, index),
           });
       return {
         ...result,
@@ -4337,11 +4336,11 @@ async function runAndroidDocumentBenchmarkCase(ctx, definition) {
 
 async function withDocumentQaFixtures(ctx, fixtureIds, operation) {
   const adbPath = resolveAdbPath();
-  const stagedFixtures = stageDocumentQaFixtures(adbPath, ctx.serial, fixtureIds);
-  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "fixtures-staged");
-  let baselineThreadIds = [];
+  const { stagedFixtures, marker, cleanup } = stageDocumentQaFixtures(adbPath, ctx.serial, fixtureIds);
+  let baselineThreadIds = null;
   let primaryError = null;
   try {
+    recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "fixtures-staged");
     baselineThreadIds = await openFreshDocumentQaChat(ctx);
     recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "chat-ready");
     let promptControls = null;
@@ -4349,64 +4348,73 @@ async function withDocumentQaFixtures(ctx, fixtureIds, operation) {
       promptControls = await attachStagedDocumentFixture(ctx, stagedFixtures[index], index);
       recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "attachment-ready");
     }
-    return await operation({ fixtures: stagedFixtures, baselineThreadIds, promptControls });
+    return await operation({ fixtures: stagedFixtures, marker, promptControls });
   } catch (error) {
     primaryError = error;
     throw error;
   } finally {
     try {
       await restoreDocumentQaAppForCleanup(ctx);
-      await cleanupDocumentQaThreads(ctx, baselineThreadIds);
+      if (baselineThreadIds !== null) await cleanupDocumentQaThreads(ctx, baselineThreadIds, marker);
     } catch (cleanupError) {
       if (!primaryError) {
         throw new Error("Document QA thread cleanup failed.", { cause: cleanupError });
       }
       log("Document QA thread cleanup failed after the scenario failure.");
     } finally {
-      cleanupStagedDocumentFixtures(adbPath, ctx.serial, stagedFixtures);
+      cleanup();
     }
   }
 }
 
-function stageDocumentQaFixtures(adbPath, serial, fixtureIds) {
+function stageDocumentQaFixtures(adbPath, serial, fixtureIds, options = {}) {
   validateDocumentQaCorpus();
+  const runCommand = options.runCommand ?? runChecked;
+  const capture = options.capture ?? runCapture;
+  const marker = randomBytes(6).toString("hex");
+  const directoryName = `PQA-${marker}`;
+  const directory = `/sdcard/Download/${directoryName}`;
   const stagedFixtures = [];
+  const stagedPaths = [];
+  // Never reuse or clean an existing folder, even if it has the expected name.
+  runCommand(adbPath, ["-s", serial, "shell", "mkdir", directory], { stdio: "ignore" });
+  const cleanup = () => {
+    const commands = stagedPaths.map((remotePath) => ["rm", "-f", remotePath]);
+    commands.push(["rmdir", directory]);
+    let failed = false;
+    for (const command of commands) {
+      try {
+        runCommand(adbPath, ["-s", serial, "shell", ...command], { stdio: "ignore" });
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed) throw new Error("Document QA file cleanup failed.");
+  };
   try {
-    runChecked(adbPath, [
-      "-s", serial, "shell", "mkdir", "-p", DOCUMENT_QA_REMOTE_DIRECTORY,
-    ], { stdio: "ignore" });
     for (const fixtureId of fixtureIds) {
       const fixture = resolveDocumentQaFixture(fixtureId);
       const extension = resolveDocumentQaStagedExtension(fixture);
       const remoteName = `pqa-${fixture.id}-${fixture.sha256.slice(0, 8)}${extension}`;
-      const remotePath = `${DOCUMENT_QA_REMOTE_DIRECTORY}/${remoteName}`;
-      runChecked(adbPath, ["-s", serial, "push", fixture.absolutePath, remotePath], {
+      const remotePath = `${directory}/${remoteName}`;
+      // A failed transfer can leave a partial file.
+      stagedPaths.push(remotePath);
+      runCommand(adbPath, ["-s", serial, "push", fixture.absolutePath, remotePath], {
         stdio: "ignore",
         timeout: 30_000,
       });
-      runCapture(adbPath, [
+      capture(adbPath, [
         "-s", serial, "shell", "am", "broadcast",
         "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
         "-d", `file://${remotePath}`,
       ], { allowFailure: true });
-      stagedFixtures.push({ fixture, remoteName, remotePath });
+      stagedFixtures.push({ fixture, directoryName, remoteName });
     }
-    return stagedFixtures;
+    return { stagedFixtures, marker, cleanup };
   } catch (error) {
-    cleanupStagedDocumentFixtures(adbPath, serial, stagedFixtures);
+    cleanup();
     throw new Error("Failed to stage one synthetic document QA fixture.", { cause: error });
   }
-}
-
-function cleanupStagedDocumentFixtures(adbPath, serial, stagedFixtures) {
-  for (const staged of stagedFixtures) {
-    runCapture(adbPath, ["-s", serial, "shell", "rm", "-f", staged.remotePath], {
-      allowFailure: true,
-    });
-  }
-  runCapture(adbPath, ["-s", serial, "shell", "rmdir", DOCUMENT_QA_REMOTE_DIRECTORY], {
-    allowFailure: true,
-  });
 }
 
 async function openFreshDocumentQaChat(ctx) {
@@ -4462,7 +4470,7 @@ async function attachStagedDocumentFixture(ctx, staged, index) {
     { timeoutMs: 10_000, visibleOnly: true }
   );
   tapRequiredNode(adbPath, ctx.serial, documentButton, "document attachment action");
-  await selectDocumentPickerFile(adbPath, ctx.serial, staged.remoteName);
+  await selectDocumentPickerFile(adbPath, ctx.serial, staged.remoteName, staged.directoryName);
   recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "attachment-picker-selected");
   await waitForResourceId(adbPath, ctx.serial, `chat-qa-document-draft-count-${index + 1}`, {
     timeoutMs: 20_000,
@@ -4492,8 +4500,8 @@ async function attachStagedDocumentFixture(ctx, staged, index) {
   return { inputBounds: promptInput.bounds, sendBounds: sendAction.bounds };
 }
 
-async function selectDocumentPickerFile(adbPath, serial, remoteName) {
-  await enterDocumentQaPickerDirectory(adbPath, serial, remoteName);
+async function selectDocumentPickerFile(adbPath, serial, remoteName, directoryName) {
+  await enterDocumentQaPickerDirectory(adbPath, serial, remoteName, { directoryName });
   const directFile = await findAnyNodeNow(adbPath, serial, [remoteName], { visibleOnly: true });
   if (!directFile) {
     let searchNode = null;
@@ -4546,6 +4554,8 @@ async function selectDocumentPickerFile(adbPath, serial, remoteName) {
 }
 
 async function enterDocumentQaPickerDirectory(adbPath, serial, remoteName, options = {}) {
+  const { directoryName } = options;
+  if (!/^PQA-[a-f0-9]{12}$/.test(directoryName)) throw new Error("Unknown document QA directory.");
   const createSnapshot = options.createSnapshot ?? createUiSnapshot;
   const wait = options.delayFn ?? delay;
   const tapNode = options.tapRequiredNode ?? tapRequiredNode;
@@ -4555,7 +4565,7 @@ async function enterDocumentQaPickerDirectory(adbPath, serial, remoteName, optio
     ?? waitForDocumentPickerTitleNode;
   const isQaDirectoryOpen = (snapshot) => snapshot.nodes.some((node) => (
     isResourceId(node, "breadcrumb_text")
-    && node.text === DOCUMENT_QA_REMOTE_DIRECTORY_NAME
+    && node.text === directoryName
   ));
   let snapshot = createSnapshot(adbPath, serial);
   let qaDirectoryOpen = isQaDirectoryOpen(snapshot);
@@ -4586,7 +4596,7 @@ async function enterDocumentQaPickerDirectory(adbPath, serial, remoteName, optio
     ? null
     : findAnyNodeInSnapshot(
         snapshot,
-        [DOCUMENT_QA_REMOTE_DIRECTORY_NAME],
+        [directoryName],
         { visibleOnly: true }
       );
   if (visibleQaDirectory) {
@@ -4609,7 +4619,7 @@ async function enterDocumentQaPickerDirectory(adbPath, serial, remoteName, optio
     const directoryMatch = await waitForTitleNode(
       adbPath,
       serial,
-      [DOCUMENT_QA_REMOTE_DIRECTORY_NAME],
+      [directoryName],
       { timeoutMs: 10_000, visibleOnly: true }
     );
     tapNode(adbPath, serial, directoryMatch.node, "document QA picker directory");
@@ -4970,7 +4980,7 @@ async function runDocumentRaceScenario(ctx, session, kind) {
     recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "document-gate-armed");
     const sendActionBounds = await sendDocumentPromptImmediately(
       ctx,
-      buildDocumentQaPromptSentinel(kind),
+      buildDocumentQaPromptSentinel(session.marker, kind),
       session.promptControls
     );
     await waitForActiveDocumentPreparationQaGate(adbPath, ctx.serial);
@@ -5293,22 +5303,55 @@ function readAndroidProcessRssBytes(adbPath, serial, run = runCapture) {
   return Number.isSafeInteger(kibibytes) && kibibytes > 0 ? kibibytes * 1024 : null;
 }
 
-async function cleanupDocumentQaThreads(ctx, baselineThreadIds) {
-  if (!Array.isArray(baselineThreadIds)) {
-    return;
+function resolveDocumentQaDeleteTarget(snapshot, baselineThreadIds, marker) {
+  if (!Array.isArray(baselineThreadIds) || !/^[a-f0-9]{12}$/.test(marker)) return null;
+  // The home screen shows only a few recent chats. A row appearing after a scroll
+  // or refresh is not proof that this scenario created it.
+  const prefix = "recent-conversation-";
+  const rows = findResourcePrefixNodesInSnapshot(snapshot, prefix, { visibleOnly: true })
+    .filter((row) => row.packageName === appPackageName
+      && normalizeUiLabel(row.contentDesc).startsWith(`pqa ${marker} `));
+  if (!rows.length) return null;
+  const threadId = normalizeAndroidResourceId(rows[0].resourceId).slice(prefix.length);
+  const title = normalizeUiLabel(rows[0].contentDesc);
+  const button = findResourceIdInSnapshot(snapshot, `delete-conversation-${threadId}`, {
+    visibleOnly: true,
+  });
+  if (rows.length !== 1 || !threadId || baselineThreadIds.includes(threadId)
+    || button?.packageName !== appPackageName || !button.enabled || !button.clickable
+    || !normalizeUiLabel(button.contentDesc).endsWith(` ${title}`)) {
+    throw new Error("Unable to confirm document QA chat ownership.");
   }
+  return { threadId, title, button };
+}
+
+function resolveDocumentQaDeleteConfirmation(snapshot, title) {
+  const visible = { visibleOnly: true };
+  const message = findResourceIdInSnapshot(snapshot, "android:id/message", visible);
+  const confirm = findResourceIdInSnapshot(snapshot, ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID, visible);
+  if (message?.packageName !== appPackageName || !normalizeUiLabel(message.text).includes(`"${title}"`)
+    || confirm?.packageName !== appPackageName || !confirm.enabled || !confirm.clickable
+    || !DELETE_LABELS.some((label) => normalizeUiLabel(confirm.text) === normalizeUiLabel(label))) {
+    throw new Error("Unable to confirm document QA dialog ownership.");
+  }
+  return confirm;
+}
+
+async function cleanupDocumentQaThreads(ctx, baselineThreadIds, marker) {
   await goToHome(ctx);
   const adbPath = resolveAdbPath();
-  const baseline = new Set(baselineThreadIds);
-  let createdIds = readVisibleRecentConversationIds(adbPath, ctx.serial)
-    .filter((threadId) => !baseline.has(threadId));
-  if (createdIds.length > 2) {
-    throw new Error("Document QA observed more new conversations than it can safely clean up.");
-  }
-  for (const threadId of createdIds) {
-    await tapConversationDelete(ctx, threadId);
-    await assertRecentConversationAbsent(ctx, threadId);
-  }
+  const target = resolveDocumentQaDeleteTarget(
+    createUiSnapshot(adbPath, ctx.serial), baselineThreadIds, marker
+  );
+  if (!target) return;
+  tapRequiredNode(adbPath, ctx.serial, target.button, "document QA chat deletion");
+  const { snapshot } = await waitForSnapshotMatch(adbPath, ctx.serial, { timeoutMs: 5_000 }, (current) =>
+    findResourceIdInSnapshot(current, ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID, { visibleOnly: true })
+  );
+  const confirm = resolveDocumentQaDeleteConfirmation(snapshot, target.title);
+  tapRequiredNode(adbPath, ctx.serial, confirm, "document QA deletion confirmation");
+  await assertRecentConversationAbsent(ctx, target.threadId);
+  log("Removed the current document QA chat.");
 }
 
 function omitBenchmarkWarmup(iteration) {
@@ -11938,6 +11981,8 @@ module.exports = {
   readTransferredMetroOwnership,
   resolveAndroidPackageUid,
   resolveBranchRegenerationReplacement,
+  resolveDocumentQaDeleteConfirmation,
+  resolveDocumentQaDeleteTarget,
   resolveDocumentQaPickerSearchToken,
   resolveReasoningAuthoritativeClearConfiguration,
   disableReasoningForAuthoritativeClear,
@@ -11955,6 +12000,7 @@ module.exports = {
   ScenarioSkipError,
   ScenarioSkipFailureError,
   serializeReportResults,
+  stageDocumentQaFixtures,
   startAndroidLogcatCollector,
   stopAndroidLogcatCollector,
   setCatalogFilterPanelOpen,

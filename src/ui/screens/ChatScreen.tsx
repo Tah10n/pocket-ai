@@ -3206,6 +3206,13 @@ const ChatScreenContent = () => {
     }, [activeThreadId]);
 
     useEffect(() => {
+        // A stopped native batch can still own the old context. Its eventual
+        // release publishes idle, at which point this chat can try again.
+        const recovery = engineState.diagnostics?.contextRecoveryStatus;
+        if (recovery && recovery !== 'idle') {
+            autoModelLoadTargetKeyRef.current = null;
+            return;
+        }
         // Explicit native QA owns unload/reload until process restart, including
         // cold-reopen checkpoints and failed drains.
         if (isAndroidQaDocumentModelBootstrapEnabled()
@@ -3280,6 +3287,7 @@ const ChatScreenContent = () => {
                 autoModelLoadTargetKeyRef.current = null;
             }
         }).catch((error) => {
+            if (autoModelLoadTargetKeyRef.current !== targetKey) return;
             try {
                 showAlertForError(
                     'chat.threadModelLoadErrorTitle',
@@ -3298,6 +3306,7 @@ const ChatScreenContent = () => {
         engineState.activeModelId,
         engineState.auxiliaryOperation,
         engineState.auxiliaryRestoreError,
+        engineState.diagnostics?.contextRecoveryStatus,
         engineState.status,
         executeThreadModelLoad,
         isGenerationBusy,

@@ -262,6 +262,9 @@ const MODEL_LOAD_PROGRESS_MIN_PERCENT_DELTA = 2;
 const MODEL_LOAD_PROGRESS_MAX_PUBLISH_INTERVAL_MS = 250;
 const CONTEXT_OPERATION_UNLOAD_DRAIN_TIMEOUT_MS = 5000;
 const CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS = 5000;
+// An active CPU batch can acknowledge Stop immediately but keep the slot
+// until decode returns. Share the two existing waits across both signals.
+const QUEUED_COMPLETION_INTERRUPT_TIMEOUT_MS = 2 * CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS;
 const CONTEXT_OPERATION_UNLOAD_TIMEOUT_MESSAGE = 'Timed out waiting for active context operations during unload';
 const ACTIVE_COMPLETION_UNLOAD_TIMEOUT_MESSAGE = 'Timed out waiting for active completion during unload';
 const CONTEXT_OPERATION_STOP_MESSAGE = 'Prompt preparation was stopped before native completion started';
@@ -5800,8 +5803,7 @@ class LLMEngineService {
     });
   }
 
-  public async stopCompletion(): Promise<void> {
-    this.localToolRun?.controller.abort();
+  private invalidatePromptPreparationForStop(): void {
     // Prompt token counting may still be outside the context runner while it
     // awaits model initialization. Invalidate that pre-admission work as part
     // of the same stop boundary without touching lifecycle-owned warmup. Detach
@@ -5809,6 +5811,11 @@ class LLMEngineService {
     // cancellation rejection is still crossing the promise microtask queue.
     exactPromptTokenCache.detachInFlight();
     this.contextOperationRunner.invalidateChatBlocking();
+  }
+
+  public async stopCompletion(): Promise<void> {
+    this.localToolRun?.controller.abort();
+    this.invalidatePromptPreparationForStop();
     await this.stopCompletionInternal({ drainPromptPreparation: true });
   }
 
@@ -5825,6 +5832,7 @@ class LLMEngineService {
     // including its terminal/status/Stop acknowledgement and queue shutdown.
     this.detachCurrentContextAfterTimedOutOperation(modelId, error, {
       drainPromise: rawDriver.then(() => undefined, () => undefined),
+      warningMessage: '[LLMEngine] Queued completion timed out; detached active context',
     });
     this.recordOrphanedContextReleaseTerminalError({ message: error.message,
       activeModelId: modelId, reason: 'drain_timeout' });
@@ -5853,9 +5861,11 @@ class LLMEngineService {
     if (this.context) {
       if (hasPendingParallelRequests(this.context)) {
         const context = this.context;
+        const driver = this.activeCompletionDriverPromise;
         const stop = cancelParallelCompletions(context);
         if (!drainPromptPreparation) await stop; // Unload owns its existing stop/drain watchdog.
-        else if (await this.waitForUnloadPromise(stop, CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS) === 'timed_out') {
+        else if (await this.waitForUnloadPromise(stop, CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS) === 'timed_out'
+          && this.activeCompletionDriverPromise === driver) {
           const error = this.quarantineQueuedCompletion(context);
           if (error) throw error;
         }
@@ -5878,16 +5888,29 @@ class LLMEngineService {
       }
     }
 
-    try {
-      await this.stopCompletion();
-    } catch (error) {
-      console.warn('[LLMEngine] Failed to interrupt active completion', buildSafeErrorLogDetails(error));
+    if (this.activeCompletionDriverPromise !== activeCompletion) return;
+    const context = this.context;
+    let drain = activeCompletion;
+    let timeoutMs = CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS;
+    if (context && !this.comparisonOperation && hasPendingParallelRequests(context)) {
+      this.invalidatePromptPreparationForStop();
+      this.completionRunner.interruptIfActive();
+      // Cancellation closes callbacks now. Keep ownership through the terminal
+      // event, native slot release, Stop acknowledgement and queue shutdown.
+      drain = Promise.allSettled([cancelParallelCompletions(context), activeCompletion]);
+      timeoutMs = QUEUED_COMPLETION_INTERRUPT_TIMEOUT_MS;
+    } else {
+      try {
+        await this.stopCompletion();
+      } catch (error) {
+        console.warn('[LLMEngine] Failed to interrupt active completion', buildSafeErrorLogDetails(error));
+      }
     }
 
     try {
-      const stopResult = await this.waitForUnloadPromise(activeCompletion, CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS);
-      if (stopResult === 'timed_out') {
-        if (this.context && this.quarantineQueuedCompletion(this.context)) return;
+      const stopResult = await this.waitForUnloadPromise(drain, timeoutMs);
+      if (stopResult === 'timed_out' && this.activeCompletionDriverPromise === activeCompletion) {
+        if (context && this.quarantineQueuedCompletion(context)) return;
         this.completionRunner.rejectActive(
           new AppError('engine_busy', ACTIVE_COMPLETION_STOP_TIMEOUT_MESSAGE),
         );

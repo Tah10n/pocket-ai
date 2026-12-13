@@ -695,16 +695,64 @@ describe('LLMEngineService Stability', () => {
         expect(llmEngineService.getState().status).toBe('idle');
     });
 
-    it.each(['terminal', 'stop_ack', 'silence'] as const)('quarantines queued chat missing %s without releasing its raw owner', async missing => {
+    it.each(['terminal', 'stop_ack'] as const)('keeps the CPU context when queued Stop receives a late %s within its drain budget', async late => {
         jest.useFakeTimers();
         let finish!: () => void;
         let acknowledge!: () => void;
-        const completion = jest.fn((_params, _callback) => new Promise(resolve => { finish = () => resolve({ text: 'late' }); }));
-        const stopCompletion = jest.fn(() => missing === 'stop_ack'
-            ? new Promise<void>(resolve => { acknowledge = resolve; }) : Promise.resolve());
+        const completion = jest.fn((_params, _callback) => Promise.resolve({ text: 'next' }))
+            .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ text: '' }); }));
+        const stopCompletion = jest.fn(() => new Promise<void>(resolve => { acknowledge = resolve; }));
         (initLlama as jest.Mock).mockImplementation(async () => ({ ...createMockContext(), completion, stopCompletion }));
         try {
             await llmEngineService.load(mockModel.id);
+            const identity = llmEngineService.getPromptContextIdentity();
+            const onToken = jest.fn();
+            (releaseAllLlama as jest.Mock).mockClear();
+            const messages = [{ role: 'user' as const, content: 'four documents' }];
+            const result = llmEngineService.chatCompletion({ messages, onToken }).catch(error => error);
+            await waitForMockCall(completion);
+            const drained = jest.fn();
+            const stop = llmEngineService.interruptActiveCompletion().then(drained);
+            await waitForMockCall(stopCompletion);
+            if (late === 'terminal') acknowledge();
+            else finish();
+            await jest.advanceTimersByTimeAsync(6_031);
+            expect(drained).not.toHaveBeenCalled();
+            expect(llmEngineService.hasActiveCompletion()).toBe(true);
+            expect(llmEngineService.getPromptContextIdentity()).toBe(identity);
+            completion.mock.calls[0][1]({ token: 'discard me' });
+            if (late === 'terminal') finish();
+            else acknowledge();
+            await stop;
+            await expect(result).resolves.toMatchObject({ interrupted: true });
+            expect(onToken).not.toHaveBeenCalled();
+            expect(stopCompletion).toHaveBeenCalledTimes(1);
+            await expect(llmEngineService.chatCompletion({ messages })).resolves.toMatchObject({ text: 'next' });
+            expect(llmEngineService.getPromptContextIdentity()).toBe(identity);
+            expect(releaseAllLlama).not.toHaveBeenCalled();
+        } finally {
+            acknowledge?.(); finish?.();
+            await jest.advanceTimersByTimeAsync(0);
+            jest.useRealTimers();
+        }
+    });
+
+    it.each(['terminal', 'stop_ack', 'shutdown', 'silence'] as const)('quarantines queued chat missing %s without releasing its raw owner', async missing => {
+        jest.useFakeTimers();
+        let finish!: () => void;
+        let acknowledge!: () => void;
+        let shutdown: (() => void) | undefined;
+        const completion = jest.fn((_params, _callback) => new Promise(resolve => { finish = () => resolve({ text: 'late' }); }));
+        const stopCompletion = jest.fn(() => missing === 'stop_ack'
+            ? new Promise<void>(resolve => { acknowledge = resolve; }) : Promise.resolve());
+        const context = { ...createMockContext(), completion, stopCompletion };
+        (initLlama as jest.Mock).mockResolvedValue(context);
+        try {
+            await llmEngineService.load(mockModel.id);
+            const disable = (context as typeof context & { parallel: { disable: jest.Mock } }).parallel.disable;
+            if (missing === 'shutdown') {
+                disable.mockClear().mockImplementationOnce(() => new Promise(resolve => { shutdown = () => resolve(true); }));
+            }
             const onToken = jest.fn();
             (releaseAllLlama as jest.Mock).mockClear();
             const result = llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'hello' }], params: { n_predict: 32 }, onToken });
@@ -714,6 +762,8 @@ describe('LLMEngineService Stability', () => {
             if (missing !== 'silence') {
                 stop = llmEngineService.interruptActiveCompletion();
                 await waitForMockCall(stopCompletion);
+                if (missing === 'shutdown' || missing === 'stop_ack') finish();
+                if (missing === 'shutdown') await waitForMockCall(disable);
             }
             await jest.advanceTimersByTimeAsync(missing === 'silence' ? 120_001 : 10_001);
             await stop;
@@ -723,10 +773,10 @@ describe('LLMEngineService Stability', () => {
             completion.mock.calls[0][1]({ token: 'late token' });
             expect(onToken).not.toHaveBeenCalled();
             expect(() => llmEngineService.assertModelResourcesIdle(['model.gguf'])).toThrow();
-            acknowledge?.(); finish();
+            shutdown?.(); acknowledge?.(); finish();
             await waitForMockCall(releaseAllLlama as jest.Mock, 150);
         } finally {
-            acknowledge?.(); finish?.();
+            shutdown?.(); acknowledge?.(); finish?.();
             for (let i = 0; i < 150; i++) await Promise.resolve();
             jest.useRealTimers();
         }

@@ -200,6 +200,7 @@ let mockEngineState: {
     requestedGpuLayers?: number;
     loadedGpuLayers?: number;
     actualGpuAccelerated?: boolean;
+    contextRecoveryStatus?: 'idle' | 'required' | 'recovering' | 'failed';
   };
 } = {
   activeModelId: 'author/model-q4',
@@ -4870,6 +4871,39 @@ describe('ChatScreen', () => {
       expect(alertSpy).not.toHaveBeenCalled();
     } finally {
       view.unmount(); evidenceSpy.mockRestore(); stage7Gate.mockRestore(); gate.mockRestore();
+    }
+  });
+
+  it('waits for native ownership to clear before automatically reloading a stopped chat', async () => {
+    registry.saveModels([{
+      id: 'author/model-q4', name: 'Model Q4', author: 'Test', size: 1024,
+      localPath: 'model-q4.gguf', lifecycleStatus: 'downloaded',
+    }]);
+    mockEngineState = {
+      activeModelId: 'author/model-q4', status: 'error',
+      diagnostics: { backendMode: 'cpu', backendDevices: [], contextRecoveryStatus: 'failed' },
+    };
+    const view = render(React.createElement(ChatScreen));
+    try {
+      for (const contextRecoveryStatus of ['failed', 'required', 'recovering'] as const) {
+        mockEngineState = {
+          ...mockEngineState, diagnostics: { backendMode: 'cpu', backendDevices: [], contextRecoveryStatus },
+        };
+        await act(async () => { view.rerender(React.createElement(ChatScreen)); });
+        expect(mockLoadModel).not.toHaveBeenCalled();
+        expect(lastChatInputBarProps.disabled).toBe(true);
+      }
+      mockEngineState = {
+        activeModelId: null, status: 'idle',
+        diagnostics: { backendMode: 'cpu', backendDevices: [], contextRecoveryStatus: 'idle' },
+      };
+      view.rerender(React.createElement(ChatScreen));
+      await waitFor(() => expect(lastChatInputBarProps.disabled).toBe(false));
+      expect(mockLoadModel).toHaveBeenCalledTimes(1);
+      expect(mockLoadModel).toHaveBeenCalledWith('author/model-q4', expect.objectContaining({ preferLastWorkingProfile: true }));
+      expect(alertSpy).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
     }
   });
 

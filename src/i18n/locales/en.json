@@ -109,7 +109,7 @@
     "profileReady": "Selected profile files ready",
     "profileMissing": "Selected profile incomplete (TTS requires a selected codec)",
     "qaCheck": "QA resources",
-    "downloadBytes": "Selected companion download: {{bytes}} bytes",
+    "downloadBytes": "Additional download (bytes) · {{bytes}}",
     "unknownSize": "unknown",
     "title": "Model roles and resources",
     "separation": "Purpose, input support and companion files are independent. A declared purpose does not prove native compatibility.",

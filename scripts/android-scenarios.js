@@ -318,38 +318,28 @@ const REMOVE_ATTACHMENT_LABELS = [
   "Remove attached image 1 of 1",
   "Удалить прикрепленное изображение 1 из 1",
 ];
-const IMAGE_ATTACHMENT_TEXT_ONLY_FALLBACK_LABELS = [
-  "This model supports text chat only.",
-  "Download the vision projector before attaching images.",
-  "Choose the matching vision projector before attaching images.",
-  "The vision projector is still downloading.",
-  "Vision support is initializing.",
-  "Vision support could not start. Text chat is still available.",
-  "Choose and load a vision-capable model before attaching images.",
-  "Image attachments are disabled while editing an earlier message.",
-  "Vision chat is not supported by this runtime.",
-  "Эта модель поддерживает только текстовый чат.",
-  "Скачайте vision-проектор, прежде чем прикреплять изображения.",
-  "Выберите подходящий vision-проектор, прежде чем прикреплять изображения.",
-  "Vision-проектор еще скачивается.",
-  "Поддержка изображений инициализируется.",
-  "Не удалось запустить поддержку изображений. Текстовый чат по-прежнему доступен.",
-  "Выберите и загрузите модель с поддержкой изображений, прежде чем прикреплять изображения.",
-  "Вложения с изображениями отключены при редактировании предыдущего сообщения.",
-  "Чат с изображениями не поддерживается этим runtime.",
+const VISION_READINESS_MESSAGES = [
+  require("../src/i18n/locales/en.json").chat.visionReadiness,
+  require("../src/i18n/locales/ru.json").chat.visionReadiness,
 ];
-const LOADED_TEXT_ATTACHMENT_FALLBACK_LABELS = [
-  "This model supports text chat only.",
-  "Download the vision projector before attaching images.",
-  "Choose the matching vision projector before attaching images.",
-  "Vision support could not start. Text chat is still available.",
-  "Vision chat is not supported by this runtime.",
-  "Эта модель поддерживает только текстовый чат.",
-  "Скачайте vision-проектор, прежде чем прикреплять изображения.",
-  "Выберите подходящий vision-проектор, прежде чем прикреплять изображения.",
-  "Не удалось запустить поддержку изображений. Текстовый чат по-прежнему доступен.",
-  "Чат с изображениями не поддерживается этим runtime.",
-];
+const IMAGE_ATTACHMENT_TEXT_ONLY_FALLBACK_LABELS = VISION_READINESS_MESSAGES.flatMap((labels) => [
+  labels.textOnly,
+  labels.missingProjector,
+  labels.ambiguousProjector,
+  labels.projectorDownloading,
+  labels.initializing,
+  labels.failed,
+  labels.noModel,
+  labels.editingMessage,
+  labels.unsupported,
+]);
+const LOADED_TEXT_ATTACHMENT_FALLBACK_LABELS = VISION_READINESS_MESSAGES.flatMap((labels) => [
+  labels.textOnly,
+  labels.missingProjector,
+  labels.ambiguousProjector,
+  labels.failed,
+  labels.unsupported,
+]);
 const PREPARED_ASSISTANT_RESPONSE_ERROR_LABELS = [
   "Action failed",
   "Something went wrong",

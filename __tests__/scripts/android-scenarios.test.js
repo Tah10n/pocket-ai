@@ -3992,6 +3992,16 @@ describe('android-scenarios pack selection', () => {
     }
   });
 
+  it('does not count localized vision fallback messages as model answers', () => {
+    const locales = [require('../../src/i18n/locales/en.json'), require('../../src/i18n/locales/ru.json')];
+    for (const locale of locales) {
+      for (const [key, message] of Object.entries(locale.chat.visionReadiness)) {
+        if (key === 'ready') continue;
+        expect(isPreparedAssistantResponseLabel(message, 'Describe prepared image 123')).toBe(false);
+      }
+    }
+  });
+
   it('does not treat generic status or error labels as a prepared assistant response', () => {
     expect(isPreparedAssistantResponseLabel('Thinking...', 'Describe prepared image 123')).toBe(false);
     expect(isPreparedAssistantResponseLabel('Response failed', 'Describe prepared image 123')).toBe(false);

@@ -164,6 +164,50 @@ describe('i18n locale parity', () => {
     });
   });
 
+  it('preserves interpolation fields across translations and Russian plural forms', () => {
+    const fields = (value: unknown) => (
+      [...String(value).matchAll(/\{\{\s*([^}]+?)\s*\}\}/g)].map(match => match[1]).sort()
+    );
+    const mismatches = [];
+    for (const key of flattenKeys(ruLocale)) {
+      const { baseKey, pluralCategory } = splitPluralKey(key);
+      const englishKey = pluralCategory === 'few' || pluralCategory === 'many' ? `${baseKey}_other` : key;
+      const expected = fields(getNestedValue(enLocale, englishKey));
+      const actual = fields(getNestedValue(ruLocale, key));
+      if (expected.join('|') !== actual.join('|')) mismatches.push({ key, expected, actual });
+    }
+    expect(mismatches).toEqual([]);
+  });
+
+  it('shows Russian download, access and generation controls with real values', async () => {
+    const i18n = await createI18n('ru');
+    expect(i18n.t('settings.huggingFaceTokenInputLabel')).toBe('Токен доступа');
+    expect(i18n.t('tts.openModels')).toContain('кодек');
+    expect(i18n.t('tts.errors.codec_incompatible')).toMatch(/кодек/iu);
+    expect(i18n.t('chat.modelControls.runtimeLoadedValue', { contextSize: 4096, gpuLayers: 8 }))
+      .toMatch(/4096.*слоёв на GPU.*8/);
+    expect(i18n.t('comparison.states.cancelling')).toMatch(/останавлив/iu);
+  });
+
+  it('places the download unit before the size, including unavailable sizes', async () => {
+    for (const lng of ['ru', 'en'] as const) {
+      const i18n = await createI18n(lng);
+      for (const bytes of [0, 1, 2, 4, 1024, i18n.t('resources.unknownSize')]) {
+        const message = i18n.t('resources.downloadBytes', { bytes });
+        expect(message).toContain(lng === 'ru' ? 'байт' : 'bytes');
+        expect(message.endsWith(String(bytes))).toBe(true);
+      }
+    }
+  });
+
+  it('uses the genitive after the Russian upper bound on draft token counts', async () => {
+    const i18n = await createI18n('ru');
+    for (const count of [1, 2, 5, 11, 21, 22]) {
+      const ending = count === 1 || count === 21 ? 'чернового токена' : 'черновых токенов';
+      expect(i18n.t('models.mtp.maxDraftTokens', { count })).toBe(`До ${count} ${ending}`);
+    }
+  });
+
   it('covers all multimodal readiness explanation keys in both locales', () => {
     const en = loadJson(path.resolve(__dirname, '../../src/i18n/locales/en.json'));
     const ru = loadJson(path.resolve(__dirname, '../../src/i18n/locales/ru.json'));

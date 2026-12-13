@@ -3269,6 +3269,61 @@ describe('ChatScreen', () => {
     }
   });
 
+  it.each(['standard', 'glass'])('tracks Gboard resizing without blur or a window resize in %s', theme => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(jest.fn());
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 411, 914, 0, 0);
+    });
+    const setHidden = jest.fn();
+    try {
+      const view = render(
+        <ChatTabBarVisibilityContext.Provider value={setHidden}>
+          {theme === 'glass' ? (
+            <StaticThemeProvider themeId="glass" resolvedMode="light"><ChatScreen /></StaticThemeProvider>
+          ) : <ChatScreen />}
+        </ChatTabBarVisibilityContext.Provider>,
+      );
+      const update = observe.mock.calls[0][1];
+      const offset = () => theme === 'glass'
+        ? StyleSheet.flatten(view.getByTestId('chat-keyboard-avoiding-view').props.style).bottom
+        : view.getByTestId('chat-android-keyboard-spacer').props.style.height;
+      for (const top of [578, 508, 493, 578]) {
+        act(() => update(top));
+        expect(offset()).toBe(914 - top);
+      }
+      expect(setHidden.mock.calls).toEqual([[true]]);
+
+      // A layout change can supersede a pending measure even when the IME edge stays put.
+      const layout = () => fireEvent(view.getByTestId('chat-android-keyboard-viewport'), 'layout', {
+        nativeEvent: { layout: { height: 884, width: 411, x: 0, y: 0 } },
+      });
+      let delayed!: () => void;
+      measure.mockImplementationOnce(callback => {
+        delayed = () => callback(0, 0, 411, 914, 0, 0);
+      });
+      act(() => update(493));
+      measure.mockImplementationOnce(callback => callback(0, 0, 411, 884, 0, 0));
+      layout();
+      expect(offset()).toBe(391);
+      act(delayed);
+      expect(offset()).toBe(391);
+      measure.mockImplementationOnce(callback => {
+        delayed = () => callback(0, 0, 411, 914, 0, 0);
+      });
+      act(() => update(578));
+      act(() => update(null));
+      act(delayed);
+      expect(view.queryByTestId('chat-android-keyboard-spacer')).toBeNull();
+      expect(setHidden.mock.calls).toEqual([[true], [false]]);
+      view.unmount();
+    } finally {
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
+      measure.mockRestore();
+      observe.mockRestore();
+    }
+  });
+
   it('compensates only the portion of the Android keyboard that still overlaps the resized viewport', () => {
     expect(getAndroidKeyboardOverlapCompensation({
       baseWindowHeight: 2400,
@@ -3290,26 +3345,26 @@ describe('ChatScreen', () => {
   it('keeps enough spacer to lift the composer above the keyboard when resize alone is not enough', () => {
     expect(getAndroidKeyboardSpacerHeight({
       viewportCompensation: 20,
-      composerBottomY: 2190,
+      viewportBottomY: 2190,
       keyboardTopY: 2140,
     })).toBe(50);
   });
 
-  it('reduces an overestimated Android keyboard spacer after measuring the composer gap', () => {
+  it('reduces an overestimated Android keyboard spacer after measuring the viewport', () => {
     expect(getAndroidKeyboardSpacerHeight({
       viewportCompensation: 240,
       currentSpacerHeight: 240,
-      composerBottomY: 1900,
+      viewportBottomY: 2140,
       keyboardTopY: 2140,
       gap: 12,
     })).toBe(12);
   });
 
-  it('keeps the current Android keyboard spacer while composer coordinates are missing', () => {
+  it('keeps the current Android keyboard spacer while viewport coordinates are missing', () => {
     expect(getAndroidKeyboardSpacerHeight({
       viewportCompensation: 20,
       currentSpacerHeight: 72,
-      composerBottomY: null,
+      viewportBottomY: null,
       keyboardTopY: null,
       gap: 12,
     })).toBe(72);
@@ -3319,7 +3374,7 @@ describe('ChatScreen', () => {
     expect(getAndroidKeyboardSpacerHeight({
       viewportCompensation: 20,
       currentSpacerHeight: 48,
-      composerBottomY: 2128.25,
+      viewportBottomY: 2176.25,
       keyboardTopY: 2140,
       gap: 12,
     })).toBe(48);
@@ -3366,7 +3421,7 @@ describe('ChatScreen', () => {
         }
       });
       resizeWindow(736);
-      bottom = 493;
+      bottom = 716;
       resizeWindow(716);
       expect(spacer()).toBe(183);
       act(delayed);
@@ -3391,7 +3446,7 @@ describe('ChatScreen', () => {
     const stop = jest.fn();
     const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(stop);
     const keyboard = jest.spyOn(Keyboard, 'addListener');
-    let bottom = 504;
+    const bottom = 504;
     const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
       callback(0, 0, 360, 56, 0, bottom - 56);
     });
@@ -3402,7 +3457,6 @@ describe('ChatScreen', () => {
       // The root starts 300 dp below the display origin. The IME starts at screen y=533.
       act(() => update(533 - 300));
       expect(spacer()).toBe(271);
-      bottom = 233;
       act(() => update(193));
       expect(spacer()).toBe(311);
       act(() => {
@@ -3451,7 +3505,7 @@ describe('ChatScreen', () => {
   it('does not add an extra gap when Android already resized to the keyboard', () => {
     expect(getAndroidKeyboardSpacerHeight({
       viewportCompensation: 0,
-      composerBottomY: 533,
+      viewportBottomY: 533,
       keyboardTopY: 533,
     })).toBe(0);
     expect(getAndroidFloatingComposerBottomOffset({

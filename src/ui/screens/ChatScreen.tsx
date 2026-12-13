@@ -526,24 +526,27 @@ export function getAndroidKeyboardOverlapCompensation({
 export function getAndroidKeyboardSpacerHeight({
     viewportCompensation,
     currentSpacerHeight = 0,
-    composerBottomY,
+    viewportBottomY,
     keyboardTopY,
     gap = screenLayoutMetrics.keyboardComposerGap,
 }: {
     viewportCompensation: number;
     currentSpacerHeight?: number;
-    composerBottomY?: number | null;
+    viewportBottomY?: number | null;
     keyboardTopY?: number | null;
     gap?: number;
 }) {
-    if (typeof composerBottomY === 'number' && typeof keyboardTopY === 'number') {
-        const measuredDelta = composerBottomY + gap - keyboardTopY;
+    if (typeof viewportBottomY === 'number' && Number.isFinite(viewportBottomY)
+        && typeof keyboardTopY === 'number' && Number.isFinite(keyboardTopY)) {
+        // Both edges are in React root coordinates. The viewport never includes
+        // a translation from a previously committed composer offset.
+        const overlap = Math.max(0, viewportBottomY + gap - keyboardTopY);
 
-        if (Math.abs(measuredDelta) < KEYBOARD_SPACER_SETTLE_EPSILON) {
+        if (Math.abs(overlap - currentSpacerHeight) < KEYBOARD_SPACER_SETTLE_EPSILON) {
             return Math.max(0, currentSpacerHeight);
         }
 
-        return Math.max(0, currentSpacerHeight + measuredDelta);
+        return overlap;
     }
 
     return Math.max(viewportCompensation, currentSpacerHeight);
@@ -1370,8 +1373,7 @@ const ChatScreenContent = () => {
     const isKeyboardVisibleRef = useRef(false);
     const androidKeyboardMetricsRef = useRef<AndroidKeyboardMetrics | null>(null);
     const refreshKeyboardInsetsRef = useRef<(() => void) | null>(null);
-    const androidKeyboardInsetRef = useRef(0);
-    const composerContainerRef = useRef<View | null>(null);
+    const keyboardViewportRef = useRef<View | null>(null);
     const warmupContentBlurTargetRef = useRef<View | null>(null);
     const isUserInteractingRef = useRef(false);
     const isListTouchingRef = useRef(false);
@@ -2658,17 +2660,6 @@ const ChatScreenContent = () => {
         scheduleScrollToLatestMessage(false, hasForcedFollowPass);
     };
 
-    const setAndroidKeyboardInsetValue = useCallback((nextInset: number) => {
-        const normalizedInset = Math.max(0, nextInset);
-        setAndroidKeyboardInset((currentValue) => (
-            Math.abs(currentValue - normalizedInset) < 1 ? currentValue : normalizedInset
-        ));
-    }, []);
-
-    useEffect(() => {
-        androidKeyboardInsetRef.current = androidKeyboardInset;
-    }, [androidKeyboardInset]);
-
     const resetAndroidKeyboardState = useCallback(() => {
         if (Platform.OS !== 'android') {
             return;
@@ -2681,24 +2672,22 @@ const ChatScreenContent = () => {
 
         isKeyboardVisibleRef.current = false;
         androidKeyboardMetricsRef.current = null;
-        androidKeyboardInsetRef.current = 0;
         setIsAndroidKeyboardVisible(false);
-        setAndroidKeyboardInsetValue(0);
+        setAndroidKeyboardInset(0);
         baseWindowHeightRef.current = Dimensions.get('window').height;
-    }, [setAndroidKeyboardInsetValue]);
+    }, []);
 
     const updateAndroidKeyboardInsetFromLayout = useCallback(() => {
         if (Platform.OS !== 'android') {
             return;
         }
 
-        const keyboardMetrics = androidKeyboardMetricsRef.current;
-        const composerContainer = composerContainerRef.current;
+        if (!androidKeyboardMetricsRef.current) return;
 
-        if (!keyboardMetrics) {
-            setAndroidKeyboardInsetValue(0);
-            return;
-        }
+        // Each layout or IME change supersedes outstanding async measure callbacks.
+        const keyboardMetrics = { ...androidKeyboardMetricsRef.current };
+        androidKeyboardMetricsRef.current = keyboardMetrics;
+        const viewport = keyboardViewportRef.current;
 
         const viewportCompensation = 'rootTop' in keyboardMetrics ? 0 : getAndroidKeyboardOverlapCompensation({
             baseWindowHeight: baseWindowHeightRef.current,
@@ -2707,8 +2696,8 @@ const ChatScreenContent = () => {
             coveredBottomInset: tabBarHeight,
         });
 
-        if (!composerContainer || typeof composerContainer.measure !== 'function') {
-            setAndroidKeyboardInsetValue(viewportCompensation);
+        if (!viewport || typeof viewport.measure !== 'function') {
+            setAndroidKeyboardInset(viewportCompensation);
             return;
         }
 
@@ -2719,7 +2708,7 @@ const ChatScreenContent = () => {
         keyboardMeasureFrameRef.current = requestAnimationFrame(() => {
             keyboardMeasureFrameRef.current = null;
 
-            composerContainer.measure((_x, _y, _width, height, _pageX, pageY) => {
+            viewport.measure((_x, _y, _width, height, _pageX, pageY) => {
                 if (!isAndroidKeyboardMeasurementCurrent({
                     isKeyboardVisible: isKeyboardVisibleRef.current,
                     activeMetrics: androidKeyboardMetricsRef.current,
@@ -2728,31 +2717,28 @@ const ChatScreenContent = () => {
                     return;
                 }
 
-                setAndroidKeyboardInsetValue(getAndroidKeyboardSpacerHeight({
+                const keyboardTopY = 'rootTop' in keyboardMetrics ? keyboardMetrics.rootTop : getAndroidKeyboardTopY({
+                    screenHeight: Dimensions.get('screen').height,
+                    keyboardHeight: keyboardMetrics.height,
+                    reportedScreenY: keyboardMetrics.reportedScreenY,
+                    bottomInset: Number(Platform.Version) >= 30 ? systemBottomInset : 0,
+                });
+                setAndroidKeyboardInset(currentSpacerHeight => getAndroidKeyboardSpacerHeight({
                     viewportCompensation,
-                    currentSpacerHeight: androidKeyboardInsetRef.current,
-                    composerBottomY: pageY + height,
-                    keyboardTopY: 'rootTop' in keyboardMetrics ? keyboardMetrics.rootTop : getAndroidKeyboardTopY({
-                        screenHeight: Dimensions.get('screen').height,
-                        keyboardHeight: keyboardMetrics.height,
-                        reportedScreenY: keyboardMetrics.reportedScreenY,
-                        bottomInset: Number(Platform.Version) >= 30 ? systemBottomInset : 0,
-                    }),
+                    currentSpacerHeight,
+                    viewportBottomY: pageY + height,
+                    keyboardTopY,
                 }));
             });
         });
-    }, [setAndroidKeyboardInsetValue, systemBottomInset, tabBarHeight]);
+    }, [systemBottomInset, tabBarHeight]);
 
     const handleComposerContainerLayout = useCallback((event: LayoutChangeEvent) => {
         const nextHeight = event.nativeEvent.layout.height;
         setComposerContainerHeight((currentValue) => (
             Math.abs(currentValue - nextHeight) < 1 ? currentValue : nextHeight
         ));
-
-        if (isKeyboardVisibleRef.current) {
-            updateAndroidKeyboardInsetFromLayout();
-        }
-    }, [updateAndroidKeyboardInsetFromLayout]);
+    }, []);
 
     const handleAttachDocuments = useCallback(async () => {
         if (Platform.OS !== 'android') {
@@ -3352,10 +3338,6 @@ const ChatScreenContent = () => {
                 return;
             }
 
-            // Invalidate any measurement scheduled before this resize.
-            if (androidKeyboardMetricsRef.current) {
-                androidKeyboardMetricsRef.current = { ...androidKeyboardMetricsRef.current };
-            }
             updateAndroidKeyboardInsetFromLayout();
         });
 
@@ -3375,11 +3357,11 @@ const ChatScreenContent = () => {
             if (top === null) resetAndroidKeyboardState();
             else showKeyboard({ rootTop: top });
         };
-        let stopObserving = observeAndroidKeyboardInsets(composerContainerRef.current, onKeyboardInsets);
+        let stopObserving = observeAndroidKeyboardInsets(keyboardViewportRef.current, onKeyboardInsets);
         refreshKeyboardInsetsRef.current = () => {
             stopObserving?.();
             hasNativeSnapshot = false;
-            stopObserving = observeAndroidKeyboardInsets(composerContainerRef.current, onKeyboardInsets);
+            stopObserving = observeAndroidKeyboardInsets(keyboardViewportRef.current, onKeyboardInsets);
         };
         const keyboardShowSubscription = Keyboard.addListener('keyboardDidShow', ({ endCoordinates }: KeyboardEvent) => {
             if (!hasNativeSnapshot) {
@@ -3539,6 +3521,17 @@ const ChatScreenContent = () => {
 
     return (
         <>
+            {Platform.OS === 'android' ? (
+                <View
+                    ref={keyboardViewportRef}
+                    testID="chat-android-keyboard-viewport"
+                    style={StyleSheet.absoluteFill}
+                    pointerEvents="none"
+                    accessible={false}
+                    collapsable={false}
+                    onLayout={updateAndroidKeyboardInsetFromLayout}
+                />
+            ) : null}
             <ChatHeader
                 androidContentBlurTargetRef={warmupContentBlurTargetRef}
                 title={headerTitle}
@@ -3955,11 +3948,7 @@ const ChatScreenContent = () => {
                         testID="chat-keyboard-avoiding-view"
                         style={androidComposerContainerStyle}
                     >
-                        <View
-                            ref={composerContainerRef}
-                            collapsable={false}
-                            onLayout={handleComposerContainerLayout}
-                        >
+                        <View onLayout={handleComposerContainerLayout}>
                             <ChatInputBar
                                 draft={composerDraft}
                                 onDraftChange={setComposerDraft}

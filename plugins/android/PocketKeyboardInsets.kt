@@ -15,10 +15,12 @@ import java.lang.ref.WeakReference
 /** Observe the chat window without replacing any insets listeners owned by React Native. */
 class PocketKeyboardInsets(context: ReactApplicationContext) :
     ReactContextBaseJavaModule(context),
-    ViewTreeObserver.OnGlobalLayoutListener, View.OnAttachStateChangeListener {
+    ViewTreeObserver.OnGlobalLayoutListener, ViewTreeObserver.OnPreDrawListener,
+    View.OnAttachStateChangeListener {
   private var anchor: WeakReference<View>? = null
   private var session = 0
   private var previousTop: Double? = null
+  private var imeVisible = false
   private val location = IntArray(2)
 
   override fun getName() = "PocketKeyboardInsets"
@@ -42,24 +44,41 @@ class PocketKeyboardInsets(context: ReactApplicationContext) :
 
   override fun onViewAttachedToWindow(view: View) {
     view.viewTreeObserver.addOnGlobalLayoutListener(this)
-    onGlobalLayout()
+    view.viewTreeObserver.addOnPreDrawListener(this)
+    updateKeyboardTop()
   }
 
   override fun onViewDetachedFromWindow(view: View) {
     val observer = view.viewTreeObserver
-    if (observer.isAlive) observer.removeOnGlobalLayoutListener(this)
+    if (observer.isAlive) {
+      observer.removeOnGlobalLayoutListener(this)
+      observer.removeOnPreDrawListener(this)
+    }
+    imeVisible = false
     previousTop = null
   }
 
-  override fun onGlobalLayout() {
+  override fun onGlobalLayout() = updateKeyboardTop()
+
+  override fun onPreDraw(): Boolean {
+    // Gboard can resize an open IME without laying out the chat window again.
+    // Follow floating keyboards too. They can dock without another show event.
+    if (imeVisible || previousTop == null) updateKeyboardTop()
+    return true
+  }
+
+  private fun updateKeyboardTop() {
     val view = anchor?.get() ?: return
-    val root = RootViewUtil.getRootView(view) as? View ?: return
-    val decor = root.rootView
-    if (!view.isAttachedToWindow || root.height <= 0 || decor.height <= 0) return
+    if (!view.isAttachedToWindow) return
+    val decor = view.rootView
+    if (decor.height <= 0) return
     val insets = ViewCompat.getRootWindowInsets(decor) ?: return
     val ime = WindowInsetsCompat.Type.ime()
+    imeVisible = insets.isVisible(ime)
     val bottom = insets.getInsets(ime).bottom
-    val top = if (insets.isVisible(ime) && bottom > 0) {
+    val top = if (imeVisible && bottom > 0) {
+      val root = RootViewUtil.getRootView(view) as? View ?: return
+      if (root.height <= 0) return
       // measure().pageY is relative to the React root. Both locations below
       // are in this window, even if it occupies the lower half of the display.
       decor.getLocationInWindow(location)
@@ -89,6 +108,7 @@ class PocketKeyboardInsets(context: ReactApplicationContext) :
       if (view.isAttachedToWindow) onViewDetachedFromWindow(view)
     }
     anchor = null
+    imeVisible = false
     previousTop = null
   }
 

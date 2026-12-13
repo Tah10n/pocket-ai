@@ -14,6 +14,14 @@ describe('SystemMetrics config plugins', () => {
     expect(source).not.toContain('setOnApplyWindowInsetsListener');
   });
 
+  it('observes keyboard frame changes between layouts without taking over window listeners', () => {
+    const source = withAndroidSystemMetrics._internal.createKeyboardInsetsSource('com.example.app');
+    expect(source).toContain('addOnPreDrawListener(this)');
+    expect(source).toContain('removeOnPreDrawListener(this)');
+    expect(source).toContain('imeVisible = insets.isVisible(ime)');
+    expect(source).toMatch(/override fun onPreDraw\(\): Boolean \{[^}]*updateKeyboardTop\(\)[^}]*return true/);
+  });
+
   it('generates Android metrics code with budgetable total memory and separate advertised memory', () => {
     const source = withAndroidSystemMetrics._internal.createSystemMetricsModuleSource('com.example.app');
 

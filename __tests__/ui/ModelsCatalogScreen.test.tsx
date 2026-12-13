@@ -116,7 +116,7 @@ jest.mock('../../src/components/models/ModelsList', () => {
   const mockReact = require('react');
   const { Pressable, Text, View } = require('react-native');
   return {
-    ModelsList: ({ activeTab, androidContentBlurTargetRef, catalogContentTopOffset, catalogScrollSnapshotRef, renderContentContainer, searchQuery, searchSessionKey }: any) => {
+    ModelsList: ({ activeTab, androidContentBlurTargetRef, catalogContentTopOffset, catalogScrollSnapshotRef, onOpenFeatureSettings, renderContentContainer, searchQuery, searchSessionKey }: any) => {
       const state = `${activeTab}:${searchQuery}:${searchSessionKey}`;
       mockModelsListStates.push(state);
       mockModelsListScrollSnapshotRefs.push(catalogScrollSnapshotRef);
@@ -134,6 +134,11 @@ jest.mock('../../src/components/models/ModelsList', () => {
           { testID: 'stale-remote-model', onPress: mockOpenStaleRemoteModel },
           mockReact.createElement(Text, null, 'Open stale remote model'),
         ),
+        ...['document-search', 'speech'].map(feature => mockReact.createElement(
+          Pressable,
+          { key: feature, testID: `settings-${feature}`, onPress: () => onOpenFeatureSettings(`/${feature}`) },
+          mockReact.createElement(Text, null, feature),
+        )),
       );
 
       return mockReact.createElement(
@@ -233,6 +238,13 @@ describe('ModelsCatalogScreen', () => {
     expect(mockPush).toHaveBeenCalledWith('/storage');
   });
 
+  it.each(['document-search', 'speech'])('opens %s settings from the current list', feature => {
+    const { getByTestId } = render(<ModelsCatalogScreen />);
+    fireEvent.press(getByTestId(`settings-${feature}`));
+    expect(mockPush).toHaveBeenCalledTimes(1);
+    expect(mockPush).toHaveBeenCalledWith(`/${feature}`);
+  });
+
   it('keeps Android catalog overlays at screen level instead of inside their blur target', () => {
     const { getByTestId } = render(<ModelsCatalogScreen />);
 
@@ -280,6 +292,8 @@ describe('ModelsCatalogScreen', () => {
 
     fireEvent.press(getByTestId('stale-models-filter', { includeHiddenElements: true }));
     fireEvent.press(getByTestId('stale-remote-model', { includeHiddenElements: true }));
+    fireEvent.press(getByTestId('settings-speech', { includeHiddenElements: true }));
+    expect(mockPush).not.toHaveBeenCalled();
     expect(mockChangeStaleFilters).not.toHaveBeenCalled();
     expect(mockOpenStaleRemoteModel).not.toHaveBeenCalled();
 

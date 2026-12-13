@@ -184,9 +184,6 @@ export const ModelsCatalogScreen = () => {
   const handleOpenStorage = useCallback(() => {
     router.push('/storage');
   }, [router]);
-  const handleOpenFeatureSettings = useCallback((path: '/document-search' | '/speech') => {
-    router.push(path);
-  }, [router]);
   const handleControlsContentOffsetChange = useCallback((offset: number) => {
     setCatalogContentTopOffset((current) => (
       Math.abs(current - offset) < 0.5 ? current : offset
@@ -222,7 +219,7 @@ export const ModelsCatalogScreen = () => {
         />
         <DeferredModelsList
           activeTab={deferredCatalogRenderSnapshot.activeTab}
-          onOpenFeatureSettings={handleOpenFeatureSettings}
+          onOpenFeatureSettings={router.push}
           searchQuery={deferredCatalogRenderSnapshot.searchQuery}
           searchSessionKey={deferredCatalogRenderSnapshot.searchSessionKey}
           androidContentBlurTargetRef={catalogContentBlurTargetRef}

@@ -87,11 +87,9 @@ function TriggerButton({
         tone: isOpen ? 'primary' : 'neutral',
       }}
       shape="full"
-      className={joinClassNames(
-        'h-9 min-w-0 flex-1 rounded-full active:opacity-80',
-      )}
+      className="min-h-9 min-w-0 flex-1 justify-center rounded-full active:opacity-80"
     >
-      <Box className="h-full w-full flex-row items-center gap-1.5 px-2.5">
+      <Box className="w-full flex-row items-center gap-1.5 px-2.5 py-1">
         <Box className="min-w-0 flex-1 flex-row items-center gap-2">
           <MaterialSymbols
             name={iconName}
@@ -99,12 +97,12 @@ function TriggerButton({
             colorRole={isOpen ? 'accent' : 'tertiary'}
           />
 
-          <Text colorRole="primary" numberOfLines={1} className="min-w-0 flex-1 font-semibold text-sm  ">
+          <Text colorRole="primary" className="min-w-0 flex-1 font-semibold text-sm">
             {summary ?? label}
           </Text>
         </Box>
 
-        <Box className="ml-1.5 flex-row items-center gap-1.5">
+        <Box className="flex-row items-center gap-1.5">
           {badge ? (
             <ScreenBadge tone="accent" size="micro">
               {badge}

@@ -702,11 +702,11 @@ const SettingsScreenContent = () => {
                                         const binding = settings.auxiliaryModels?.[role];
                                         const modelId = (role === 'tts' ? getAuxiliarySelection(role)?.id : undefined) ?? binding?.modelId;
                                         return <Box key={role} className="gap-2">
-                                            <Text colorRole="primary" testID={`settings-resource-${role}`}>{t(`resources.roles.${role}`)}: {modelId ?? t('resources.notSelected')}</Text>
+                                            <Text colorRole="primary" testID={`settings-resource-${role}`}>{t(`resources.roles.${role}`)}: {modelId ?? t('resources.modelNotSelected')}</Text>
                                             <Button size="sm" action="secondary" testID={`settings-resource-details-${role}`} onPress={() => {
                                                 if (modelId) router.push({ pathname: '/model-details', params: { modelId } });
                                                 else router.push('/(tabs)/models');
-                                            }}><ButtonText>{t(modelId ? 'models.details' : 'resources.select')}</ButtonText></Button>
+                                            }}><ButtonText>{t(modelId ? 'models.details' : 'home.chooseModel')}</ButtonText></Button>
                                         </Box>;
                                     })}
                                     <Text colorRole="secondary">{t('resources.futureFunctions')}</Text>

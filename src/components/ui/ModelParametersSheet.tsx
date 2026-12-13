@@ -663,14 +663,14 @@ export function ModelParametersSheet({
     }
 
     const rounded = tokensPerSec >= 10 ? tokensPerSec.toFixed(0) : tokensPerSec.toFixed(1);
-    return `${rounded} tok/s`;
+    return t('chat.modelControls.tokenSpeedShort', { value: rounded });
   };
   const formatAutotuneCandidateMs = (value: number | undefined) => {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
       return '—';
     }
 
-    return `${Math.round(value)} ms`;
+    return t('chat.modelControls.millisecondsShort', { value: Math.round(value) });
   };
   const formatAutotuneCandidateBackendLabel = (mode: string | undefined) => {
     if (mode === 'cpu') {
@@ -1240,7 +1240,7 @@ export function ModelParametersSheet({
                   <SliderRow
                     label={t('chat.modelControls.maxTokens')}
                     description={t('chat.modelControls.maxTokensDescription')}
-                    valueLabel={`${Math.round(params.maxTokens)} tok`}
+                    valueLabel={t('chat.modelControls.tokenCountShort', { value: Math.round(params.maxTokens) })}
                     minLabel={`${maxTokensFloor}`}
                     maxLabel={`${maxTokensCeiling}`}
                     minimumValue={maxTokensFloor}
@@ -1776,7 +1776,7 @@ export function ModelParametersSheet({
                     <SliderRow
                       label={t('chat.modelControls.contextWindow')}
                       description={t('chat.modelControls.contextWindowDescription')}
-                      valueLabel={`${Math.round(displayedContextSize)} tok`}
+                      valueLabel={t('chat.modelControls.tokenCountShort', { value: Math.round(displayedContextSize) })}
                       minLabel="512"
                       maxLabel={`${resolvedContextWindowCeiling}`}
                       minimumValue={MIN_CONTEXT_WINDOW_TOKENS}

@@ -246,11 +246,14 @@ describe('catalog sort selection smoke', () => {
     `);
   }
 
-  it('selects two distinct options with visible taps and observes the updated summary after each', async () => {
-    let selected = 'Most popular';
+  it.each([
+    ['en', require('../../src/i18n/locales/en.json').models],
+    ['ru', require('../../src/i18n/locales/ru.json').models],
+  ])('selects two distinct options and observes both updated summaries in %s', async (_language, labels) => {
+    let selected = labels.sortMostPopular;
     const tapVisibleResource = jest.fn(async (_ctx, resourceId) => {
-      if (resourceId === 'sort-option-downloads') selected = 'Most downloaded';
-      if (resourceId === 'sort-option-likes') selected = 'Most popular';
+      if (resourceId === 'sort-option-downloads') selected = labels.sortMostDownloaded;
+      if (resourceId === 'sort-option-likes') selected = labels.sortMostPopular;
     });
     const createSnapshot = jest.fn(() => sortSnapshot(selected));
     const ctx = { serial: 'device-1' };

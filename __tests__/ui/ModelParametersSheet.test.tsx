@@ -2,6 +2,7 @@ import React from 'react';
 import { StyleSheet, useWindowDimensions } from 'react-native';
 import { fireEvent, render } from '@testing-library/react-native';
 import { ModelParametersSheet } from '../../src/components/ui/ModelParametersSheet';
+import russian from '../../src/i18n/locales/ru.json';
 import { getNativeBottomSafeAreaInset, getNativeSafeAreaInset } from '../../src/utils/safeArea';
 import { motionTokens, screenLayoutMetrics } from '../../src/utils/themeTokens';
 
@@ -56,6 +57,7 @@ jest.mock('../../src/services/GpuInfoService', () => ({
 }));
 
 const reactI18nextMock = jest.requireMock('react-i18next') as {
+  __setMockLanguage: (language: string) => void;
   __setTranslationOverride: (key: string, value: string, nextLanguage?: string) => void;
   __resetTranslations: () => void;
 };
@@ -127,6 +129,13 @@ function renderSheet(overrides: Partial<React.ComponentProps<typeof ModelParamet
   );
 }
 
+function setRussianUnitsForTest() {
+  reactI18nextMock.__setMockLanguage('ru');
+  for (const unit of ['tokenCountShort', 'tokenSpeedShort', 'millisecondsShort'] as const) {
+    reactI18nextMock.__setTranslationOverride(`chat.modelControls.${unit}`, russian.chat.modelControls[unit], 'ru');
+  }
+}
+
 describe('ModelParametersSheet', () => {
   beforeEach(() => {
     mockSafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -144,6 +153,7 @@ describe('ModelParametersSheet', () => {
     reactI18nextMock.__setTranslationOverride('chat.modelControls.reasoningUnsupported', 'Reasoning unavailable');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.reasoningRequired', 'Reasoning required');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.gpuLayersValue', 'GPU {{count}}');
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.tokenCountShort', '{{value}} tok');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.gpuLayersDisabledDescription', 'GPU layers disabled on CPU');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.runtimeLoadedValue', 'Loaded context {{contextSize}} gpu {{gpuLayers}}');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.backendBenchmarkProgressLoading', 'Loading {{backend}} {{index}}/{{total}}');
@@ -402,6 +412,14 @@ describe('ModelParametersSheet', () => {
     expect(screen.queryByText('GPU 20')).toBeNull();
   });
 
+  it('uses the same localized token unit for output and loaded context limits', () => {
+    setRussianUnitsForTest();
+    const screen = renderSheet({ loadedContextSize: 2048, loadedGpuLayers: 3, showApplyReload: false });
+
+    expect(screen.getByText('512 ток.')).toBeTruthy();
+    expect(screen.getByText('2048 ток.')).toBeTruthy();
+  });
+
   it('bounds the scroll area so load controls and the apply footer remain reachable', () => {
     const screen = renderSheet({
       showApplyReload: true,
@@ -627,6 +645,7 @@ describe('ModelParametersSheet', () => {
   });
 
   it('shows cancelled autotune results and runs autotune when requested', () => {
+    setRussianUnitsForTest();
     const onRunAutotune = jest.fn();
     const screen = renderSheet({
       canRunAutotune: true,
@@ -651,6 +670,7 @@ describe('ModelParametersSheet', () => {
 
     expect(screen.getByText('chat.modelControls.backendBenchmarkCancelledNote')).toBeTruthy();
     expect(screen.getByText('chat.modelControls.backendBenchmarkResultsTitle')).toBeTruthy();
+    expect(screen.getByText(/25 ток\/с.*123 мс.*456 мс/)).toBeTruthy();
     expect(screen.getByTestId('backend-benchmark-run-button').props.hitSlop)
       .toMatchObject({ top: 4, right: 4, bottom: 4, left: 4 });
 

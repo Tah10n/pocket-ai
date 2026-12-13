@@ -237,7 +237,8 @@ describe('SettingsScreen', () => {
 
   it('shows and opens the resolved automatic TTS model after registry updates', async () => {
     const view = await renderScreen();
-    expect(view.getByTestId('settings-resource-tts')).toHaveTextContent('resources.roles.tts: resources.notSelected');
+    expect(view.getByTestId('settings-resource-tts')).toHaveTextContent('resources.roles.tts: resources.modelNotSelected');
+    expect(view.getByTestId('settings-resource-details-tts')).toHaveTextContent('home.chooseModel');
     act(() => {
       mockResolvedTtsModel = { id: 'tts/preferred-installed' };
       mockModelsListeners.forEach(listener => listener());
@@ -249,7 +250,7 @@ describe('SettingsScreen', () => {
       mockResolvedTtsModel = undefined;
       mockModelsListeners.forEach(listener => listener());
     });
-    expect(view.getByTestId('settings-resource-tts')).toHaveTextContent('resources.roles.tts: resources.notSelected');
+    expect(view.getByTestId('settings-resource-tts')).toHaveTextContent('resources.roles.tts: resources.modelNotSelected');
     fireEvent.press(view.getByTestId('settings-resource-details-tts'));
     expect(mockPush).toHaveBeenLastCalledWith('/(tabs)/models');
     view.unmount();

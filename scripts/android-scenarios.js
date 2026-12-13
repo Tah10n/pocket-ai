@@ -318,10 +318,11 @@ const REMOVE_ATTACHMENT_LABELS = [
   "Remove attached image 1 of 1",
   "Удалить прикрепленное изображение 1 из 1",
 ];
-const VISION_READINESS_MESSAGES = [
-  require("../src/i18n/locales/en.json").chat.visionReadiness,
-  require("../src/i18n/locales/ru.json").chat.visionReadiness,
+const ANDROID_UI_LOCALES = [
+  require("../src/i18n/locales/en.json"),
+  require("../src/i18n/locales/ru.json"),
 ];
+const VISION_READINESS_MESSAGES = ANDROID_UI_LOCALES.map((locale) => locale.chat.visionReadiness);
 const IMAGE_ATTACHMENT_TEXT_ONLY_FALLBACK_LABELS = VISION_READINESS_MESSAGES.flatMap((labels) => [
   labels.textOnly,
   labels.missingProjector,
@@ -453,8 +454,8 @@ const MODELS_FILTER_SIZE_LARGE_LABELS = ["> 5 GB", "> 5 ГБ"];
 const MODELS_FILTER_NO_TOKEN_REQUIRED_LABELS = ["No token required", "Без токена"];
 const MODELS_FILTER_CLEAR_LABELS = ["Clear", "Очистить"];
 const CLEAR_FILTERS_LABELS = ["Clear filters", "Очистить фильтры"];
-const MOST_DOWNLOADED_LABELS = ["Most downloaded", "Самые скачиваемые"];
-const MOST_POPULAR_LABELS = ["Most popular", "Самые популярные"];
+const MOST_DOWNLOADED_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.models.sortMostDownloaded);
+const MOST_POPULAR_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.models.sortMostPopular);
 const SETTINGS_TAB_LABELS = ["Settings", "Настройки"];
 const SETTINGS_TITLE_LABELS = ["Settings", "Настройки"];
 const THEME_STYLE_LABELS = ["Visual Style", "Визуальный стиль"];
@@ -483,7 +484,7 @@ const PERFORMANCE_COPY_TRACE_LABELS = ["Copy trace", "Копировать тр�
 const PERFORMANCE_DUMP_TO_LOGCAT_LABELS = ["Dump to logcat", "Выгрузить в logcat"];
 const PERFORMANCE_ENABLE_INSTRUMENTATION_LABELS = ["Enable instrumentation", "Включить инструментацию"];
 const HF_TOKEN_LABELS = ["Hugging Face Token", "Токен Hugging Face"];
-const ACCESS_TOKEN_LABELS = ["Access token", "Токен доступа"];
+const ACCESS_TOKEN_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.settings.huggingFaceTokenInputLabel);
 const TOKEN_PURPOSE_LABELS = ["What this token does", "Что делает этот токен"];
 const GET_TOKEN_LABELS = ["Get token", "Получить токен"];
 const ACTIVE_MODEL_CTA_LABELS = [

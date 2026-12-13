@@ -76,7 +76,7 @@ describe('ModelsFilter', () => {
     const screen = renderModelsFilter();
 
     expect(screen.toJSON()?.props.className).toBeUndefined();
-    expect(screen.getByTestId('models-filter-toggle').props.className).toContain('h-9');
+    expect(screen.getByTestId('models-filter-toggle').props.className).toContain('min-h-9');
     expect(screen.getByTestId('models-filter-toggle').props.className).toContain('rounded-full');
     expect(screen.getByTestId('models-filter-toggle').props.androidBlurTargetRef)
       .toBe(mockAndroidBlurTargetRef);
@@ -89,6 +89,17 @@ describe('ModelsFilter', () => {
       .toBe('models.sortTitle: models.sortMostDownloaded');
     expect(screen.getByTestId('models-sort-toggle').props.accessibilityState)
       .toEqual({ expanded: false });
+  });
+
+  it('lets long localized summaries wrap and grow both controls with the system font', () => {
+    const screen = renderModelsFilter();
+
+    for (const trigger of ['models-filter-toggle', 'models-sort-toggle']) {
+      const classes = screen.getByTestId(trigger).props.className.split(/\s+/);
+      expect(classes).toContain('min-h-9');
+      expect(classes).not.toContain('h-9');
+    }
+    expect(screen.getByText('models.sortMostDownloaded').props.numberOfLines).toBeUndefined();
   });
 
   it('does not paint a full-width glass rectangle behind trigger buttons', () => {

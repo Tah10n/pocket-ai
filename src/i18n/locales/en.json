@@ -1155,7 +1155,7 @@
     "storageManager": "Storage Manager",
     "offload": "Offload",
     "catalogTitle": "Chat models",
-    "chatCatalogHint": "This catalog is for chat. Manage other models in the settings for each feature.",
+    "chatCatalogHint": "This catalog shows chat models only. Choose search and speech models in Settings.",
     "tabAllModels": "All Models",
     "tabDownloaded": "Downloaded",
     "filtersTitle": "Filters",

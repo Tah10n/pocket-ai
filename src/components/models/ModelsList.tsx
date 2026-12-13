@@ -1088,16 +1088,9 @@ export const ModelsList = ({
     return (
       <Box className="flex-1 justify-center py-6">
         <ScreenCard dashed padding="compact" className="items-center">
-          <Text colorRole="secondary" className="text-center text-base font-semibold">
-            {hasMorePages
-              ? t('models.noMatchesOnLoadedPages')
-              : isEmptyDownloadedCatalog
-                ? t('models.emptyDownloadedTitle')
-                : t('models.noResults', 'No models found')}
-          </Text>
           {destinations.size > 0 ? (
-            <Box className="mt-3 w-full gap-2">
-              <Text colorRole="secondary" textRole="caption" className="text-center">
+            <Box className="w-full gap-3">
+              <Text colorRole="secondary" textRole="body" className="text-center">
                 {t('models.chatCatalogHint')}
               </Text>
               {[...destinations].map(path => (
@@ -1107,15 +1100,26 @@ export const ModelsList = ({
                 </Button>
               ))}
             </Box>
-          ) : !hasMorePages ? (
-            <Text colorRole="tertiary" className="mt-2 text-center text-sm">
-              {hasFilters
-                ? t('models.emptyFiltered')
-                : isEmptyDownloadedCatalog
-                  ? t('models.emptyDownloadedHint')
-                  : t('models.emptySearchHint')}
-            </Text>
-          ) : null}
+          ) : (
+            <>
+              <Text colorRole="secondary" className="text-center text-base font-semibold">
+                {hasMorePages
+                  ? t('models.noMatchesOnLoadedPages')
+                  : isEmptyDownloadedCatalog
+                    ? t('models.emptyDownloadedTitle')
+                    : t('models.noResults', 'No models found')}
+              </Text>
+              {!hasMorePages ? (
+                <Text colorRole="tertiary" className="mt-2 text-center text-sm">
+                  {hasFilters
+                    ? t('models.emptyFiltered')
+                    : isEmptyDownloadedCatalog
+                      ? t('models.emptyDownloadedHint')
+                      : t('models.emptySearchHint')}
+                </Text>
+              ) : null}
+            </>
+          )}
           {hasFilters ? (
             <Button size="sm" className="mt-4" onPress={() => clearFilters(activeTab)}>
               <ButtonText>{t('models.clearFilters')}</ButtonText>

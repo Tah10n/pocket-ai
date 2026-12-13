@@ -490,9 +490,40 @@ describe('ModelsList', () => {
     const screen = render(<ModelsList activeTab="all" searchQuery="embedding" onOpenFeatureSettings={open} />);
     expect(mockLastFlashListProps.data).toEqual([]);
     expect(screen.getByText('models.chatCatalogHint')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
     expect(screen.queryByTestId('models-settings-speech')).toBeNull();
     fireEvent.press(screen.getByTestId('models-settings-document-search'));
     expect(open).toHaveBeenCalledWith('/document-search');
+  });
+
+  it('distinguishes installed feature files from an empty library or an unmatched local query', () => {
+    const local = { lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'e5.gguf' };
+    (registry.getModels as jest.Mock).mockReturnValue([
+      createModel({ ...local, id: 'org/multilingual-e5-small', name: 'Multilingual E5 Small' }),
+      createModel({ ...local, id: 'org/OuteTTS-1.0', name: 'OuteTTS', localPath: 'voice.gguf' }),
+    ]);
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()), models: [], hasMore: false,
+    } as any);
+    const open = jest.fn();
+    const list = (query: string) => (
+      <ModelsList activeTab="downloaded" searchQuery={query} onOpenFeatureSettings={open} />
+    );
+    const screen = render(list(''));
+    expect(screen.queryByText('models.emptyDownloadedTitle')).toBeNull();
+    expect(screen.getByTestId('models-settings-speech')).toBeTruthy();
+    expect(screen.getByTestId('models-settings-document-search')).toBeTruthy();
+
+    screen.rerender(list(' E5 '));
+    expect(screen.getByText('models.chatCatalogHint')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
+    expect(screen.queryByTestId('models-settings-speech')).toBeNull();
+    fireEvent.press(screen.getByTestId('models-settings-document-search'));
+    expect(open).toHaveBeenCalledWith('/document-search');
+
+    screen.rerender(list('missing'));
+    expect(screen.queryByText('models.chatCatalogHint')).toBeNull();
+    expect(screen.getByText('No models found')).toBeTruthy();
   });
 
   it('reads a buffered page when the only visible results are speech models and filters are off', async () => {
@@ -506,6 +537,7 @@ describe('ModelsList', () => {
     await act(async () => { await Promise.resolve(); });
     expect(more).toHaveBeenCalledTimes(1);
     expect(more).toHaveBeenCalledWith('manual');
+    expect(screen.queryByText('models.noMatchesOnLoadedPages')).toBeNull();
     fireEvent.press(screen.getByTestId('models-settings-speech'));
     expect(open).toHaveBeenCalledWith('/speech');
   });

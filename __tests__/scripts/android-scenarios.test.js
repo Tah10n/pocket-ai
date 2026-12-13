@@ -54,6 +54,7 @@ const {
   clearCatalogFiltersIfPresent,
   clearFocusedTextInput,
   DEFAULT_CLEAR_TEXT_INPUT_MAX_DELETE_COUNT,
+  dumpRetrievalUiHierarchy,
   dumpUiHierarchy,
   dismissTransientSurfaceWithBack,
   findCatalogRiskModelCard,
@@ -2846,168 +2847,78 @@ describe('android-scenarios bounded chat swipes', () => {
 });
 
 describe('android-scenarios UI hierarchy capture', () => {
-  it('waits for the target serial when uiautomator temporarily loses adb', () => {
+  const xml = '<hierarchy rotation="0"><node text="Pocket AI" bounds="[0,0][1,1]" /></hierarchy>';
+  const success = { status: 0, stdout: '<?xml version="1.0"?>' + xml + 'UI hierchary dumped to: /dev/tty' };
+  const timeout = { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) };
+  const offline = { status: 1, stderr: "error: device 'device-1' not found" };
+  const dumpArgs = ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'];
+
+  it('waits for the target serial on disconnect and reads a fresh inline snapshot on retry', () => {
     const sleepSync = jest.fn();
-    let dumpAttempts = 0;
-    const spawn = jest.fn((_command, args) => {
-      if (args.includes('wait-for-device')) {
-        return {
-          status: 0,
-          stdout: '',
-          stderr: '',
-        };
-      }
+    const spawnSync = jest.fn()
+      .mockReturnValueOnce(offline)
+      .mockReturnValueOnce({ status: 0 })
+      .mockReturnValueOnce(success);
 
-      if (args.includes('uiautomator')) {
-        dumpAttempts += 1;
-        return dumpAttempts === 1
-          ? {
-              status: 1,
-              stdout: '',
-              stderr: "error: device 'device-1' not found",
-            }
-          : {
-              status: 0,
-              stdout: 'UI hierchary dumped to: /sdcard/window_dump.xml',
-              stderr: '',
-            };
-      }
-
-      if (args.includes('cat')) {
-        return {
-          status: 0,
-          stdout: '<hierarchy><node text="Pocket AI" bounds="[0,0][1,1]" /></hierarchy>',
-          stderr: '',
-        };
-      }
-
-      return {
-        status: 0,
-        stdout: '',
-        stderr: '',
-      };
-    });
-
-    const xml = dumpUiHierarchy('adb', 'device-1', {
-      maxAttempts: 2,
-      retryDelayMs: 1,
-      sleepSync,
-      spawnSync: spawn,
-    });
-
-    expect(xml).toContain('Pocket AI');
-    expect(spawn).toHaveBeenCalledWith(
-      'adb',
-      ['-s', 'device-1', 'wait-for-device'],
-      expect.objectContaining({ timeout: 15000 })
-    );
-    expect(spawn).toHaveBeenCalledWith(
-      'adb',
-      ['-s', 'device-1', 'shell', 'uiautomator', 'dump', '/sdcard/window_dump.xml'],
-      expect.objectContaining({ timeout: 5000 })
-    );
-    expect(spawn).toHaveBeenCalledWith(
-      'adb',
-      ['-s', 'device-1', 'exec-out', 'cat', '/sdcard/window_dump.xml'],
-      expect.objectContaining({ timeout: 5000 })
-    );
+    expect(dumpUiHierarchy('adb', 'device-1', {
+      maxAttempts: 2, retryDelayMs: 1, sleepSync, spawnSync,
+    })).toBe(xml);
+    expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([
+      dumpArgs, ['-s', 'device-1', 'wait-for-device'], dumpArgs,
+    ]);
+    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([5000, 15000, 5000]);
     expect(sleepSync).toHaveBeenCalledWith(1);
   });
 
-  it('retries when uiautomator dump times out before succeeding', () => {
+  it.each([
+    ['ordinary', dumpUiHierarchy, 5000],
+    ['retrieval', dumpRetrievalUiHierarchy, 15000],
+  ])('retries a timed out %s dump without reading an intermediate file', (_name, dump, retryMs) => {
     const sleepSync = jest.fn();
-    let dumpAttempts = 0;
-    const spawn = jest.fn((_command, args) => {
-      if (args.includes('uiautomator')) {
-        dumpAttempts += 1;
-        return dumpAttempts === 1
-          ? { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }
-          : {
-              status: 0,
-              stdout: 'UI hierchary dumped to: /sdcard/window_dump.xml',
-              stderr: '',
-            };
-      }
+    const spawnSync = jest.fn().mockReturnValueOnce(timeout).mockReturnValueOnce(success);
 
-      if (args.includes('cat')) {
-        return {
-          status: 0,
-          stdout: '<hierarchy><node text="Pocket AI" bounds="[0,0][1,1]" /></hierarchy>',
-          stderr: '',
-        };
-      }
-
-      return { status: 0, stdout: '', stderr: '' };
-    });
-
-    const xml = dumpUiHierarchy('adb', 'device-1', {
-      maxAttempts: 2,
-      retryDelayMs: 7,
-      sleepSync,
-      spawnSync: spawn,
-    });
-
-    expect(xml).toContain('Pocket AI');
-    expect(dumpAttempts).toBe(2);
+    expect(dump('adb', 'device-1', { spawnSync, sleepSync, retryDelayMs: 7 })).toBe(xml);
+    expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([dumpArgs, dumpArgs]);
+    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([5000, retryMs]);
     expect(sleepSync).toHaveBeenCalledWith(7);
   });
 
-  it('retries when UI hierarchy cat times out before succeeding', () => {
+  it('keeps ordinary timeouts fatal after four attempts', () => {
+    const spawnSync = jest.fn(() => timeout);
     const sleepSync = jest.fn();
-    let catAttempts = 0;
-    const spawn = jest.fn((_command, args) => {
-      if (args.includes('uiautomator')) {
-        return {
-          status: 0,
-          stdout: 'UI hierchary dumped to: /sdcard/window_dump.xml',
-          stderr: '',
-        };
-      }
-
-      if (args.includes('cat')) {
-        catAttempts += 1;
-        return catAttempts === 1
-          ? { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }
-          : {
-              status: 0,
-              stdout: '<hierarchy><node text="Pocket AI" bounds="[0,0][1,1]" /></hierarchy>',
-              stderr: '',
-            };
-      }
-
-      return { status: 0, stdout: '', stderr: '' };
-    });
-
-    const xml = dumpUiHierarchy('adb', 'device-1', {
-      maxAttempts: 2,
-      retryDelayMs: 3,
-      sleepSync,
-      spawnSync: spawn,
-    });
-
-    expect(xml).toContain('Pocket AI');
-    expect(catAttempts).toBe(2);
-    expect(sleepSync).toHaveBeenCalledWith(3);
+    expect(() => dumpUiHierarchy('adb', 'device-1', { spawnSync, sleepSync })).toThrow(/ETIMEDOUT/);
+    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([5000, 5000, 5000, 5000]);
+    expect(sleepSync).toHaveBeenCalledTimes(3);
   });
 
-  it('summarizes exhausted UI hierarchy timeouts after bounded retries', () => {
-    const sleepSync = jest.fn();
-    const spawn = jest.fn((_command, args) => {
-      if (args.includes('uiautomator')) {
-        return { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) };
-      }
+  it('lets retrieval polling wait for fresh evidence after a run of timeouts', () => {
+    const spawnSync = jest.fn(() => timeout);
+    const options = { spawnSync, sleepSync: jest.fn() };
+    expect(dumpRetrievalUiHierarchy('adb', 'device-1', options)).toBe('');
+    expect(spawnSync).toHaveBeenCalledTimes(4);
+    spawnSync.mockReturnValueOnce(success);
+    expect(dumpRetrievalUiHierarchy('adb', 'device-1', options)).toBe(xml);
+  });
 
-      return { status: 0, stdout: '', stderr: '' };
-    });
+  it.each([
+    ['empty success', { status: 0, stdout: '' }],
+    ['partial XML', { status: 0, stdout: '<hierarchy><node text="stale" />' }],
+    ['error on stdout', { status: 0, stdout: 'ERROR: could not get idle state.' }],
+    ['error on stderr', { ...success, stderr: 'ERROR: could not get idle state.' }],
+    ['command failure', { status: 1, stdout: xml }],
+  ])('rejects %s even after a retrieval timeout', (_name, failure) => {
+    const spawnSync = jest.fn().mockReturnValueOnce(timeout).mockReturnValueOnce(failure);
+    expect(() => dumpRetrievalUiHierarchy('adb', 'device-1', {
+      spawnSync, sleepSync: jest.fn(), maxAttempts: 2,
+    })).toThrow(/Failed to dump Android UI hierarchy/);
+    expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([dumpArgs, dumpArgs]);
+  });
 
-    expect(() => dumpUiHierarchy('adb', 'device-1', {
-      maxAttempts: 2,
-      retryDelayMs: 5,
-      sleepSync,
-      spawnSync: spawn,
-    })).toThrow(/ETIMEDOUT/);
-    expect(spawn).toHaveBeenCalledTimes(2);
-    expect(sleepSync).toHaveBeenCalledTimes(1);
+  it('does not retry failed launches of adb', () => {
+    const error = Object.assign(new Error('missing adb'), { code: 'ENOENT' });
+    const spawnSync = jest.fn(() => ({ error }));
+    expect(() => dumpRetrievalUiHierarchy('adb', 'device-1', { spawnSync })).toThrow(error);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -3684,7 +3595,7 @@ describe('android-scenarios pack selection', () => {
       expect(ctx.tapBottomTab).toHaveBeenCalledWith(expect.arrayContaining(['Home']));
       expect(spawnSync).toHaveBeenCalledWith(
         adbPath,
-        ['-s', 'device-1', 'exec-out', 'cat', '/sdcard/window_dump.xml'],
+        ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'],
         expect.objectContaining({ timeout: 5_000 })
       );
     } finally {

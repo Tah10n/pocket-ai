@@ -2838,34 +2838,33 @@ function isAppJsReadyUiHierarchy(xml, appPackage) {
   )) || appJsReadyTextLabels.some((label) => xml.includes(`text="${label}"`));
 }
 
-function readAndroidUiHierarchy(adbPath, serial, options = {}) {
+function captureAndroidUiHierarchy(adbPath, serial, options = {}) {
   const runSpawnSync = options.spawnSync ?? spawnSync;
-  const commandTimeoutMs = options.commandTimeoutMs ?? uiHierarchyCommandTimeoutMs;
-  let dumpResult = null;
+  const result = runSpawnSync(
+    adbPath,
+    ["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: options.commandTimeoutMs ?? uiHierarchyCommandTimeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+    },
+  );
+  const output = typeof result?.stdout === "string" ? result.stdout : "";
+  const start = output.search(/<hierarchy\b/);
+  const end = output.lastIndexOf("</hierarchy>");
+  // uiautomator can return zero on failure and append a status line after successful XML.
+  const complete = result?.status === 0 && !result.error && start >= 0 && end > start
+    && ![output, result.stderr].some(text => /^\s*ERROR\s*:/im.test(text ?? ""));
+  return { result, xml: complete ? output.slice(start, end + "</hierarchy>".length) : null };
+}
+
+function readAndroidUiHierarchy(adbPath, serial, options = {}) {
   try {
-    dumpResult = runSpawnSync(
-      adbPath,
-      ["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: commandTimeoutMs,
-        maxBuffer: 10 * 1024 * 1024,
-      },
-    );
+    return captureAndroidUiHierarchy(adbPath, serial, options).xml;
   } catch {
     return null;
   }
-  if (
-    !dumpResult
-    || dumpResult.error
-    || dumpResult.status !== 0
-    || typeof dumpResult.stdout !== "string"
-    || !dumpResult.stdout.includes("<hierarchy")
-  ) {
-    return null;
-  }
-  return dumpResult.stdout;
 }
 
 function parseResolvedDefaultHomePackage(output) {
@@ -3597,6 +3596,7 @@ module.exports = {
   parseTargetAbi,
   parsePackagePathOutput,
   readProcessIdentity,
+  captureAndroidUiHierarchy,
   readAndroidUiHierarchy,
   readWindowsProcessTreeIdentities,
   resolveLauncherActivity,

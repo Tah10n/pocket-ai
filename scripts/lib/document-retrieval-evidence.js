@@ -177,9 +177,11 @@ async function waitForDocumentRetrievalEvidence(readEvidence, options = {}) {
       throw new Error('Document retrieval failed: phase=' + evidence.phase + ', code=' + (evidence.failureCode || 'unknown')
         + ', operation=' + (failed?.operation || 'unknown') + ', operationErrorCode=' + (failed?.operationErrorCode || 'unknown') + '.');
     }
+    const remainingMs = deadline - now();
+    if (remainingMs <= 0) break;
     if (evidence.status === (options.readyForColdReopen ? 'ready_for_cold_reopen'
       : options.readyForDeletedReopen ? 'ready_for_deleted_reopen' : 'passed')) return validateDocumentRetrievalEvidence(evidence, options);
-    await wait(1000);
+    await wait(Math.min(1000, remainingMs));
   }
   throw new Error('Document retrieval scenario timed out without complete native evidence.');
 }

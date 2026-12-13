@@ -16,6 +16,7 @@ const { sanitizeStage3Evidence, waitForStage3Evidence } = require("./lib/stage3-
 const { spawnSync } = require("child_process");
 const {
   buildGradleAssembleArgs,
+  captureAndroidUiHierarchy,
   captureOwnedProcessOwnership,
   dismissExternalLauncherAnrDialog,
   ensureMetroServer,
@@ -155,7 +156,6 @@ const projectRoot = path.resolve(__dirname, "..");
 const appConfigPath = path.join(projectRoot, "app.json");
 const artifactsRoot = path.join(projectRoot, "artifacts", "android-scenarios");
 const androidRoot = path.join(projectRoot, "android");
-const dumpPathOnDevice = "/sdcard/window_dump.xml";
 const expoConfig = readExpoConfig();
 const appPackageName = resolveAndroidQaApplicationId(
   expoConfig.packageName,
@@ -3458,7 +3458,8 @@ function buildScenarios() {
           if (!action.bounds) throw new Error("Document retrieval QA action is not tappable.");
           tapBounds(adbPath, ctx.serial, action.bounds);
           const readEvidence = (outputPath) => () => {
-            const node = findResourceIdInSnapshot(createUiSnapshot(adbPath, ctx.serial), "chat-qa-document-retrieval-evidence");
+            const snapshot = createUiSnapshot(adbPath, ctx.serial, { dumpUiHierarchy: dumpRetrievalUiHierarchy });
+            const node = findResourceIdInSnapshot(snapshot, "chat-qa-document-retrieval-evidence");
             if (!node) return null;
             let observed; try { observed = JSON.parse(node.contentDesc || node.text); } catch { return null; }
             const safe = sanitizeDocumentRetrievalEvidence(observed);
@@ -9407,59 +9408,37 @@ async function findNodeNow(adbPath, serial, label, options = {}) {
   return findNodeInSnapshot(createUiSnapshot(adbPath, serial), label, options);
 }
 
+function dumpRetrievalUiHierarchy(adbPath, serial, options = {}) {
+  return dumpUiHierarchy(adbPath, serial, { ...options, retrievalPoll: true });
+}
+
 function dumpUiHierarchy(adbPath, serial, options = {}) {
   const maxAttempts = options.maxAttempts ?? SCREENSHOT_CAPTURE_MAX_ATTEMPTS;
   const retryDelayMs = options.retryDelayMs ?? SCREENSHOT_CAPTURE_RETRY_DELAY_MS;
   const runSpawnSync = options.spawnSync ?? spawnSync;
   const runSleepSync = options.sleepSync ?? sleepSync;
   const failures = [];
+  let timeouts = 0;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    let sawAdbDeviceUnavailable = false;
-    const dumpResult = runSpawnSync(
-      adbPath,
-      ["-s", serial, "shell", "uiautomator", "dump", dumpPathOnDevice],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS,
-      }
-    );
+    // Native ranking can keep Android busy longer than a normal UI probe.
+    const commandTimeoutMs = options.retrievalPoll && timeouts > 0
+      ? ADB_COMMAND_TIMEOUT_MS : UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS;
+    const { result, xml } = captureAndroidUiHierarchy(adbPath, serial, {
+      spawnSync: runSpawnSync, commandTimeoutMs,
+    });
+    if (xml) return xml;
 
-    if (dumpResult.error) {
-      if (!isRetryableSpawnError(dumpResult.error)) {
-        throw dumpResult.error;
-      }
-      failures.push(describeSpawnError("uiautomator dump", dumpResult.error));
-    } else if (dumpResult.status !== 0) {
-      failures.push(describeSpawnResult("uiautomator dump", dumpResult));
-      sawAdbDeviceUnavailable = sawAdbDeviceUnavailable || isAdbDeviceUnavailableResult(dumpResult);
+    if (result.error) {
+      if (!isRetryableSpawnError(result.error)) throw result.error;
+      timeouts += 1;
+      failures.push(describeSpawnError("uiautomator dump", result.error));
     } else {
-      const catResult = runSpawnSync(
-        adbPath,
-        ["-s", serial, "exec-out", "cat", dumpPathOnDevice],
-        {
-          encoding: "utf8",
-          maxBuffer: 10 * 1024 * 1024,
-          timeout: UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS,
-        }
-      );
-
-      if (catResult.error) {
-        if (!isRetryableSpawnError(catResult.error)) {
-          throw catResult.error;
-        }
-        failures.push(describeSpawnError("cat UI hierarchy", catResult.error));
-      } else if (catResult.status === 0 && typeof catResult.stdout === "string" && catResult.stdout.includes("<hierarchy")) {
-        return catResult.stdout;
-      } else {
-        failures.push(describeSpawnResult("cat UI hierarchy", catResult));
-        sawAdbDeviceUnavailable = sawAdbDeviceUnavailable || isAdbDeviceUnavailableResult(catResult);
-      }
+      failures.push(`uiautomator returned no complete UI hierarchy (status=${result.status})`);
     }
 
     if (attempt < maxAttempts) {
-      if (sawAdbDeviceUnavailable) {
+      if (!result.error && isAdbDeviceUnavailableResult(result)) {
         const waitResult = waitForAdbDevice(adbPath, serial, runSpawnSync);
         failures.push(describeSpawnResult("adb wait-for-device", waitResult));
       }
@@ -9468,6 +9447,11 @@ function dumpUiHierarchy(adbPath, serial, options = {}) {
     }
   }
 
+  if (options.retrievalPoll && timeouts === maxAttempts && timeouts > 0) {
+    // The evidence reader treats a missing node as pending. Its original deadline still applies.
+    log("Retrieval UI probes timed out; waiting for a fresh observation.");
+    return "";
+  }
   throw new Error(
     `Failed to dump Android UI hierarchy after ${maxAttempts} attempts. `
     + failures.slice(-6).join(" | ")
@@ -11891,6 +11875,7 @@ module.exports = {
   clearFocusedTextInput,
   CLEAR_TEXT_INPUT_FALLBACK_TOTAL_TIMEOUT_MS,
   DEFAULT_CLEAR_TEXT_INPUT_MAX_DELETE_COUNT,
+  dumpRetrievalUiHierarchy,
   dumpUiHierarchy,
   enterDocumentQaPickerDirectory,
   describeDocumentScenarioConsoleError,

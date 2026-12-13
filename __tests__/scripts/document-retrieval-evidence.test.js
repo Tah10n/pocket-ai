@@ -103,6 +103,34 @@ it('waits for the explicit warm barrier and refuses failed or still-running evid
 });
 
 
+it('rejects complete evidence returned after a slow UI read crosses the original deadline', async () => {
+  let clock = 0;
+  const read = jest.fn(async () => {
+    clock = 5001;
+    return receipt({ warm: true });
+  });
+  const wait = jest.fn();
+  await expect(waitForDocumentRetrievalEvidence(read, {
+    readyForColdReopen: true, timeoutMs: 5000, now: () => clock, wait,
+  })).rejects.toThrow('timed out');
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(wait).not.toHaveBeenCalled();
+});
+
+it('does not renew the retrieval deadline when a UI poll has no evidence', async () => {
+  let clock = 0;
+  const wait = jest.fn(async ms => { clock += ms; });
+  const read = jest.fn(async () => {
+    clock += 4990;
+    return null;
+  });
+  await expect(waitForDocumentRetrievalEvidence(read, {
+    readyForColdReopen: true, timeoutMs: 5000, now: () => clock, wait,
+  })).rejects.toThrow('timed out');
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(wait).toHaveBeenCalledWith(10);
+});
+
 it('retains finite failed LoRA operation progress and typed engine errors without private payloads', () => {
   const input = receipt(); input.status = 'failed'; input.phase = 'lora_handoff'; input.failureCode = 'operation_failed';
   Object.assign(input.steps.find(step => step.id === 'lora_handoff'), { status: 'failed',

@@ -45,9 +45,10 @@ const sort: ModelSortPreference = {
   field: 'downloads',
 };
 
-function renderModelsFilter() {
+function renderModelsFilter(onTriggerRowLayout = jest.fn()) {
   return render(
     <ModelsFilter
+      onTriggerRowLayout={onTriggerRowLayout}
       androidContentBlurTargetRef={mockAndroidBlurTargetRef}
       filters={filters}
       sort={sort}
@@ -100,6 +101,19 @@ describe('ModelsFilter', () => {
       expect(classes).not.toContain('h-9');
     }
     expect(screen.getByText('models.sortMostDownloaded').props.numberOfLines).toBeUndefined();
+  });
+
+  it('reports the button row height independently of the open sort panel', () => {
+    const onTriggerRowLayout = jest.fn();
+    const screen = renderModelsFilter(onTriggerRowLayout);
+    const measurement = { nativeEvent: { layout: { height: 52 } } };
+    fireEvent(screen.getByTestId('models-filter-triggers'), 'layout', measurement);
+    fireEvent.press(screen.getByTestId('models-sort-toggle'));
+    fireEvent(screen.getByTestId('models-sort-panel'), 'layout', {
+      nativeEvent: { layout: { height: 220 } },
+    });
+    expect(onTriggerRowLayout).toHaveBeenCalledTimes(1);
+    expect(onTriggerRowLayout).toHaveBeenCalledWith(measurement);
   });
 
   it('does not paint a full-width glass rectangle behind trigger buttons', () => {

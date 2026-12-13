@@ -1,4 +1,5 @@
 import React, { useCallback, useState } from 'react';
+import type { LayoutChangeEvent } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Box } from '@/components/ui/box';
 import { MaterialSymbols, type MaterialSymbolName } from '@/components/ui/MaterialSymbols';
@@ -18,6 +19,7 @@ import type { AndroidBlurTargetRef } from '@/utils/androidBlur';
 
 interface ModelsFilterProps {
   androidContentBlurTargetRef?: AndroidBlurTargetRef | null;
+  onTriggerRowLayout?: (event: LayoutChangeEvent) => void;
   filters: ModelFilterCriteria;
   sort: ModelSortPreference;
   onFitsInRamToggle: (enabled: boolean) => void;
@@ -187,6 +189,7 @@ function getSortSummary(t: (key: string) => string, sort: ModelSortPreference) {
 
 export const ModelsFilter = ({
   androidContentBlurTargetRef,
+  onTriggerRowLayout,
   filters,
   sort,
   onFitsInRamToggle,
@@ -207,7 +210,7 @@ export const ModelsFilter = ({
   }, [requestAndroidLiquidGlassSceneRefresh]);
   return (
     <Box>
-      <Box className="flex-row gap-1.5">
+      <Box testID="models-filter-triggers" onLayout={onTriggerRowLayout} className="flex-row gap-1.5">
         <TriggerButton
           androidContentBlurTargetRef={androidContentBlurTargetRef}
           testID="models-filter-toggle"

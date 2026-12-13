@@ -10,6 +10,7 @@ import React, {
 import {
   Alert,
   StyleSheet,
+  type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   type View,
@@ -81,6 +82,7 @@ import type { AndroidBlurTargetRef } from '@/utils/androidBlur';
 import {
   MODEL_CATALOG_FILTER_TOP_OFFSET,
   MODEL_CATALOG_LIST_TOP_OFFSET,
+  modelCatalogFloatingChrome,
 } from './modelCatalogLayout';
 
 interface ModelsListProps {
@@ -385,6 +387,17 @@ export const ModelsList = ({
   const requestAndroidLiquidGlassSceneRefresh = useAndroidLiquidGlassSceneRefresh();
   const { startDownload, cancelDownload } = useModelDownload();
   const { paddingTop: headerInset, paddingBottom: tabBarInset } = useFloatingScrollInsets();
+  const [extraFilterHeight, setExtraFilterHeight] = useState(0);
+  const handleTriggerRowLayout = useCallback((event: LayoutChangeEvent) => {
+    const { height } = event.nativeEvent.layout;
+    if (!Number.isFinite(height) || height <= 0) {
+      return;
+    }
+    // Both catalog layouts already reserve one row. Only wrapped buttons, never the popover,
+    // should increase the inset above the first model.
+    setExtraFilterHeight(Math.max(0, Math.ceil(height - modelCatalogFloatingChrome.filterHeight)));
+  }, []);
+  const listTopInset = headerInset + catalogContentTopOffset + extraFilterHeight;
   const modelsRegistryRevision = useModelRegistryRevision();
   const queueLifecycleSignature = useDownloadStore((state) => state.queue
     .map((model) => `${model.id}:${model.lifecycleStatus}`)
@@ -1216,9 +1229,9 @@ export const ModelsList = ({
     + tabBarInset;
   const listContentContainerStyle = useMemo(() => ({
     flexGrow: 1,
-    paddingTop: headerInset + catalogContentTopOffset,
+    paddingTop: listTopInset,
     paddingBottom: listBottomInset,
-  }), [catalogContentTopOffset, headerInset, listBottomInset]);
+  }), [listTopInset, listBottomInset]);
   const listHeader = (
     discoveryBanner
     || (engineState.status === EngineStatus.ERROR && engineState.lastError)
@@ -1264,7 +1277,7 @@ export const ModelsList = ({
         {isShowingCatalogLoading ? (
           <Box
             className="flex-1 items-center justify-center pb-8 pt-6"
-            style={{ paddingTop: headerInset + catalogContentTopOffset }}
+            style={{ paddingTop: listTopInset }}
           >
             <Spinner size="large" />
             <Text colorRole="tertiary" className="mt-2 ">{t('models.searching', 'Searching Hugging Face...')}</Text>
@@ -1282,7 +1295,7 @@ export const ModelsList = ({
             ListEmptyComponent={renderEmptyState}
             ListFooterComponent={renderFooter}
             contentContainerStyle={listContentContainerStyle}
-            progressViewOffset={headerInset + catalogContentTopOffset}
+            progressViewOffset={listTopInset}
             refreshing={isRefreshing}
             onRefresh={handlePullToRefresh}
             onScrollBeginDrag={handleCatalogScrollBeginDrag}
@@ -1300,6 +1313,7 @@ export const ModelsList = ({
     <Box testID="models-floating-filter-row" className="min-h-9">
       <ModelsFilter
         androidContentBlurTargetRef={warmupContentBlurTargetRef}
+        onTriggerRowLayout={handleTriggerRowLayout}
         filters={filters}
         sort={sort}
         onFitsInRamToggle={(enabled) => setFitsInRamOnly(activeTab, enabled)}

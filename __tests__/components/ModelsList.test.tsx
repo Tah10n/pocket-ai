@@ -959,6 +959,32 @@ describe('ModelsList', () => {
     expect(mockModelCardPropsLog).toEqual([]);
   });
 
+  it.each([
+    ['standalone', undefined, 152],
+    ['routed', 136, 136],
+  ] as const)('reserves only additional trigger height when the %s catalog wraps', (_, offset, base) => {
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()),
+      models: [createModel()],
+    } as any);
+    render(
+      <ModelsList
+        activeTab="all"
+        searchQuery=""
+        catalogContentTopOffset={offset}
+        renderContentContainer={offset == null ? undefined : (content, controls) => <>{controls}{content}</>}
+      />,
+    );
+
+    for (const [height, expected] of [[36, base], [52, base + 16], [0, base + 16], [36, base], [32, base]]) {
+      act(() => {
+        mockLastModelsFilterProps.onTriggerRowLayout({ nativeEvent: { layout: { height } } });
+      });
+      expect(mockLastFlashListProps.contentContainerStyle.paddingTop).toBe(expected);
+      expect(mockLastFlashListProps.progressViewOffset).toBe(expected);
+    }
+  });
+
   it('keeps Android glass overlays outside the provided full-screen blur target', async () => {
     const handleLoadMore = jest.fn();
     const androidBlurTargetRef = React.createRef<any>();

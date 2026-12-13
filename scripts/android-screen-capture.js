@@ -3,14 +3,14 @@
 const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { captureAndroidScreenshot, dumpUiHierarchy } = require("./android-scenarios");
 
-const cliOptions = parseCliOptions(process.argv.slice(2));
+const cliOptions = require.main === module ? parseCliOptions(process.argv.slice(2)) : {};
 const projectRoot = path.resolve(__dirname, "..");
 const defaultArtifactsRoot = path.join(projectRoot, "artifacts", "android-screen-capture");
 const artifactsRoot = cliOptions.outputDir
   ? path.resolve(projectRoot, cliOptions.outputDir)
   : defaultArtifactsRoot;
-const dumpPathOnDevice = "/sdcard/window_dump.xml";
 const homeLauncherLabel = "Pocket AI";
 const HOME_SECTION_LABELS = ["Recent Conversations", "Недавние разговоры"];
 const HOME_TAB_LABELS = ["Home", "Главная"];
@@ -37,7 +37,6 @@ const OPEN_ON_HF_LABELS = ["Open on HF", "Открыть на HF"];
 const ACTIVE_MODEL_CTA_LABELS = ["Swap Model", "Choose Model", "Browse Models"];
 const HOME_ROUTE_TIMEOUT_MS = 40_000;
 const SETTINGS_ROUTE_TIMEOUT_MS = 35_000;
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const defaultScreenIds = [
   "home",
   "chat",
@@ -51,10 +50,12 @@ const defaultScreenIds = [
   "model-details",
 ];
 
-main().catch((error) => {
-  console.error(`[android-screen-capture] ${error.message}`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(`[android-screen-capture] ${error.message}`);
+    process.exit(1);
+  });
+}
 
 async function main() {
   const screens = buildScreens();
@@ -66,6 +67,10 @@ async function main() {
 
   const selectedScreens = selectScreens(screens, cliOptions.screens);
   fs.mkdirSync(artifactsRoot, { recursive: true });
+  await runCaptureSession(selectedScreens, openCaptureContext, artifactsRoot);
+}
+
+function openCaptureContext() {
   const adbPath = resolveAdbPath();
 
   if (!cliOptions.skipLaunch && !cliOptions.emulator) {
@@ -77,18 +82,19 @@ async function main() {
   }
 
   const serial = resolveTargetSerial(adbPath, cliOptions);
-  const context = createCaptureContext(adbPath, serial);
+  return createCaptureContext(adbPath, serial);
+}
+
+async function runCaptureSession(selectedScreens, openContext, outputDir) {
   const results = [];
-
-  await context.ensureAppVisible();
-  const languageState = {
-    originalLabel: await readCurrentLanguageLabel(context),
-    switchedToEnglish: false,
-  };
-
+  const languageState = { originalLabel: null, switchedToEnglish: false };
+  let context;
   let runError = null;
 
   try {
+    context = openContext();
+    await context.ensureAppVisible();
+    languageState.originalLabel = await readCurrentLanguageLabel(context);
     await ensureEnglishUi(context, languageState);
 
     for (const screen of selectedScreens) {
@@ -106,26 +112,29 @@ async function main() {
         });
         log(`CAPTURED ${screen.id}`);
       } catch (error) {
-        const screenshotPath = context.captureScreenshot(`${screen.id}-failed.png`);
+        let screenshotPath = null;
+        let screenshotError;
+        try {
+          screenshotPath = context.captureScreenshot(`${screen.id}-failed.png`);
+        } catch (diagnosticError) {
+          screenshotError = diagnosticError.message;
+        }
         results.push({
           id: screen.id,
           status: "failed",
           durationMs: Date.now() - startedAt,
           screenshotPath,
+          screenshotError,
           error: error.message,
         });
-        writeReport(serial, results);
         throw error;
       }
     }
-
-    writeReport(serial, results);
-    log(`Captured ${results.length} screen(s).`);
   } catch (error) {
     runError = error;
   } finally {
     try {
-      await restoreOriginalLanguage(context, languageState);
+      if (context) await restoreOriginalLanguage(context, languageState);
     } catch (error) {
       log(`Failed to restore the original Android language: ${error.message}`);
       if (!runError) {
@@ -134,9 +143,11 @@ async function main() {
     }
   }
 
+  writeReport(context?.serial ?? null, results, outputDir, runError);
   if (runError) {
     throw runError;
   }
+  log(`Captured ${results.length} screen(s).`);
 }
 
 function buildScreens() {
@@ -361,7 +372,7 @@ async function restoreOriginalLanguage(ctx, languageState) {
   await goToHome(ctx);
 }
 
-function createCaptureContext(adbPath, serial) {
+function createCaptureContext(adbPath, serial, outputDir = artifactsRoot) {
   return {
     serial,
     ensureAppVisible: async () => {
@@ -457,8 +468,19 @@ function createCaptureContext(adbPath, serial) {
       });
     },
     captureScreenshot: (fileName) => {
-      const screenshotPath = path.join(artifactsRoot, fileName);
-      return captureAndroidScreenshot(adbPath, serial, screenshotPath);
+      // Retries can delete or partially write their target. Only replace a good
+      // sample once the shared capture helper has validated the entire PNG.
+      const staging = fs.mkdtempSync(path.join(outputDir, ".capture-"));
+      const temporary = path.join(staging, "screen.png");
+      const destination = path.join(outputDir, fileName);
+      try {
+        captureAndroidScreenshot(adbPath, serial, temporary);
+        fs.renameSync(temporary, destination);
+        return destination;
+      } finally {
+        fs.rmSync(temporary, { force: true });
+        fs.rmdirSync(staging);
+      }
     },
   };
 }
@@ -718,14 +740,6 @@ async function findNodeNow(adbPath, serial, label, options = {}) {
   return pickBestNode(matches);
 }
 
-function dumpUiHierarchy(adbPath, serial) {
-  runChecked(adbPath, ["-s", serial, "shell", "uiautomator", "dump", dumpPathOnDevice], {
-    stdio: "ignore",
-  });
-
-  return runCapture(adbPath, ["-s", serial, "exec-out", "cat", dumpPathOnDevice]);
-}
-
 function parseUiNodes(xml) {
   const nodes = [];
   const nodeRegex = /<node\b([^>]*?)(?:\/>|>)/g;
@@ -866,14 +880,16 @@ function decodeXmlEntities(value) {
     .replace(/&#10;/g, "\n");
 }
 
-function writeReport(serial, results) {
-  const reportPath = path.join(artifactsRoot, "latest-report.json");
+function writeReport(serial, results, outputDir, error) {
+  const reportPath = path.join(outputDir, "latest-report.json");
   fs.writeFileSync(
     reportPath,
     JSON.stringify(
       {
         generatedAt: new Date().toISOString(),
         serial,
+        status: error ? "failed" : "captured",
+        error: error?.message,
         screenCount: results.length,
         results,
       },
@@ -1014,83 +1030,6 @@ function runCapture(command, args) {
   return result.stdout || "";
 }
 
-function captureAndroidScreenshot(adbPath, serial, screenshotPath) {
-  fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
-
-  const directCapture = spawnSync(
-    adbPath,
-    ["-s", serial, "exec-out", "screencap", "-p"],
-    { maxBuffer: 20 * 1024 * 1024 }
-  );
-
-  if (directCapture.error) {
-    throw directCapture.error;
-  }
-
-  if (directCapture.status === 0 && isPngBuffer(directCapture.stdout)) {
-    fs.writeFileSync(screenshotPath, directCapture.stdout);
-    return screenshotPath;
-  }
-
-  log("Direct screencap failed; retrying screenshot capture via a temporary device file.");
-
-  const remotePath = `/data/local/tmp/pocket-ai-qa-${process.pid}-${Date.now()}.png`;
-  const remoteCapture = spawnSync(
-    adbPath,
-    ["-s", serial, "shell", "screencap", "-p", remotePath],
-    {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }
-  );
-
-  if (remoteCapture.error) {
-    throw remoteCapture.error;
-  }
-
-  try {
-    if (remoteCapture.status !== 0) {
-      throw new Error("Failed to capture an Android screenshot.");
-    }
-
-    const pullResult = spawnSync(
-      adbPath,
-      ["-s", serial, "pull", remotePath, screenshotPath],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      }
-    );
-
-    if (pullResult.error) {
-      throw pullResult.error;
-    }
-
-    if (pullResult.status !== 0) {
-      throw new Error("Failed to capture an Android screenshot.");
-    }
-
-    const screenshotBuffer = fs.readFileSync(screenshotPath);
-    if (!isPngBuffer(screenshotBuffer)) {
-      throw new Error("Failed to capture an Android screenshot.");
-    }
-
-    return screenshotPath;
-  } finally {
-    spawnSync(
-      adbPath,
-      ["-s", serial, "shell", "rm", "-f", remotePath],
-      { stdio: "ignore" }
-    );
-  }
-}
-
-function isPngBuffer(value) {
-  return Buffer.isBuffer(value)
-    && value.length >= PNG_SIGNATURE.length
-    && value.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE);
-}
-
 function isEmulatorSerial(serial) {
   return serial.startsWith("emulator-");
 }
@@ -1118,3 +1057,5 @@ function log(message) {
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+module.exports = { createCaptureContext, runCaptureSession };

@@ -1081,6 +1081,39 @@ describe('ChatInputBar', () => {
       .toBe(readinessKey);
   });
 
+  it.each([
+    ['image', 'isImageAttachmentActionBusy', 'preparingImage'],
+    ['document', 'isDocumentAttachmentActionBusy', 'preparingDocument'],
+    ['audio', 'isAudioAttachmentActionBusy', 'preparingAudio'],
+  ] as const)('explicitly clears the Android busy state when the %s picker finishes', (kind, busyProp, hint) => {
+    const restorePlatform = mockPlatformOS('android');
+    try {
+      const props = {
+        onSendMessage: jest.fn(),
+        onAttachImages: jest.fn(),
+        onAttachDocuments: jest.fn(),
+        onAttachAudio: jest.fn(),
+        imageAttachmentsEnabled: true,
+        documentAttachmentsEnabled: true,
+        audioAttachmentsSupported: true,
+        audioAttachmentsEnabled: true,
+      };
+      const view = render(<ChatInputBar {...props} {...{ [busyProp]: true }} />);
+      const menu = () => view.getByTestId('chat-attach-menu-button');
+      expect(menu().props.accessibilityState).toMatchObject({ busy: true });
+      expect(menu().props.accessibilityHint).toBe(`chat.attachments.${hint}`);
+
+      view.rerender(<ChatInputBar {...props} />);
+      expect(menu().props.accessibilityState).toMatchObject({ busy: false });
+      expect(menu().props.accessibilityHint).toBeUndefined();
+      expect(view.queryByTestId(`chat-${kind}-attachment-busy-indicator`)).toBeNull();
+      fireEvent.press(menu());
+      expect(view.getByTestId(`chat-attach-${kind}-button`).props.accessibilityState.disabled).toBe(false);
+    } finally {
+      restorePlatform();
+    }
+  });
+
   it('shows a busy attachment affordance while the image picker or copy is running', () => {
     const restorePlatform = mockPlatformOS('android');
     const onAttachImages = jest.fn();

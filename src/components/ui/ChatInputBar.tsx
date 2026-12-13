@@ -646,6 +646,7 @@ export const ChatInputBar = ({
         ? { disabled: !canAttachAudio, busy: true }
         : { disabled: !canAttachAudio };
     const isSupportedAudioAttachmentActionBusy = audioAttachmentsSupported && isAudioAttachmentActionBusy;
+    // Android keeps the previous content description if the busy state is dropped instead of cleared.
     const isAnyAttachmentActionBusy = isImageAttachmentActionBusy
         || isDocumentAttachmentActionBusy
         || isSupportedAudioAttachmentActionBusy;
@@ -735,7 +736,7 @@ export const ChatInputBar = ({
             }}
             accessibilityLabel={t('chat.attachments.attachMenuAccessibilityLabel')}
             accessibilityHint={attachmentStatusAnnouncement ?? undefined}
-            accessibilityState={isAnyAttachmentActionBusy ? { busy: true } : undefined}
+            accessibilityState={{ busy: isAnyAttachmentActionBusy }}
             iconName="attach-file"
             iconSize={CHAT_COMPOSER_ACTION_ICON_SIZE}
             size={CHAT_COMPOSER_ACTION_SIZE}

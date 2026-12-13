@@ -2,7 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { createCaptureContext, runCaptureSession } = require('../../scripts/android-screen-capture');
+const { buildScreens, createCaptureContext, runCaptureSession } = require('../../scripts/android-screen-capture');
 
 jest.mock('child_process', () => ({ ...jest.requireActual('child_process'), spawnSync: jest.fn() }));
 
@@ -11,6 +11,15 @@ const xml = label => `<hierarchy><node text="${label}" bounds="[1,1][20,20]" /><
 const inline = ['-s', serial, 'exec-out', 'uiautomator', 'dump', '/dev/tty'];
 
 beforeEach(() => { spawnSync.mockReset(); });
+
+function sessionContext() {
+  return {
+    serial, ensureAppVisible: jest.fn(), dismissDebuggerBanner: jest.fn(), tapAnyText: jest.fn(),
+    expectText: jest.fn(), expectAnyText: jest.fn(), findAnyNodeNow: labels => ({ label: labels[0] }),
+    openSettingsTab: jest.fn(), scrollToSetting: jest.fn(labels => ({ label: labels[0] })),
+    captureScreenshot: jest.fn(() => { throw new Error('diagnostic unavailable'); }),
+  };
+}
 
 it('reads a fresh inline hierarchy on each screen lookup without writing to shared storage', async () => {
   const ctx = createCaptureContext('adb', serial);
@@ -76,11 +85,7 @@ it.each(['startup', 'screen'])('replaces an outdated success report on a %s fail
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-screen-'));
   const target = path.join(output, 'latest-report.json');
   const failure = new Error('connection lost');
-  const context = {
-    serial, ensureAppVisible: jest.fn(), dismissDebuggerBanner: jest.fn(), tapAnyText: jest.fn(),
-    expectText: jest.fn(), expectAnyText: jest.fn(), findAnyNodeNow: labels => ({ label: labels[0] }),
-    captureScreenshot: jest.fn(() => { throw new Error('diagnostic unavailable'); }),
-  };
+  const context = sessionContext();
   const open = () => {
     if (phase === 'startup') throw failure;
     return context;
@@ -101,6 +106,85 @@ it.each(['startup', 'screen'])('replaces an outdated success report on a %s fail
     }
   } finally {
     fs.rmSync(target, { force: true });
+    fs.rmdirSync(output);
+  }
+});
+
+it.each([
+  ['Theme Mode', '[37,194][1043,31]', 'swipeDown'],
+  ['Language', '[37,194][1043,31]', 'swipeDown'],
+  ['Язык', '[37,30][1043,160]', 'swipeDown'],
+  ['Hugging Face Token', '[37,2130][1043,2330]', 'swipeUp'],
+  ['Hugging Face Token', '[0,0][0,0]', 'swipeUp'],
+])('reveals the %s row from %s without waiting for a different setting', async (label, covered, swipe) => {
+  const frame = bounds => ({ status: 0, stdout: `<hierarchy>
+    <node bounds="[0,0][1080,2400]" />
+    <node resource-id="settings-header" bounds="[0,63][1080,192]" />
+    <node resource-id="bottom-tab-settings" selected="true" bounds="[810,2143][1080,2380]" />
+    <node resource-id="settings-screen-content" bounds="[0,194][1080,2143]" />
+    <node text="${label}" bounds="${bounds}" />
+  </hierarchy>` });
+  spawnSync.mockReturnValueOnce(frame(covered)).mockReturnValueOnce(frame('[37,462][1043,670]'));
+  const ctx = createCaptureContext('adb', serial);
+  ctx.swipeDown = jest.fn();
+  ctx.swipeUp = jest.fn();
+  const row = await ctx.scrollToSetting([label]);
+  expect(row).toMatchObject({ label, node: { bounds: { centerY: 566 } } });
+  expect(ctx[swipe]).toHaveBeenCalledTimes(1);
+  expect(spawnSync).toHaveBeenCalledTimes(2);
+});
+
+it('reverses at the end of Settings even while memory bar widths keep changing', async () => {
+  const ctx = createCaptureContext('adb', serial);
+  ctx.swipeDown = jest.fn();
+  ctx.swipeUp = jest.fn();
+  let width = 200;
+  spawnSync.mockImplementation(() => ({ status: 0, stdout: `<hierarchy>
+    <node bounds="[0,0][1080,2400]" />
+    <node resource-id="settings-header" bounds="[0,63][1080,192]" />
+    <node resource-id="bottom-tab-settings" selected="true" bounds="[810,2143][1080,2380]" />
+    <node resource-id="settings-screen-content" bounds="[0,194][1080,2143]" />
+    <node resource-id="settings-memory-used-fill" bounds="[67,792][${width++},815]" />
+    ${ctx.swipeUp.mock.calls.length ? '<node text="Theme Mode" bounds="[37,540][1043,640]" />' : ''}
+  </hierarchy>` }));
+  await expect(ctx.scrollToSetting(['Theme Mode', 'Тема'])).resolves.toMatchObject({ label: 'Theme Mode' });
+  expect(ctx.swipeDown.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(ctx.swipeUp).toHaveBeenCalledTimes(1);
+});
+
+it('uses the token row and its destination without requiring the theme heading to stay visible', async () => {
+  const ctx = sessionContext();
+  await buildScreens().find(screen => screen.id === 'huggingface-token').run(ctx);
+  expect(ctx.openSettingsTab).toHaveBeenCalled();
+  expect(ctx.scrollToSetting).toHaveBeenCalledWith(['Hugging Face Token', 'Токен Hugging Face']);
+  expect(ctx.tapAnyText).toHaveBeenCalledWith(['Hugging Face Token'], { clearOfBottomOverlay: true });
+  expect(ctx.expectText).toHaveBeenCalledWith('Access token');
+  expect(ctx.expectText).not.toHaveBeenCalledWith('Theme Mode');
+});
+
+it('returns to the original Russian setting after a capture fails on a different route', async () => {
+  const ctx = sessionContext();
+  let language = 'Язык';
+  ctx.scrollToSetting.mockImplementation(labels => {
+    expect(labels).toContain(language);
+    return { label: language };
+  });
+  ctx.tapAnyText.mockImplementation(labels => {
+    expect(labels).toEqual([language]);
+    language = language === 'Язык' ? 'Language' : 'Язык';
+  });
+  const output = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-screen-'));
+  const screens = [{ id: 'home', run: async () => {
+    expect(language).toBe('Language');
+    throw new Error('sample failed');
+  } }];
+  try {
+    await expect(runCaptureSession(screens, () => ctx, output)).rejects.toThrow('sample failed');
+    expect(ctx.openSettingsTab).toHaveBeenCalledTimes(2);
+    expect(ctx.tapAnyText).toHaveBeenCalledTimes(2);
+    expect(language).toBe('Язык');
+  } finally {
+    fs.rmSync(path.join(output, 'latest-report.json'), { force: true });
     fs.rmdirSync(output);
   }
 });

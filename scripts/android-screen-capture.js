@@ -3,7 +3,11 @@
 const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
-const { captureAndroidScreenshot, dumpUiHierarchy } = require("./android-scenarios");
+const {
+  captureAndroidScreenshot, dumpUiHierarchy, parseUiSnapshot, findNodeInSnapshot,
+  findAnyNodeInSnapshot, findAnyNodeClearOfBottomOverlay, resolveScenarioVerticalSwipeGesture,
+  scrollToSettingsLabel, tapBottomTabResourceUntilSelected,
+} = require("./android-scenarios");
 
 const cliOptions = require.main === module ? parseCliOptions(process.argv.slice(2)) : {};
 const projectRoot = path.resolve(__dirname, "..");
@@ -24,8 +28,6 @@ const CHAT_EMPTY_LABELS = [
 const MODELS_TAB_LABELS = ["Models", "Модели"];
 const MODEL_CATALOG_LABELS = ["Model Catalog", "Каталог моделей"];
 const ALL_MODELS_LABELS = ["All Models", "Все модели"];
-const SETTINGS_TAB_LABELS = ["Settings", "Настройки"];
-const SETTINGS_TITLE_LABELS = ["Settings", "Настройки"];
 const THEME_MODE_LABELS = ["Theme Mode", "Тема"];
 const LANGUAGE_ROW_LABELS = ["Language", "Язык"];
 const SETTINGS_HF_TOKEN_LABELS = ["Hugging Face Token", "Токен Hugging Face"];
@@ -200,8 +202,7 @@ function buildScreens() {
       description: "Capture the Settings tab.",
       run: async (ctx) => {
         await goToSettings(ctx);
-        await ctx.expectText("Theme Mode");
-        await ctx.expectText("Language");
+        await ctx.scrollToSetting(THEME_MODE_LABELS);
       },
     },
     {
@@ -209,7 +210,7 @@ function buildScreens() {
       description: "Capture the System Prompt Presets screen.",
       run: async (ctx) => {
         await goToSettings(ctx);
-        await ctx.tapAnyText(["System Prompt Presets", "Пресеты системных промптов"]);
+        await tapSettingsRow(ctx, ["System Prompt Presets", "Пресеты системных промптов"]);
         await ctx.expectAnyText(["System Prompt Presets", "Пресеты системных промптов"]);
         await ctx.expectAnyText(["Add Preset", "Добавить пресет"]);
       },
@@ -219,7 +220,7 @@ function buildScreens() {
       description: "Capture the Storage Manager screen.",
       run: async (ctx) => {
         await goToSettings(ctx);
-        await ctx.tapAnyText(["Storage Manager", "Управление хранилищем"]);
+        await tapSettingsRow(ctx, ["Storage Manager", "Управление хранилищем"]);
         await ctx.expectAnyText(["Storage Manager", "Управление хранилищем"]);
         await ctx.expectAnyText(["Cleanup actions", "Действия очистки"]);
       },
@@ -229,7 +230,7 @@ function buildScreens() {
       description: "Capture the Privacy & Disclosures screen.",
       run: async (ctx) => {
         await goToSettings(ctx);
-        await ctx.tapAnyText(["Privacy & Disclosures", "Приватность и раскрытие данных"]);
+        await tapSettingsRow(ctx, ["Privacy & Disclosures", "Приватность и раскрытие данных"]);
         await ctx.expectAnyText(["Privacy & Disclosures", "Приватность и раскрытие данных"]);
         await ctx.expectAnyText([
           "Pocket AI is designed for local-first usage.",
@@ -318,33 +319,29 @@ async function goToConversationManagement(ctx) {
 
 async function goToSettings(ctx) {
   await goToHome(ctx);
-  await ctx.tapAnyText(SETTINGS_TAB_LABELS);
-  await ctx.expectAnyText(SETTINGS_TITLE_LABELS);
-  await ctx.expectAnyText(THEME_MODE_LABELS, { timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS });
+  await ctx.openSettingsTab();
+}
+
+async function tapSettingsRow(ctx, labels) {
+  const { label } = await ctx.scrollToSetting(labels);
+  await ctx.tapAnyText([label], { clearOfBottomOverlay: true });
 }
 
 async function goToHuggingFaceToken(ctx) {
   await goToSettings(ctx);
-  await ctx.tapAnyText(SETTINGS_HF_TOKEN_LABELS);
-  await ctx.expectAnyText(SETTINGS_HF_TOKEN_LABELS);
+  await tapSettingsRow(ctx, SETTINGS_HF_TOKEN_LABELS);
 }
 
 async function goToModelDetails(ctx) {
   await goToModelsCatalog(ctx);
-  await ctx.tapText("Details", { timeoutMs: 15_000 });
+  await ctx.tapAnyText(["Details", "Детали"], { timeoutMs: 15_000, clearOfBottomOverlay: true });
   await ctx.expectAnyText(MODEL_DETAILS_TITLE_LABELS);
 }
 
 async function readCurrentLanguageLabel(ctx) {
   await goToSettings(ctx);
 
-  const languageNode = await ctx.findAnyNodeNow(LANGUAGE_ROW_LABELS, {
-    visibleOnly: true,
-  });
-  if (!languageNode) {
-    throw new Error("Could not find the language row while preparing English screen captures.");
-  }
-
+  const languageNode = await ctx.scrollToSetting(LANGUAGE_ROW_LABELS);
   return languageNode.label;
 }
 
@@ -353,10 +350,9 @@ async function ensureEnglishUi(ctx, languageState) {
     return;
   }
 
-  await ctx.tapAnyText([LANGUAGE_ROW_LABELS[1]]);
+  await tapSettingsRow(ctx, [LANGUAGE_ROW_LABELS[1]]);
   languageState.switchedToEnglish = true;
-  await ctx.expectText(LANGUAGE_ROW_LABELS[0], { timeoutMs: 5_000 });
-  await ctx.expectText(THEME_MODE_LABELS[0], { timeoutMs: 5_000 });
+  await ctx.scrollToSetting([LANGUAGE_ROW_LABELS[0]]);
   await goToHome(ctx);
 }
 
@@ -365,16 +361,35 @@ async function restoreOriginalLanguage(ctx, languageState) {
     return;
   }
 
-  await goToSettings(ctx);
-  await ctx.tapAnyText([LANGUAGE_ROW_LABELS[0]]);
-  await ctx.expectText(languageState.originalLabel, { timeoutMs: 5_000 });
-  await ctx.expectText(THEME_MODE_LABELS[1], { timeoutMs: 5_000 });
+  const current = await readCurrentLanguageLabel(ctx);
+  if (current !== languageState.originalLabel) {
+    await tapSettingsRow(ctx, [current]);
+    await ctx.scrollToSetting([languageState.originalLabel]);
+  }
   await goToHome(ctx);
 }
 
 function createCaptureContext(adbPath, serial, outputDir = artifactsRoot) {
-  return {
+  const swipe = async (direction, options) => {
+    const { startX, startY, endX, endY } = resolveScenarioVerticalSwipeGesture(options.snapshot, direction, options);
+    runChecked(adbPath, ["-s", serial, "shell", "input", "swipe",
+      String(startX), String(startY), String(endX), String(endY), "250"]);
+    await delay(900);
+  };
+  const ctx = {
     serial,
+    openSettingsTab: () => tapBottomTabResourceUntilSelected(ctx, "bottom-tab-settings",
+      "settings-screen-content", { adbPath, timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS }),
+    swipeUp: (options) => swipe("up", options),
+    swipeDown: (options) => swipe("down", options),
+    scrollToSetting: (labels) => scrollToSettingsLabel(ctx, labels, {
+      adbPath, timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
+      // Theme and Language precede the deeper links. A restored position may
+      // only expose inverted bounds for a row clipped above the header.
+      initialDirection: labels.some((label) =>
+        THEME_MODE_LABELS.includes(label) || LANGUAGE_ROW_LABELS.includes(label)) ? "down" : "up",
+      createSnapshot: readSnapshot,
+    }),
     ensureAppVisible: async () => {
       const homeNode = await findAnyNodeNow(adbPath, serial, HOME_SECTION_LABELS, {
         visibleOnly: true,
@@ -432,6 +447,7 @@ function createCaptureContext(adbPath, serial, outputDir = artifactsRoot) {
       const { label, node } = await waitForAnyNode(adbPath, serial, labels, {
         timeoutMs: options.timeoutMs,
         visibleOnly: true,
+        clearOfBottomOverlay: options.clearOfBottomOverlay,
       });
 
       if (!node.bounds) {
@@ -483,6 +499,7 @@ function createCaptureContext(adbPath, serial, outputDir = artifactsRoot) {
       }
     },
   };
+  return ctx;
 }
 
 function selectScreens(screens, requestedScreenIds) {
@@ -692,12 +709,8 @@ async function waitForAnyNode(adbPath, serial, labels, options = {}) {
   const startedAt = Date.now();
 
   while (Date.now() - startedAt < timeoutMs) {
-    for (const label of labels) {
-      const node = await findNodeNow(adbPath, serial, label, options);
-      if (node) {
-        return { label, node };
-      }
-    }
+    const match = await findAnyNodeNow(adbPath, serial, labels, options);
+    if (match) return match;
 
     await delay(600);
   }
@@ -707,132 +720,23 @@ async function waitForAnyNode(adbPath, serial, labels, options = {}) {
   );
 }
 
-async function findAnyNodeNow(adbPath, serial, labels, options = {}) {
-  for (const label of labels) {
-    const node = await findNodeNow(adbPath, serial, label, options);
-    if (node) {
-      return { label, node };
-    }
-  }
+function readSnapshot(adbPath, serial) {
+  return parseUiSnapshot(dumpUiHierarchy(adbPath, serial));
+}
 
-  return null;
+async function findAnyNodeNow(adbPath, serial, labels, options = {}) {
+  const snapshot = readSnapshot(adbPath, serial);
+  return options.clearOfBottomOverlay
+    ? findAnyNodeClearOfBottomOverlay(snapshot, labels)
+    : findAnyNodeInSnapshot(snapshot, labels, options);
 }
 
 async function findNodeNow(adbPath, serial, label, options = {}) {
-  const xml = dumpUiHierarchy(adbPath, serial);
-  const nodes = parseUiNodes(xml);
-  const matches = nodes.filter((node) => {
-    if (!matchesLabel(node, label)) {
-      return false;
-    }
-
-    if (options.visibleOnly && !node.bounds) {
-      return false;
-    }
-
-    return true;
-  });
-
-  if (matches.length === 0) {
-    return null;
-  }
-
-  return pickBestNode(matches);
-}
-
-function parseUiNodes(xml) {
-  const nodes = [];
-  const nodeRegex = /<node\b([^>]*?)(?:\/>|>)/g;
-  let match = nodeRegex.exec(xml);
-
-  while (match) {
-    const rawAttributes = match[1];
-    const attributes = {};
-    const attrRegex = /([\w:-]+)="([^"]*)"/g;
-    let attrMatch = attrRegex.exec(rawAttributes);
-
-    while (attrMatch) {
-      attributes[attrMatch[1]] = decodeXmlEntities(attrMatch[2]);
-      attrMatch = attrRegex.exec(rawAttributes);
-    }
-
-    nodes.push({
-      text: attributes.text || "",
-      contentDesc: attributes["content-desc"] || "",
-      clickable: attributes.clickable === "true",
-      bounds: parseBounds(attributes.bounds),
-    });
-
-    match = nodeRegex.exec(xml);
-  }
-
-  return nodes;
-}
-
-function matchesLabel(node, label) {
-  const normalizedLabel = normalizeUiLabel(label);
-  const normalizedText = normalizeUiLabel(node.text);
-  const normalizedContentDesc = normalizeUiLabel(node.contentDesc);
-
-  return (
-    node.text === label
-    || node.contentDesc === label
-    || node.contentDesc.endsWith(`, ${label}`)
-    || node.contentDesc.includes(`, ${label},`)
-    || normalizedText === normalizedLabel
-    || normalizedContentDesc === normalizedLabel
-    || normalizedContentDesc.endsWith(`, ${normalizedLabel}`)
-    || normalizedContentDesc.includes(`, ${normalizedLabel},`)
-  );
-}
-
-function normalizeUiLabel(value) {
-  return (value || "").replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-function pickBestNode(nodes) {
-  return [...nodes].sort((left, right) => {
-    const clickableDelta = Number(right.clickable) - Number(left.clickable);
-    if (clickableDelta !== 0) {
-      return clickableDelta;
-    }
-
-    const leftArea = left.bounds ? left.bounds.area : Number.MAX_SAFE_INTEGER;
-    const rightArea = right.bounds ? right.bounds.area : Number.MAX_SAFE_INTEGER;
-    return leftArea - rightArea;
-  })[0];
-}
-
-function parseBounds(rawBounds) {
-  if (!rawBounds) {
-    return null;
-  }
-
-  const match = rawBounds.match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
-  if (!match) {
-    return null;
-  }
-
-  const [, left, top, right, bottom] = match.map(Number);
-  const width = right - left;
-  const height = bottom - top;
-
-  return {
-    left,
-    top,
-    right,
-    bottom,
-    width,
-    height,
-    area: width * height,
-    centerX: Math.round(left + width / 2),
-    centerY: Math.round(top + height / 2),
-  };
+  return findNodeInSnapshot(readSnapshot(adbPath, serial), label, options);
 }
 
 async function dismissDebuggerBannerIfPresent(adbPath, serial) {
-  const xml = dumpUiHierarchy(adbPath, serial);
-  const nodes = parseUiNodes(xml);
+  const { nodes } = readSnapshot(adbPath, serial);
   const hasDebuggerBanner = nodes.some(
     (node) =>
       node.text === "Open debugger to view warnings."
@@ -869,15 +773,6 @@ async function dismissDebuggerBannerIfPresent(adbPath, serial) {
   ]);
 
   await delay(600);
-}
-
-function decodeXmlEntities(value) {
-  return value
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&#10;/g, "\n");
 }
 
 function writeReport(serial, results, outputDir, error) {
@@ -1058,4 +953,4 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-module.exports = { createCaptureContext, runCaptureSession };
+module.exports = { buildScreens, createCaptureContext, runCaptureSession };

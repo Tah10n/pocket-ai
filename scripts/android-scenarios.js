@@ -2826,6 +2826,10 @@ async function openThemeStyleSheet(ctx, options = {}) {
 
 function findResourceIdClearOfOverlays(snapshot, resourceId) {
   const node = findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly: true });
+  return settingsNodeClearOfOverlays(snapshot, node);
+}
+
+function settingsNodeClearOfOverlays(snapshot, node) {
   if (!node || !isBoundsClearOfBottomOverlay(node.bounds, snapshot.viewportBounds)) {
     return null;
   }
@@ -2840,6 +2844,17 @@ function findResourceIdClearOfOverlays(snapshot, resourceId) {
 }
 
 async function scrollToResourceId(ctx, resourceId, options = {}) {
+  return scrollToSettingsItem(ctx, `resource id "${resourceId}"`,
+    (snapshot, visibleOnly) => findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly }), options);
+}
+
+async function scrollToSettingsLabel(ctx, labels, options = {}) {
+  const node = await scrollToSettingsItem(ctx, `settings row "${labels.join(' / ')}"`,
+    (snapshot, visibleOnly) => findAnyNodeInSnapshot(snapshot, labels, { visibleOnly })?.node, options);
+  return { node, label: labels.find((label) => matchesLabel(node, label)) };
+}
+
+async function scrollToSettingsItem(ctx, description, findTarget, options) {
   const timeoutMs = options.timeoutMs ?? 20_000;
   // Retain the thirteen-gesture total budget, but do not reverse after only three
   // progressing gestures when Settings restored a scroll position below the target.
@@ -2850,15 +2865,17 @@ async function scrollToResourceId(ctx, resourceId, options = {}) {
   const startedAt = Date.now();
   const counts = { down: 0, up: 0 };
   const exhausted = new Set();
-  let direction = "down";
+  let direction = options.initialDirection === "up" ? "up" : "down";
   let unchanged = 0;
   let snapshot = createSnapshot(adbPath, ctx.serial);
-  const fingerprint = (value) => JSON.stringify(value.nodes.map((node) => [
-    node.resourceId, node.className, node.bounds,
-  ]));
+  // Live memory and disk meters change width even at the top of the list.
+  // Only movement along the scroll axis is evidence of vertical progress.
+  const fingerprint = (value) => JSON.stringify(value.nodes
+    .filter((node) => !/^settings-(memory|storage)-.*-fill$/.test(node.resourceId))
+    .map((node) => [node.resourceId, node.className, node.bounds?.top, node.bounds?.bottom]));
 
   for (let attempt = 0; attempt <= maxSwipes; attempt += 1) {
-    const node = findResourceIdClearOfOverlays(snapshot, resourceId);
+    const node = settingsNodeClearOfOverlays(snapshot, findTarget(snapshot, true));
     const ready = node && (!options.isReady || options.isReady(snapshot));
     if (ready) return node;
     if (attempt === maxSwipes || Date.now() - startedAt >= timeoutMs) break;
@@ -2867,9 +2884,9 @@ async function scrollToResourceId(ctx, resourceId, options = {}) {
       error.uiSnapshot = snapshot;
       throw error;
     }
-    const target = findResourceIdInSnapshot(snapshot, resourceId);
+    const target = findTarget(snapshot, false);
     const header = findResourceIdInSnapshot(snapshot, "settings-header", { visibleOnly: true });
-    if (target?.bounds) {
+    if (hasPositiveBounds(target?.bounds)) {
       // A clipped parent may be exposed without its selectable children. Reveal
       // it from the nearest edge instead of accepting the parent's tiny sliver.
       const boundary = node && options.isReady
@@ -2893,7 +2910,7 @@ async function scrollToResourceId(ctx, resourceId, options = {}) {
     }
   }
   const error = new Error(withUiSnapshotSummary(snapshot,
-    `Timed out waiting for resource id "${resourceId}" outside the header and bottom overlays. `
+    `Timed out waiting for ${description} outside the header and bottom overlays. `
       + `Bounded swipes: down=${counts.down}, up=${counts.up}.`));
   error.uiSnapshot = snapshot;
   throw error;
@@ -12005,6 +12022,7 @@ module.exports = {
   selectScenarios,
   scrollTtsPublicControlsIntoView,
   scrollToResourceId,
+  scrollToSettingsLabel,
   parseCliOptions,
   readAndroidProcessRssBytes,
   summarizePocketAnydocSessionQaLog,

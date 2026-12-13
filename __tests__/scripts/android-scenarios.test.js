@@ -78,6 +78,7 @@ const {
   hasConversationHistoryStartAnchor,
   hideChatQaEvidenceForVisualCapture,
   findTextOnlySentMessageNode,
+  observeTextOnlyFallbackReply,
   findNodeInSnapshot,
   isBoundsClearOfBottomOverlay,
   getBottomTabTapPoint,
@@ -3426,7 +3427,7 @@ describe('android-scenarios pack selection', () => {
     }
   });
 
-  it('sends a text prompt for current-state loaded fallback smoke with fallback copy only inside the attachment menu', async () => {
+  it.each([[true, false], [false, false], [true, true]])('sends after reading the fallback inside the attachment menu (controls: %s, scroll: %s)', async (showControls, offscreen) => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-adb-'));
     const previousAndroidHome = process.env.ANDROID_HOME;
     const previousAndroidSdkRoot = process.env.ANDROID_SDK_ROOT;
@@ -3436,12 +3437,21 @@ describe('android-scenarios pack selection', () => {
     let prompt = null;
     let sendTapped = false;
     let attachmentMenuOpened = false;
+    let qaPanel = true;
+    let firstSentFrame = true;
+    let scrolled = false;
     const textOnlyHierarchyXml = () => `
       <hierarchy>
         <node text="" content-desc="" clickable="false" enabled="true" bounds="[0,0][1080,2400]" />
         <node text="Pocket AI" content-desc="" clickable="false" enabled="true" bounds="[20,40][420,120]" />
         <node text="Recent Conversations" content-desc="" clickable="false" enabled="true" bounds="[20,160][720,240]" />
         <node text="Active model" content-desc="" clickable="false" enabled="true" bounds="[20,260][720,340]" />
+        ${qaPanel ? `
+          <node resource-id="chat-qa-generation-evidence" bounds="[0,360][1080,1050]">
+            ${showControls ? '<node resource-id="com.pocketai:id/chat-qa-hide-generation-evidence" content-desc="chat-qa-hide-generation-evidence-action" enabled="true" clickable="true" bounds="[440,700][640,800]" />' : ''}
+          </node>` : ''}
+        <node resource-id="chat-list-viewport" bounds="[0,1060][1080,1820]" />
+        <node resource-id="bottom-tab-chat" selected="true" bounds="[270,2100][540,2280]" />
         <node resource-id="chat-attach-menu-button" text="" content-desc="Attach file" clickable="true" enabled="true" bounds="[40,1840][180,1980]" />
         <node text="${prompt || ''}" content-desc="Chat message input" clickable="true" enabled="true" bounds="[200,1840][860,1980]" />
         <node text="" content-desc="Send message" clickable="true" enabled="${prompt ? 'true' : 'false'}" bounds="[900,1840][1040,1980]" />
@@ -3492,6 +3502,24 @@ describe('android-scenarios pack selection', () => {
           attachmentMenuOpened = false;
         }
         if (args.includes('exec-out')) {
+          if (sendTapped && showControls && firstSentFrame) {
+            // The user bubble moves up as the assistant answer grows.
+            firstSentFrame = false;
+            return {
+              status: 0,
+              stdout: `<hierarchy>
+                <node bounds="[0,0][1080,2400]" />
+                <node text="${prompt}" clickable="false" bounds="[40,1540][1040,1660]" />
+                <node content-desc="Chat message input" bounds="[200,1840][860,1980]" />
+              </hierarchy>`,
+              stderr: '',
+            };
+          }
+          if (sendTapped && offscreen && !scrolled) {
+            const replyOnly = sentHierarchyXml().replace(`text="${prompt}"`, 'text=""')
+              .replace('<hierarchy>', '<hierarchy><node resource-id="chat-list-viewport" bounds="[0,260][1080,1820]" />');
+            return { status: 0, stdout: replyOnly, stderr: '' };
+          }
           return {
             status: 0,
             stdout: sendTapped
@@ -3513,7 +3541,13 @@ describe('android-scenarios pack selection', () => {
 
       const scenario = isolatedBuildScenarios().find((candidate) => candidate.id === 'chat-attachment-current-state-smoke');
       const tapAnyText = jest.fn((labels) => {
+        if (labels.includes('chat-qa-hide-generation-evidence-action')) {
+          expect(attachmentMenuOpened).toBe(false);
+          expect(showControls && qaPanel).toBe(true);
+          qaPanel = false;
+        }
         if (labels.includes('Chat message input')) {
+          expect(qaPanel).toBe(!showControls);
           events.push('tap-input');
         }
         if (labels.includes('Send message')) {
@@ -3530,12 +3564,14 @@ describe('android-scenarios pack selection', () => {
         expectAnyText: jest.fn().mockResolvedValue(undefined),
         tapAnyText,
         tapBottomTab: jest.fn().mockResolvedValue(undefined),
+        swipeDown: jest.fn(async () => { scrolled = true; }),
         captureScreenshot: jest.fn(() => path.join(tempDir, 'chat-attachment-current-state-smoke.png')),
       };
 
       await scenario.run(ctx);
 
       expect(attachmentMenuOpened).toBe(false);
+      expect(ctx.swipeDown).toHaveBeenCalledTimes(offscreen ? 1 : 0);
 
       expect(prompt).toMatch(/^Text fallback smoke \d+ \d+ Reply with hello only$/);
       expect(escapeAdbInputText(prompt)).toBe(prompt.replace(/ /g, '%s'));
@@ -3691,6 +3727,48 @@ describe('android-scenarios pack selection', () => {
       }
       fs.rmSync(tempDir, { force: true, recursive: true });
     }
+  });
+
+  it('does not count a matching chat title or an off-screen bubble as a visible fallback message', () => {
+    const prompt = 'Text fallback smoke';
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2400]" />
+        <node resource-id="com.pocketai:id/chat-header-title" text="${prompt}" clickable="false" bounds="[179,112][766,226]" />
+        <node text="${prompt}" clickable="false" bounds="[153,1529][1012,1289]" />
+        <node text="" content-desc="Chat message input" clickable="true" bounds="[192,2003][888,2119]" />
+      </hierarchy>
+    `);
+
+    expect(findTextOnlySentMessageNode(snapshot, prompt)).toBeNull();
+  });
+
+  it('requires the same completed reply when a long response scrolls the verified prompt off-screen', () => {
+    const prompt = 'Text fallback smoke 123 456 Reply with hello only';
+    const frame = (showPrompt, state, id, contentId = id) => parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2400]" />
+        <node resource-id="chat-header-title" text="${prompt}" bounds="[179,112][766,226]" />
+        ${showPrompt ? `<node text="${prompt}" bounds="[140,320][1040,420]" />` : ''}
+        <node resource-id="com.pocketai:id/assistant-message-state-${state}-${id}" bounds="[50,500][1060,1820]">
+          <node resource-id="assistant-message-content-${contentId}" bounds="[60,510][1040,1790]">
+            <node text="A long reply" bounds="[80,540][1030,1780]" />
+          </node>
+        </node>
+        <node content-desc="Chat message input" bounds="[200,1840][860,1980]" />
+      </hierarchy>
+    `);
+    const first = observeTextOnlyFallbackReply(frame(true, 'streaming', 'a'), prompt);
+    expect(first).toEqual({ assistantId: 'a', response: null });
+    expect(observeTextOnlyFallbackReply(frame(false, 'complete', 'a'), prompt).response).toBeNull();
+    for (const snapshot of [
+      frame(false, 'complete', 'b'), frame(false, 'complete', 'a', 'b'), frame(false, 'error', 'a'),
+      frame(false, 'stopped', 'a'), frame(false, 'streaming', 'a'),
+    ]) {
+      expect(observeTextOnlyFallbackReply(snapshot, prompt, first.assistantId).response).toBeNull();
+    }
+    const completed = observeTextOnlyFallbackReply(frame(false, 'complete', 'a'), prompt, first.assistantId);
+    expect(completed.response.text).toBe('A long reply');
   });
 
   it('does not treat text still in the composer input as a sent fallback message', () => {

@@ -32,7 +32,7 @@ const OPERATION_ERRORS = ['action_failed', 'engine_not_ready', 'engine_busy', 'e
   'local_tool_unsupported', 'local_tool_cancelled', 'local_tool_timeout', 'local_tool_round_limit', 'local_tool_call_limit',
   'local_tool_token_limit', 'local_tool_result_limit', 'local_tool_invalid_proposal', 'local_tool_duplicate_id',
   'local_tool_conflicting_id', 'local_tool_context_limit', 'message_too_long', 'chat_model_not_loaded', 'chat_model_mismatch',
-  'chat_history_busy', ...ISSUES];
+  'chat_history_busy', 'cache_write_failed', ...ISSUES];
 const COUNTERS = ['documentEmbeddings', 'queryEmbeddings', 'rerankCalls', 'nativeStarted', 'nativeSettled', 'restored'];
 const NUMBERS = [...COUNTERS, 'chunkCount', 'sourceEntryCount', 'indexCount', 'nativeSteps', 'toolCalls', 'outputCharacters', 'promptTokens', 'tokensEvaluated'];
 const BOOLEANS = ['fixtureVerified', 'modelRestored', 'profileRestored', 'probabilityRestored', 'resultReturned', 'membershipMatched', 'locatorMatched',
@@ -135,6 +135,7 @@ function validateDocumentRetrievalEvidence(input, { readyForColdReopen = false, 
   'Preparation Stop did not drain the actual document embedding, restore A or reject provisional readiness.');
   const prepared = byId.prepare_indexes;
   requireValue(byId.prepare_models.fixtureVerified === true && byId.prepare_corpus.chunkCount === 12
+    && !prepared.operationErrorCode && !prepared.fallbackReason
     && prepared.documentEmbeddings === 12 && prepared.queryEmbeddings === 0 && prepared.rerankCalls === 0
     && prepared.nativeStarted === 12 && prepared.nativeSettled === 12 && prepared.restored === 1 && prepared.indexCount === 4,
   'Real document indexing and four readiness manifests are unproven.');

@@ -431,6 +431,12 @@ async function execute({ operationTimeoutMs = 600_000, downloadTimeoutMs = 900_0
     check(preparation.documentEmbeddings === 12 && preparation.queryEmbeddings === 0 && preparation.nativeStarted === preparation.nativeSettled);
     indexesPending.operation = 'prepare_indexes_restore_check'; check(preparation.restored === 1);
     indexesPending.operation = 'prepare_indexes_index_check';
+    // Retrieval can use in-memory vectors after a failed write. This scenario requires durable indexes.
+    if (prepared.cacheFailures?.length) {
+      const reason = prepared.cacheFailures[0].reason;
+      check(reason === 'quota_exceeded' || reason === 'cache_write_failed');
+      throw new DocumentRetrievalError(reason);
+    }
     for (const item of corpus) { const identity = documentIndexStore.inspect(threadId, item.attachmentId); check(identity); item.fingerprint = documentIndexFingerprint(identity); }
     pass({ id: 'prepare_indexes', ...indexesPending, ...preparation, indexCount: corpus.length });
     pendingStep = undefined; pendingCount = undefined;

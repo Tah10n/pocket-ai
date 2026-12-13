@@ -236,6 +236,33 @@ it('retains bounded Stop preparation failure diagnostics without accepting fallb
   expect(sanitizeDocumentRetrievalEvidence(input).steps.find(step => step.id === 'stop_prepare').sourceEntryCount).toBeUndefined();
 });
 
+it.each([['quota_exceeded', 0], ['cache_write_failed', 3]])(
+  'preserves %s when embeddings drained but the indexes were not all published', async (operationErrorCode, indexCount) => {
+    const input = receipt();
+    Object.assign(input, { status: 'failed', phase: 'prepare_indexes', failureCode: 'operation_failed' });
+    const operation = 'prepare_indexes_index_check';
+    const stepIndex = input.steps.findIndex(item => item.id === input.phase);
+    const step = input.steps[stepIndex];
+    Object.assign(step, { status: 'failed', operation, operationErrorCode, sourceEntryCount: 4, indexCount,
+      actualMode: 'lexical', cacheFailures: [{ attachmentId: 'private-id', reason: operationErrorCode }], message: '/private/path' });
+    input.steps = input.steps.map((item, i) => i > stepIndex ? { id: item.id, status: 'not_run' } : item);
+    input.cases = input.cases.map(({ queryId, mode }) => ({ queryId, mode, status: 'not_run' }));
+    const safe = sanitizeDocumentRetrievalEvidence(input);
+    const failed = safe.steps.find(item => item.id === input.phase);
+    expect(failed).toMatchObject({ status: 'failed', operation, operationErrorCode, sourceEntryCount: 4, indexCount,
+      documentEmbeddings: 12, nativeStarted: 12, nativeSettled: 12, restored: 1, actualMode: 'lexical' });
+    expect(failed.fallbackReason).toBeUndefined();
+    expect(JSON.stringify(safe)).not.toMatch(/private|cacheFailures|attachmentId/);
+    await expect(waitForDocumentRetrievalEvidence(async () => input)).rejects.toThrow(
+      'phase=prepare_indexes, code=operation_failed, operation=' + operation + ', operationErrorCode=' + operationErrorCode);
+    expect(() => validateDocumentRetrievalEvidence(input)).toThrow('incomplete provenance or status');
+
+    const mislabeled = receipt();
+    Object.assign(mislabeled.steps.find(item => item.id === 'prepare_indexes'), { operation, operationErrorCode });
+    expect(() => validateDocumentRetrievalEvidence(mislabeled)).toThrow('four readiness manifests');
+  },
+);
+
 it('retains indexing and frozen query failure progress while rejecting private identifiers and fallback success', () => {
   const input = receipt(); input.status = 'failed'; input.phase = 'prepare_indexes'; input.failureCode = 'assertion';
   const pending = input.steps.find(step => step.id === 'prepare_indexes');

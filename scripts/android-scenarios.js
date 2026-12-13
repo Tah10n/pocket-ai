@@ -7785,6 +7785,17 @@ async function ensureLoadedModelTextFallbackPrecondition(ctx) {
 }
 
 async function sendTextOnlyFallbackSmokeMessage(ctx, adbPath, prompt) {
+  // A fast reply can push the sent bubble above the viewport under the QA controls.
+  // Some QA builds expose only markers and have no hide action.
+  const hide = findResourceIdInSnapshot(
+    createUiSnapshot(adbPath, ctx.serial),
+    "chat-qa-hide-generation-evidence",
+    { visibleOnly: true }
+  );
+  if (hide?.enabled && hide.clickable && matchesLabel(hide, CHAT_QA_HIDE_EVIDENCE_ACCESSIBILITY_LABEL)) {
+    await hideChatQaEvidenceForVisualCapture(ctx, { adbPath });
+  }
+
   await ctx.tapAnyText(CHAT_INPUT_LABELS, {
     allowBottomOverlay: true,
     timeoutMs: 5_000,
@@ -7800,87 +7811,77 @@ async function sendTextOnlyFallbackSmokeMessage(ctx, adbPath, prompt) {
   await ctx.tapAnyText(CHAT_SEND_LABELS, {
     allowBottomOverlay: true,
     timeoutMs: 5_000,
-    afterTapDelayMs: 1_000,
+    afterTapDelayMs: 0,
   });
-  await waitForTextOnlyFallbackSentMessage(adbPath, ctx.serial, prompt, {
-    timeoutMs: 10_000,
-  }).then((sentMessageNode) => waitForTextOnlyFallbackAssistantResponse(adbPath, ctx.serial, sentMessageNode, prompt, {
-    timeoutMs: 45_000,
-  }));
+  await waitForTextOnlyFallbackReply(ctx, adbPath, prompt);
 }
 
-async function waitForTextOnlyFallbackSentMessage(adbPath, serial, prompt, options = {}) {
-  const timeoutMs = options.timeoutMs ?? 10_000;
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < timeoutMs) {
+async function waitForTextOnlyFallbackReply(ctx, adbPath, prompt) {
+  const { serial } = ctx;
+  let deadline = Date.now() + 10_000;
+  let assistantId = null;
+  let sent = false;
+  let swipes = 0;
+  while (Date.now() < deadline) {
     const snapshot = createUiSnapshot(adbPath, serial);
-    const sentMessageNode = findTextOnlySentMessageNode(snapshot, prompt);
-    if (sentMessageNode && !findPromptInComposerInputNode(snapshot, prompt)) {
-      return sentMessageNode;
+    const visiblePrompt = findTextOnlySentMessageNode(snapshot, prompt);
+    if (!sent && visiblePrompt && !findPromptInComposerInputNode(snapshot, prompt)) {
+      sent = true;
+      deadline = Date.now() + 45_000;
+    }
+    if (sent) {
+      const observation = observeTextOnlyFallbackReply(snapshot, prompt, assistantId);
+      if (observation.response) return observation.response;
+      assistantId = observation.assistantId;
+    }
+    // A fast reply can finish between dumps. Scroll back to prove the pair,
+    // never accept an unbound answer or the chat title as a substitute.
+    if (!assistantId && !visiblePrompt && swipes < 3
+      && findResourceIdInSnapshot(snapshot, CHAT_LIST_VIEWPORT_RESOURCE_ID, { visibleOnly: true })
+      && findVisibleAssistantTokens(snapshot).some((token) => token.state === "complete")) {
+      await ctx.swipeDown({ snapshot });
+      swipes += 1;
+      continue;
     }
 
-    await delay(500);
+    await delay(sent ? 800 : 500);
   }
 
   throw new Error(
     withUiSummary(
       adbPath,
       serial,
-      `Timed out waiting for text-only fallback prompt "${prompt}" to appear as a sent chat message with the composer cleared.`
+      sent ? `Timed out waiting for a non-empty assistant response after text-only fallback prompt "${prompt}".`
+        : `Timed out waiting for text-only fallback prompt "${prompt}" to appear as a sent chat message with the composer cleared.`
     )
   );
 }
 
 function findTextOnlySentMessageNode(snapshot, prompt) {
   return findMatchingNodes(snapshot, prompt, { visibleOnly: true })
-    .find((node) => !isComposerInputNode(node) && node.clickable !== true) ?? null;
+    .find((node) => !isComposerInputNode(node)
+      && !isResourceId(node, "chat-header-title")
+      && node.clickable !== true) ?? null;
 }
 
-async function waitForTextOnlyFallbackAssistantResponse(adbPath, serial, sentMessageNode, prompt, options = {}) {
-  const timeoutMs = options.timeoutMs ?? 45_000;
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < timeoutMs) {
-    const snapshot = createUiSnapshot(adbPath, serial);
-    const responseNode = findTextOnlyFallbackAssistantResponseNode(snapshot, sentMessageNode, prompt);
-    if (responseNode) {
-      return responseNode;
-    }
-
-    await delay(800);
+function observeTextOnlyFallbackReply(snapshot, prompt, assistantId = null) {
+  if (findPromptInComposerInputNode(snapshot, prompt)) return { assistantId, response: null };
+  const sent = findTextOnlySentMessageNode(snapshot, prompt);
+  // Bind only while both bubbles are visible in this new chat. A long answer
+  // may push the prompt out of view before its final frame.
+  if (!assistantId && sent) {
+    const replies = findResourcePrefixNodesInSnapshot(snapshot, "assistant-message-state-", { visibleOnly: true })
+      .filter((node) => node.bounds.top > sent.bounds.bottom)
+      .map(extractConversationToken)
+      .filter((token) => token && (token.state === "streaming" || token.state === "complete"));
+    if (replies.length === 1) assistantId = replies[0].id;
   }
-
-  throw new Error(
-    withUiSummary(
-      adbPath,
-      serial,
-      `Timed out waiting for a non-empty assistant response after text-only fallback prompt "${prompt}".`
-    )
-  );
-}
-
-function findTextOnlyFallbackAssistantResponseNode(snapshot, sentMessageNode, prompt) {
-  const sentBottom = sentMessageNode?.bounds?.bottom ?? 0;
-  const viewportBottom = snapshot.viewportBounds?.bottom ?? Number.POSITIVE_INFINITY;
-
-  return snapshot.nodes.find((node) => {
-    if (!node.bounds || node.bounds.top <= sentBottom) {
-      return false;
-    }
-
-    if (node.bounds.top > viewportBottom - DEFAULT_TAP_SAFE_BOTTOM_INSET_MIN_PX) {
-      return false;
-    }
-
-    if (!isPreparedAssistantResponseCandidateNode(node)) {
-      return false;
-    }
-
-    const hasResponseLabel = isPreparedAssistantResponseLabel(node.text, prompt)
-      || isPreparedAssistantResponseLabel(node.contentDesc, prompt);
-    return hasResponseLabel && isInsidePreparedAssistantResponseContent(snapshot, node, sentBottom);
-  }) ?? null;
+  if (!assistantId) return { assistantId, response: null };
+  const complete = findResourceIdInSnapshot(snapshot, `assistant-message-state-complete-${assistantId}`, { visibleOnly: true });
+  const content = findResourceIdInSnapshot(snapshot, `assistant-message-content-${assistantId}`, { visibleOnly: true });
+  if (!complete || !content || !containsBounds(complete.bounds, content.bounds)) return { assistantId, response: null };
+  const response = findPreparedAssistantResponseNode(snapshot, { promptMatch: { node: sent } }, prompt);
+  return { assistantId, response: response && containsBounds(content.bounds, response.bounds) ? response : null };
 }
 
 function findPromptInComposerInputNode(snapshot, prompt) {
@@ -12003,6 +12004,7 @@ module.exports = {
   findPreparedSentMessageContext,
   findPreparedAssistantResponseNode,
   findTextOnlySentMessageNode,
+  observeTextOnlyFallbackReply,
   findSettledDocumentCancellationSendAction,
   findNodeInSnapshot,
   findResourceIdInSnapshot,

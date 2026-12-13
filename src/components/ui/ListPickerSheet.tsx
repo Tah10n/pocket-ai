@@ -47,6 +47,7 @@ export interface ListPickerSheetEmptyState {
 interface ListPickerSheetContentProps {
   title: string;
   subtitle?: string;
+  selectedLabel?: string;
   onClose: () => void;
   androidContentBlurTargetRef?: AndroidBlurTargetRef | null;
   actions?: React.ReactNode;
@@ -63,10 +64,10 @@ interface ListPickerSheetProps extends ListPickerSheetContentProps {
 
 function ListPickerRow({
   item,
-  activeLabel,
+  selectedLabel,
 }: {
   item: ListPickerSheetItem;
-  activeLabel: string;
+  selectedLabel: string;
 }) {
   const hasAction = typeof item.onPress === 'function';
   const isInteractive = hasAction && !item.disabled;
@@ -137,7 +138,7 @@ function ListPickerRow({
 
       {item.selected ? (
         <ScreenBadge tone="success" size="micro">
-          {activeLabel}
+          {selectedLabel}
         </ScreenBadge>
       ) : !isInteractive ? null : (
         <MaterialSymbols colorRole="tertiary" name="chevron-right" size="md" className="" />
@@ -182,6 +183,7 @@ function ListPickerRow({
 export function ListPickerSheetContent({
   title,
   subtitle,
+  selectedLabel,
   onClose,
   androidContentBlurTargetRef,
   actions,
@@ -193,11 +195,11 @@ export function ListPickerSheetContent({
   const { t } = useTranslation();
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const activeLabel = t('common.active');
+  const label = selectedLabel ?? t('common.active');
   const nativeBottomInset = getNativeBottomSafeAreaInset(insets.bottom);
   const renderPickerItem = React.useCallback<ListRenderItem<ListPickerSheetItem>>(({ item }) => (
-    <ListPickerRow item={item} activeLabel={activeLabel} />
-  ), [activeLabel]);
+    <ListPickerRow item={item} selectedLabel={label} />
+  ), [label]);
   const renderPickerSeparator = React.useCallback(() => <Box className="h-3" />, []);
   const pickerListMaxHeight = React.useMemo(
     () => Math.max(240, Math.round(windowHeight * 0.64)),

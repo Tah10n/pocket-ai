@@ -76,6 +76,7 @@ export function ModelVariantPickerSheet({
     <ListPickerSheet
       visible={visible}
       title={t('models.variantPickerTitle')}
+      selectedLabel={t('resources.selected')}
       subtitle={t('models.variantPickerSubtitle')}
       items={items}
       onClose={onClose}

@@ -87,6 +87,7 @@ describe('ProjectorChoiceSheet', () => {
 
     expect(mockLastListPickerProps.title).toBe('models.multimodal.projectorChoiceTitle');
     expect(mockLastListPickerProps.testID).toBe('projector-choice-sheet');
+    expect(mockLastListPickerProps.selectedLabel).toBe('resources.selected');
     expect(firstItem.title).toBe('mmproj-a.gguf - 0.51 GB');
     expect(secondItem.title).toBe('mmproj-b.gguf - 0.26 GB');
     expect(firstItem.badges).toEqual([

@@ -76,6 +76,7 @@ describe('ModelVariantPickerSheet', () => {
 
     const [selectedItem, nextItem] = mockLastListPickerProps.items;
 
+    expect(mockLastListPickerProps.selectedLabel).toBe('resources.selected');
     expect(selectedItem.title).toBe('Q4_K_M - 4.00 GB');
     expect(nextItem.title).toBe('Q8_0 - 8.00 GB');
     expect(selectedItem.supportingText).toBeUndefined();

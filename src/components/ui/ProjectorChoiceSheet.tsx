@@ -127,6 +127,7 @@ export function ProjectorChoiceSheet({
     <ListPickerSheet
       visible={visible}
       title={t('models.multimodal.projectorChoiceTitle')}
+      selectedLabel={t('resources.selected')}
       subtitle={t('models.multimodal.projectorChoiceSubtitle')}
       items={items}
       onClose={onClose}

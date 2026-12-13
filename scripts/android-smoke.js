@@ -331,15 +331,17 @@ async function main() {
     // A physical device can relock while Gradle builds or the APK installs.
     // Refresh the wake state at the point where it matters for UI readiness.
     wakeAndUnlockDevice(tools.adb, device.serial);
-    if (metro) {
-      launchDevClient(tools.adb, device.serial, appPackage, appScheme, metro.port);
-    } else {
-      launchInstalledApp(tools.adb, device.serial, appPackage);
-    }
     try {
-      await waitForAppJsReady(tools.adb, device.serial, appPackage, {
-        lifecycle: metro?.lifecycle,
-      });
+      if (metro) {
+        launchDevClient(tools.adb, device.serial, appPackage, appScheme, metro.port);
+        await waitForAppJsReady(tools.adb, device.serial, appPackage, {
+          lifecycle: metro.lifecycle,
+        });
+      } else {
+        await launchEmbeddedAppAndWait(tools.adb, device.serial, appPackage, {
+          freshDocumentQa: installResult.freshDocumentQa,
+        });
+      }
     } catch (error) {
       if (screenshotPath) {
         captureBootstrapFailureDiagnostics(
@@ -355,7 +357,9 @@ async function main() {
     if (screenshotPath) {
       await delay(launchDelayMs);
       wakeAndUnlockDevice(tools.adb, device.serial);
-      saveScreenshot(tools.adb, device.serial, screenshotPath);
+      saveScreenshot(tools.adb, device.serial, screenshotPath, appPackage, {
+        requireHome: installResult.freshDocumentQa,
+      });
 
       const logcatPath = path.join(path.dirname(screenshotPath), "bootstrap-logcat.txt");
       saveLogcat(tools.adb, device.serial, logcatPath, { packageName: appPackage });
@@ -2293,6 +2297,12 @@ function installDebugApk(adbPath, serial, appPackage, options = {}) {
     };
   }
 
+  const freshDocumentQa = isFreshDocumentQaInstall(adbPath, serial, appPackage, {
+    variant: apkVariant,
+    isolatedQaInstall: cliOptions.isolatedQaInstall,
+    installed: installedPackageInfo.installed,
+    env: androidBuildEnvironment,
+  });
   log(`Installing ${apkVariant} APK...`);
 
   const result = runAdbInstall(adbPath, serial, apkPath);
@@ -2319,6 +2329,7 @@ function installDebugApk(adbPath, serial, appPackage, options = {}) {
     );
     return {
       reused: false,
+      freshDocumentQa,
       installStampPath,
       installedPackageInfo: verifiedPackageInfo,
       abiDecision,
@@ -2704,6 +2715,43 @@ function reverseMetroPort(adbPath, serial, hostPort) {
   }
 }
 
+function isFreshDocumentQaInstall(adbPath, serial, appPackage, options) {
+  if (
+    options.variant !== "release"
+    || !options.isolatedQaInstall
+    || !appPackage.endsWith(".qa")
+    || options.installed !== false
+    || options.env.EXPO_PUBLIC_ANDROID_QA !== "1"
+    || options.env.EXPO_PUBLIC_ANDROID_QA_DOCUMENTS !== "1"
+  ) {
+    return false;
+  }
+  // The initial package path probe tolerates ADB errors. Confirm absence independently.
+  const capture = options.runCapture ?? runCapture;
+  return capture(adbPath, [
+    "-s", serial, "shell", "cmd", "package", "list", "packages", "-u", appPackage,
+  ], { includeStderr: true }).trim() === "";
+}
+
+class AndroidLaunchTimeoutError extends Error {}
+
+async function launchEmbeddedAppAndWait(adbPath, serial, appPackage, options = {}) {
+  try {
+    launchInstalledApp(adbPath, serial, appPackage, options);
+  } catch (error) {
+    if (!(error instanceof AndroidLaunchTimeoutError) || !options.freshDocumentQa) {
+      throw error;
+    }
+    // The first document QA launch provisions a pinned model before leaving the splash screen.
+    log("First document QA launch timed out. Checking Home before one strict cold relaunch.");
+    const homeOptions = { ...options, requireHome: true };
+    await waitForAppJsReady(adbPath, serial, appPackage, homeOptions);
+    launchInstalledApp(adbPath, serial, appPackage, options);
+    return waitForAppJsReady(adbPath, serial, appPackage, homeOptions);
+  }
+  return waitForAppJsReady(adbPath, serial, appPackage, options);
+}
+
 function launchInstalledApp(adbPath, serial, appPackage, options = {}) {
   const capture = options.runCapture ?? runCapture;
   log("Launching the installed Android app...");
@@ -2726,9 +2774,18 @@ function launchInstalledApp(adbPath, serial, appPackage, options = {}) {
       "-n",
       launcherActivity,
     ],
+    { includeStderr: true },
   );
-  if (!/^Status:\s+ok\s*$/imu.test(launchOutput) || /^Error:/imu.test(launchOutput)) {
-    throw new Error("Android launcher activity did not report a successful start.");
+  const lines = launchOutput.split(/\r?\n/u).map((line) => line.trim());
+  const statuses = lines.filter((line) => /^Status:/iu.test(line));
+  const failed = lines.some((line) => /^(?:Error|Exception|Failure)\b/iu.test(line));
+  const status = !failed && statuses.length === 1 ? statuses[0] : "";
+  if (!/^Status:\s+ok$/iu.test(status)) {
+    const message = "Android launcher activity did not report a successful start.";
+    if (/^Status:\s+timeout$/iu.test(status)) {
+      throw new AndroidLaunchTimeoutError(`${message} Status: timeout.`);
+    }
+    throw new Error(message);
   }
 }
 
@@ -2823,7 +2880,12 @@ const appJsReadyTextLabels = [
 
 const androidAnrCloseResourceId = "android:id/aerr_close";
 
-function isAppJsReadyUiHierarchy(xml, appPackage) {
+function isAppOnlyHierarchy(xml, appPackage) {
+  const nodes = xml?.match(/<node\b[^>]*>/gu);
+  return Boolean(nodes?.length && nodes.every((node) => node.includes(` package="${appPackage}"`)));
+}
+
+function isAppJsReadyUiHierarchy(xml, appPackage, { requireHome = false } = {}) {
   if (
     typeof xml !== "string"
     || !xml.includes("<hierarchy")
@@ -2832,6 +2894,12 @@ function isAppJsReadyUiHierarchy(xml, appPackage) {
     return false;
   }
 
+  if (requireHome) {
+    return isAppOnlyHierarchy(xml, appPackage) && (
+      xml.includes('resource-id="home-screen-content"')
+      || xml.includes(`resource-id="${appPackage}:id/home-screen-content"`)
+    );
+  }
   return appJsReadyResourceIds.some((resourceId) => (
     xml.includes(`resource-id="${resourceId}"`)
     || xml.includes(`resource-id="${appPackage}:id/${resourceId}"`)
@@ -3004,12 +3072,16 @@ async function waitForAppJsReady(adbPath, serial, appPackage, options = {}) {
     }
 
     const hierarchy = readUiHierarchy(adbPath, serial, options);
-    if (isAppJsReadyUiHierarchy(hierarchy, appPackage)) {
+    if (options.requireHome && hierarchy?.includes('resource-id="android:id/aerr_')) {
+      throw new Error("An Android error dialog blocked Home during document QA startup.");
+    }
+    if (isAppJsReadyUiHierarchy(hierarchy, appPackage, options)) {
       log("Confirmed that the app JS surface is visible.");
       return;
     }
     if (
-      !launcherAnrDismissed
+      !options.requireHome
+      && !launcherAnrDismissed
       && dismissLauncherAnrDialog(adbPath, serial, appPackage, hierarchy, options)
     ) {
       launcherAnrDismissed = true;
@@ -3024,9 +3096,8 @@ async function waitForAppJsReady(adbPath, serial, appPackage, options = {}) {
     await wait(pollIntervalMs);
   } while (true);
 
-  throw new Error(
-    `Timed out while waiting for ${appPackage} to render its JS surface after launch.`
-  );
+  const surface = options.requireHome ? "Home" : "its JS surface";
+  throw new Error(`Timed out while waiting for ${appPackage} to render ${surface} after launch.`);
 }
 
 function hasExpoDevClientDependency() {
@@ -3037,8 +3108,35 @@ function hasExpoDevClientDependency() {
   );
 }
 
-function saveScreenshot(adbPath, serial, outputPath) {
-  captureAndroidScreenshot(adbPath, serial, outputPath);
+function hasFullscreenAppWindow(output, appPackage) {
+  const lines = output.split(/\r?\n/u).map((line) => line.trim());
+  const focused = lines.filter((line) => line.startsWith("mCurrentFocus="));
+  const fullscreen = lines.filter((line) => /^(?:mObscuringWindow|mTopFullscreenOpaqueWindowState)=/u.test(line));
+  const owned = (line) => line.includes(` ${appPackage}/`);
+  if (focused.length !== 1 || !owned(focused[0]) || !fullscreen.length || !fullscreen.every(owned)) {
+    return false;
+  }
+  // UI Automator can expose only the active pane, while screencap reads the whole display.
+  return !output.split(/^\s*Window #\d+ Window\{/mu).slice(1).some((window) => (
+    !owned(window.split("\n", 1)[0])
+    && /\bisVisible=true\b/u.test(window)
+    && /\bty=(?:BASE_APPLICATION|APPLICATION\w*|\w*OVERLAY|INPUT_METHOD\w*|NOTIFICATION_SHADE|SYSTEM_ALERT|SYSTEM_DIALOG|SYSTEM_ERROR|TOAST|PHONE)\b/u.test(window)
+  ));
+}
+
+function saveScreenshot(adbPath, serial, outputPath, appPackage, options = {}) {
+  const hierarchy = readAndroidUiHierarchy(adbPath, serial, options);
+  if (!isAppOnlyHierarchy(hierarchy, appPackage)
+    || (options.requireHome && !isAppJsReadyUiHierarchy(hierarchy, appPackage, options))) {
+    throw new Error("Cannot confirm the requested app surface for the bootstrap screenshot.");
+  }
+  const confirmWindow = () => {
+    const windows = runCapture(adbPath, ["-s", serial, "shell", "dumpsys", "window"], options);
+    if (!hasFullscreenAppWindow(windows, appPackage)) {
+      throw new Error("Cannot confirm a fullscreen app window for the bootstrap screenshot.");
+    }
+  };
+  captureAndroidScreenshot(adbPath, serial, outputPath, { ...options, confirmWindow });
 }
 
 function parseAndroidPackageUid(output, packageName) {
@@ -3117,7 +3215,7 @@ function captureBootstrapFailureDiagnostics(adbPath, serial, appPackage, outputD
   fs.mkdirSync(outputDirectory, { recursive: true });
   try {
     wakeAndUnlockDevice(adbPath, serial);
-    saveScreenshot(adbPath, serial, path.join(outputDirectory, "bootstrap-failed.png"));
+    saveScreenshot(adbPath, serial, path.join(outputDirectory, "bootstrap-failed.png"), appPackage);
   } catch {
     log("Bootstrap failure screenshot capture failed (code=bootstrap_screenshot_failed).");
   }
@@ -3136,6 +3234,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
   const runSpawnSync = options.spawnSync ?? spawnSync;
   const commandTimeoutMs = options.commandTimeoutMs ?? screenshotAdbCommandTimeoutMs;
 
+  options.confirmWindow?.();
   const directCapture = runSpawnSync(
     adbPath,
     ["-s", serial, "exec-out", "screencap", "-p"],
@@ -3150,6 +3249,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
   }
 
   if (directCapture.status === 0 && isCompletePngBuffer(directCapture.stdout)) {
+    options.confirmWindow?.();
     fs.writeFileSync(outputPath, directCapture.stdout);
     return;
   }
@@ -3157,6 +3257,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
   log("Direct screencap failed; retrying screenshot capture via a temporary device file.");
 
   const remotePath = `/data/local/tmp/pocket-ai-qa-${process.pid}-${Date.now()}.png`;
+  options.confirmWindow?.();
   const remoteCapture = runSpawnSync(
     adbPath,
     ["-s", serial, "shell", "screencap", "-p", remotePath],
@@ -3167,15 +3268,15 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
     }
   );
 
-  if (remoteCapture.error) {
-    throw remoteCapture.error;
-  }
-
   try {
+    if (remoteCapture.error) {
+      throw remoteCapture.error;
+    }
     if (remoteCapture.status !== 0) {
       throw new Error("Failed to capture an Android screenshot.");
     }
 
+    options.confirmWindow?.();
     const pullResult = runSpawnSync(
       adbPath,
       ["-s", serial, "pull", remotePath, outputPath],
@@ -3230,7 +3331,9 @@ function runCapture(command, args, options = {}) {
     );
   }
 
-  return result.stdout || "";
+  return options.includeStderr
+    ? `${result.stdout || ""}\n${result.stderr || ""}`
+    : result.stdout || "";
 }
 
 function runChecked(command, args, options = {}) {
@@ -3582,7 +3685,12 @@ module.exports = {
   ensureMetroServer,
   dismissExternalLauncherAnrDialog,
   isInsufficientStorageInstallFailure,
+  isAppOnlyHierarchy,
+  hasFullscreenAppWindow,
+  saveScreenshot,
   isAppJsReadyUiHierarchy,
+  isFreshDocumentQaInstall,
+  launchEmbeddedAppAndWait,
   launchInstalledApp,
   parseDumpsysPackageOutput,
   parseApplicationAtFaultPackage,

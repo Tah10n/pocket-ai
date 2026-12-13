@@ -21,7 +21,12 @@ const {
   evaluateApkReuse,
   evaluateApkAbiCompatibility,
   evaluateInstallReuse,
+  isAppOnlyHierarchy,
+  hasFullscreenAppWindow,
+  saveScreenshot,
   isAppJsReadyUiHierarchy,
+  isFreshDocumentQaInstall,
+  launchEmbeddedAppAndWait,
   launchInstalledApp,
   isInsufficientStorageInstallFailure,
   parseAndroidPackageUid,
@@ -177,14 +182,14 @@ describe('android-smoke bounded ADB commands', () => {
       installIndex,
     );
     const devClientLaunchIndex = source.indexOf('launchDevClient(', installIndex);
-    const installedLaunchIndex = source.indexOf('launchInstalledApp(', installIndex);
+    const installedLaunchIndex = source.indexOf('await launchEmbeddedAppAndWait(', installIndex);
     const readinessIndex = source.indexOf('await waitForAppJsReady(', installIndex);
 
     expect(installIndex).toBeGreaterThan(-1);
     expect(wakeIndex).toBeGreaterThan(installIndex);
     expect(devClientLaunchIndex).toBeGreaterThan(wakeIndex);
     expect(installedLaunchIndex).toBeGreaterThan(wakeIndex);
-    expect(readinessIndex).toBeGreaterThan(installedLaunchIndex);
+    expect(readinessIndex).toBeGreaterThan(devClientLaunchIndex);
   });
 
   it('bounds APK installation separately from short ADB control commands', () => {
@@ -588,6 +593,138 @@ describe('android-smoke installed app launch', () => {
 
     expect(() => launchInstalledApp('adb', 'device-1', appPackage, { runCapture }))
       .toThrow(/did not report a successful start/);
+  });
+});
+
+describe('android-smoke first document QA launch', () => {
+  const pkg = 'com.github.tah10n.pocketai.fixture.qa';
+  const fixture = {
+    variant: 'release',
+    isolatedQaInstall: true,
+    installed: false,
+    env: { EXPO_PUBLIC_ANDROID_QA: '1', EXPO_PUBLIC_ANDROID_QA_DOCUMENTS: '1' },
+  };
+  const home = `<node package="${pkg}" resource-id="home-screen-content" />`;
+  const timeout = 'Starting: Intent {}\r\nStatus: timeout\r\nWaitTime: 10113\r\n';
+  const ok = 'Status: ok\n';
+
+  it('checks for an absent package before the first isolated document QA install', () => {
+    const runCapture = jest.fn().mockReturnValueOnce('').mockReturnValueOnce(`package:${pkg}\n`);
+    const check = () => isFreshDocumentQaInstall('adb', 'serial', pkg, { ...fixture, runCapture });
+    expect(check()).toBe(true);
+    expect(runCapture).toHaveBeenCalledWith('adb', [
+      '-s', 'serial', 'shell', 'cmd', 'package', 'list', 'packages', '-u', pkg,
+    ], { includeStderr: true });
+    expect(check()).toBe(false);
+    expect(isFreshDocumentQaInstall('adb', 'serial', 'com.example', { ...fixture, runCapture }))
+      .toBe(false);
+    runCapture.mockImplementationOnce(() => { throw new Error('device offline'); });
+    expect(check).toThrow('device offline');
+  });
+
+  it.each([
+    { variant: 'debug' },
+    { installed: true },
+    { isolatedQaInstall: false },
+    { env: { EXPO_PUBLIC_ANDROID_QA: '1' } },
+    { env: { EXPO_PUBLIC_ANDROID_QA_DOCUMENTS: '1' } },
+  ])('keeps the strict launch contract for %j', override => {
+    const runCapture = jest.fn(() => '');
+    const options = { ...fixture, ...override, runCapture };
+    expect(isFreshDocumentQaInstall('adb', 'serial', pkg, options)).toBe(false);
+    expect(runCapture).not.toHaveBeenCalled();
+  });
+
+  it('only allows a diagnostic screenshot for an app-owned hierarchy', () => {
+    expect(isAppOnlyHierarchy(null, pkg)).toBe(false);
+    expect(isAppOnlyHierarchy('<hierarchy />', pkg)).toBe(false);
+    expect(isAppOnlyHierarchy(`<hierarchy>${home}<node package="android" /></hierarchy>`, pkg))
+      .toBe(false);
+    expect(isAppOnlyHierarchy(`<hierarchy>${home}</hierarchy>`, pkg)).toBe(true);
+  });
+
+  it.each([
+    [0, 'Error: launch failed', /did not report a successful start/],
+    [1, '', /Command failed/],
+  ])('does not recover an ADB error on a timeout (exit %i)', async (status, stderr, error) => {
+    const spawnSync = jest.fn()
+      .mockReturnValueOnce({ status: 0 })
+      .mockReturnValueOnce({ status: 0, stdout: `${pkg}/.MainActivity` })
+      .mockReturnValueOnce({ status, stdout: timeout, stderr });
+    const readUiHierarchy = jest.fn();
+    await expect(launchEmbeddedAppAndWait('adb', 'serial', pkg, {
+      freshDocumentQa: true,
+      runCapture: (command, args, options) => runCapture(command, args, { ...options, spawnSync }),
+      readUiHierarchy,
+    })).rejects.toThrow(error);
+    expect(readUiHierarchy).not.toHaveBeenCalled();
+  });
+
+  function start(outputs, screens, freshDocumentQa = true) {
+    const events = [];
+    const result = launchEmbeddedAppAndWait('adb', 'serial', pkg, {
+      freshDocumentQa,
+      runCapture: (_adb, args) => {
+        if (args.includes('force-stop')) return '';
+        if (args.includes('resolve-activity')) return `${pkg}/.MainActivity`;
+        events.push('start');
+        const output = outputs.shift();
+        if (output instanceof Error) throw output;
+        return output;
+      },
+      readUiHierarchy: () => {
+        events.push('check');
+        return `<hierarchy>${screens.shift()}</hierarchy>`;
+      },
+      timeoutMs: 0,
+    });
+    return { events, result };
+  }
+
+  it('confirms Home before and after one strict cold relaunch on an explicit timeout', async () => {
+    const { events, result } = start([timeout, ok], [home, home.replace('home-', `${pkg}:id/home-`)]);
+    await expect(result).resolves.toBeUndefined();
+    expect(events).toEqual(['start', 'check', 'start', 'check']);
+  });
+
+  it('does not relaunch a first start that already succeeded', async () => {
+    const { events, result } = start([ok], [home]);
+    await expect(result).resolves.toBeUndefined();
+    expect(events).toEqual(['start', 'check']);
+  });
+
+  it.each([
+    ['', true],
+    [timeout, false],
+    [timeout + 'Error: Activity not started\n', true],
+    [timeout + ok, true],
+    ['Status: ok\nError type 3\n', true],
+    [timeout + timeout, true],
+    [new Error('spawnSync adb ETIMEDOUT'), true],
+  ])('rejects an unconfirmed launch without a retry (%p, %p)', async (output, enabled) => {
+    const { events, result } = start([output], [home], enabled);
+    await expect(result).rejects.toThrow(/did not report a successful start|ETIMEDOUT/);
+    expect(events).toEqual(['start']);
+  });
+
+  it.each([
+    `<node package="${pkg}" />`,
+    home.replace('home-screen-content', 'storage-recovery-screen'),
+    `<node package="${pkg}" />${home.replace(pkg, 'another.package')}`,
+    `${home}<node package="another.package" />`,
+    `${home}<node package="android" resource-id="android:id/aerr_close" />`,
+  ])('does not retry while Home is missing or blocked (%s)', async screen => {
+    const { events, result } = start([timeout], [screen]);
+    await expect(result).rejects.toThrow(/Home|dialog/);
+    expect(events).toEqual(['start', 'check']);
+  });
+
+  it('fails a second timeout or missing Home on relaunch', async () => {
+    const secondTimeout = start([timeout, timeout], [home]);
+    await expect(secondTimeout.result).rejects.toThrow(/did not report a successful start/);
+    expect(secondTimeout.events).toEqual(['start', 'check', 'start']);
+    const recovery = home.replace('home-screen-content', 'storage-recovery-screen');
+    await expect(start([timeout, ok], [home, recovery]).result).rejects.toThrow(/Home/);
   });
 });
 
@@ -1017,6 +1154,60 @@ describe('android-smoke screenshot capture', () => {
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
   );
+
+  const pkg = 'com.example.qa';
+  const owned = `Window{a u0 ${pkg}/.MainActivity}`;
+  const fullscreen = [
+    `mCurrentFocus=${owned}`,
+    `mObscuringWindow=${owned}`,
+    `mTopFullscreenOpaqueWindowState=${owned}`,
+    `Window #1 ${owned}\n ty=BASE_APPLICATION isVisible=true`,
+    'Window #2 Window{b u0 StatusBar}\n ty=STATUS_BAR isVisible=true',
+  ].join('\n');
+  const other = fullscreen.replace(pkg, 'com.example.qa.other');
+
+  it('requires fullscreen and refuses competing windows even with focus', () => {
+    expect(hasFullscreenAppWindow(fullscreen, pkg)).toBe(true);
+    expect(hasFullscreenAppWindow('', pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(other, pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(`mCurrentFocus=${owned}`, pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(fullscreen.replace(`mObscuringWindow=${owned}`, 'mObscuringWindow=null'), pkg))
+      .toBe(false);
+    const pane = '\n  Window #3 Window{c u0 example/.Main}\n ty=BASE_APPLICATION isVisible=';
+    expect(hasFullscreenAppWindow(fullscreen + pane + 'true', pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(fullscreen + pane.replace('BASE_APPLICATION', 'ACCESSIBILITY_OVERLAY') + 'true', pkg))
+      .toBe(false);
+    expect(hasFullscreenAppWindow(fullscreen + pane + 'false', pkg)).toBe(true);
+  });
+
+  it.each(['direct', 'fallback', 'missing-home'])('refuses unsafe bootstrap captures (%s)', mode => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-smoke-window-'));
+    const screenshotPath = path.join(tempDir, 'capture.png');
+    const resource = mode === 'missing-home' ? 'storage-recovery-screen' : 'home-screen-content';
+    const xml = `<hierarchy><node package="${pkg}" resource-id="${resource}" /></hierarchy>`;
+    let captures = 0;
+    const spawnSync = jest.fn((_cmd, args) => {
+      if (args.includes('uiautomator')) return { status: 0, stdout: xml };
+      if (args.includes('dumpsys')) {
+        return { status: 0, stdout: captures === (mode === 'fallback' ? 2 : 1) ? other : fullscreen };
+      }
+      if (args.includes('screencap')) {
+        captures += 1;
+        return { status: 0, stdout: mode === 'fallback' ? Buffer.alloc(0) : pngBuffer };
+      }
+      return { status: 0 };
+    });
+    try {
+      expect(() => saveScreenshot('adb', 'device', screenshotPath, pkg, { spawnSync, requireHome: true }))
+        .toThrow(/Cannot confirm/);
+      expect(captures).toBe({ direct: 1, fallback: 2, 'missing-home': 0 }[mode]);
+      expect(fs.existsSync(screenshotPath)).toBe(false);
+      expect(spawnSync.mock.calls.some(([, args]) => args.includes('pull'))).toBe(false);
+      expect(spawnSync.mock.calls.some(([, args]) => args.includes('rm'))).toBe(mode === 'fallback');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 
   it('bounds direct and fallback adb screenshot commands', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-smoke-screenshot-'));

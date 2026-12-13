@@ -7,6 +7,10 @@ import {
   useMaterialEnvironment,
 } from '../../src/design-system/materials/MaterialEnvironmentProvider';
 import { createMaterialEnvironment } from '../../src/design-system/materials/environment';
+import * as androidGlass from '../../src/design-system/materials/AndroidLiquidGlass';
+import { resolveMaterialRecipe } from '../../src/design-system/materials/resolver';
+import { resolveTheme } from '../../src/design-system/themes/resolver';
+import * as gpuInfo from '../../src/services/GpuInfoService';
 
 const glassEffectMock = jest.requireMock('expo-glass-effect') as {
   isGlassEffectAPIAvailable: jest.Mock<boolean, []>;
@@ -42,6 +46,16 @@ function AndroidEnvironmentProbe() {
       ].join(':')}
     </Text>
   );
+}
+
+function GlassComposerProbe() {
+  const environment = useMaterialEnvironment();
+  const { renderer } = resolveMaterialRecipe(
+    resolveTheme('glass', 'light').materials,
+    { role: 'chrome', variant: 'composer' },
+    environment,
+  );
+  return <Text testID="composer-material">{renderer}</Text>;
 }
 
 describe('MaterialEnvironmentProvider', () => {
@@ -137,6 +151,43 @@ describe('MaterialEnvironmentProvider', () => {
     expect(glassEffectMock.isGlassEffectAPIAvailable).not.toHaveBeenCalled();
     expect(reduceTransparencyQueryMock).not.toHaveBeenCalled();
     expect(accessibilityListenerMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { renderer: 'Android Emulator OpenGL ES Translator (Google SwiftShader)', expected: 'tinted' },
+    { renderer: undefined, expected: 'tinted' },
+    { renderer: 'Android Emulator OpenGL ES Translator (NVIDIA GeForce)', expected: 'android-liquid-glass' },
+  ])('keeps the emulator compositor safe before and after detecting $renderer', async ({ renderer, expected }) => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    Object.defineProperty(Platform, 'Version', { configurable: true, get: () => 36 });
+    jest.spyOn(Platform, 'constants', 'get').mockReturnValue({ ...Platform.constants, Model: 'sdk_gphone64_x86_64' });
+    jest.spyOn(androidGlass, 'canUseAndroidLiquidGlass').mockReturnValue(true);
+    const inspect = jest.spyOn(gpuInfo, 'getAndroidGpuInfo')
+      .mockResolvedValue(renderer ? { glRenderer: renderer } : null);
+    const screen = render(
+      <RuntimeMaterialEnvironmentProvider>
+        <GlassComposerProbe />
+      </RuntimeMaterialEnvironmentProvider>,
+    );
+    expect(screen.getByTestId('composer-material').props.children).toBe('tinted');
+    expect(inspect).toHaveBeenCalledTimes(1);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId('composer-material').props.children).toBe(expected);
+  });
+
+  it('does not probe the GPU or defer Glass on a physical Android phone', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    Object.defineProperty(Platform, 'Version', { configurable: true, get: () => 36 });
+    jest.spyOn(Platform, 'constants', 'get').mockReturnValue({ ...Platform.constants, Model: 'LE2121' });
+    jest.spyOn(androidGlass, 'canUseAndroidLiquidGlass').mockReturnValue(true);
+    const inspect = jest.spyOn(gpuInfo, 'getAndroidGpuInfo');
+    const screen = render(
+      <RuntimeMaterialEnvironmentProvider>
+        <GlassComposerProbe />
+      </RuntimeMaterialEnvironmentProvider>,
+    );
+    expect(screen.getByTestId('composer-material').props.children).toBe('android-liquid-glass');
+    expect(inspect).not.toHaveBeenCalled();
   });
 
   it('fails closed until the iOS transparency query resolves and reacts to later changes', async () => {

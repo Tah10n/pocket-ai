@@ -491,6 +491,7 @@ export function ScreenRoot({
   const isFocused = useIsFocused();
   const shouldUseAndroidLiquidGlass = environment.platform === 'android'
     && environment.androidLiquidGlassAvailable
+    && environment.transparencyState === 'allowed'
     && hasAndroidLiquidGlassChrome;
   const shouldMountAndroidLiquidGlassProvider = environment.platform === 'android'
     && environment.androidLiquidGlassAvailable;

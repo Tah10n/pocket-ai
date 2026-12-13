@@ -176,6 +176,26 @@ describe('ScreenShell semantic material contracts', () => {
     expect(screen.getByTestId('screen-material-scene-blur-target').findByProps({ children: 'scene' })).toBeTruthy();
   });
 
+  it('keeps the scene mounted without capturing while a compatible Android renderer is unconfirmed', () => {
+    const resolvedTheme = resolveTheme('glass', 'light');
+    mockThemeContext = { colors: resolvedTheme.colors, resolvedMode: 'light', resolvedTheme, themeId: 'glass' };
+    mockEnvironment = createMaterialEnvironment('android', {
+      androidSdkVersion: 36,
+      androidLiquidGlassAvailable: true,
+      androidTargetBlurSupported: true,
+      transparencyState: 'unknown',
+    });
+    const scene = () => <ScreenRoot><Text testID="stable-scene">content</Text></ScreenRoot>;
+    const screen = render(scene());
+    const child = screen.getByTestId('stable-scene');
+    for (const state of ['unknown', 'reduced', 'allowed'] as const) {
+      mockEnvironment = { ...mockEnvironment, transparencyState: state };
+      screen.rerender(scene());
+      expect(screen.getByTestId('stable-scene')).toBe(child);
+      expect(screen.getByTestId('screen-material-liquid-glass-scene').props.active).toBe(state === 'allowed');
+    }
+  });
+
   it('records the complete Android Liquid Glass scene from the ScreenRoot boundary', () => {
     const resolvedTheme = resolveTheme('glass', 'light');
     mockThemeContext = { colors: resolvedTheme.colors, resolvedMode: 'light', resolvedTheme, themeId: 'glass' };

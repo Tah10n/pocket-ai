@@ -7,8 +7,9 @@ import {
 } from '@/utils/modelCapabilities';
 import { getShortModelLabel } from '@/utils/modelLabel';
 import {
-  formatModelFileSize,
+  formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
+  getModelDisplayFileSizeBytes,
   getModelDisplayProjectorCandidates,
   getModelDisplaySelectedProjectorId,
 } from '@/utils/modelSize';
@@ -260,7 +261,13 @@ export function buildModelDetailsHeroMetrics(
   model: ModelMetadata,
   t: Translate,
 ): ModelDetailsMetricItem[] {
-  const displaySize = getModelDisplayArtifactSizeBytes(model);
+  const fileSize = getModelDisplayFileSizeBytes(model, getActiveModelVariant(model));
+  const displaySize = getModelDisplayArtifactSizeBytes(model, fileSize);
+  const { fileLabel, combinedLabel } = formatModelSizeBreakdown(
+    fileSize,
+    displaySize,
+    t('models.sizeUnknown'),
+  );
   const accessStateLabel = getModelDetailsAccessStateLabel(model.accessState, t);
   const accessTone: ModelDetailsTone = model.accessState === ModelAccessState.ACCESS_DENIED
     ? 'warning'
@@ -272,8 +279,8 @@ export function buildModelDetailsHeroMetrics(
 
   return [
     {
-      label: t('models.fileSizeLabel'),
-      value: formatModelFileSize(displaySize, t('models.sizeUnknown')),
+      label: combinedLabel ? t('models.totalSizeLabel') : t('models.fileSizeLabel'),
+      value: combinedLabel ?? fileLabel,
       iconName: 'storage',
       tone: 'success',
     },

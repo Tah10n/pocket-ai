@@ -3,6 +3,7 @@ import {
   UNKNOWN_PROJECTOR_MEMORY_FIT_FALLBACK_BYTES,
   UNKNOWN_SPECULATIVE_DRAFT_MEMORY_FIT_FALLBACK_BYTES,
   formatModelFileSize,
+  formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
   getModelDisplayProjectorCandidates,
   getModelStoredMemoryFitSizeBytes,
@@ -17,6 +18,21 @@ import {
 import { buildProjectorArtifactId } from '../../src/utils/modelProjectors';
 
 describe('modelSize', () => {
+  it('keeps the picked file size separate from the size including companions', () => {
+    expect(formatModelSizeBreakdown(16_560_000_000, 17_930_000_000, 'Unknown')).toEqual({
+      fileLabel: '16.56 GB',
+      combinedLabel: '17.93 GB',
+    });
+    expect(formatModelSizeBreakdown(3_800_000_000, 3_800_000_000, 'Unknown')).toEqual({
+      fileLabel: '3.80 GB',
+      combinedLabel: null,
+    });
+    expect(formatModelSizeBreakdown(null, null, 'Unknown')).toEqual({
+      fileLabel: 'Unknown',
+      combinedLabel: null,
+    });
+  });
+
   it('includes the enabled Gemma MTP draft in display, stored, and memory-fit sizes', () => {
     const draftArtifactId = 'mtp-draft-gemma';
     const model = {

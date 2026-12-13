@@ -114,7 +114,7 @@ describe('modelDetailsPresentation', () => {
     }));
   });
 
-  it('includes active variant projector bytes in hero file size metrics', () => {
+  it('labels the size including active variant projector bytes as a total', () => {
     const metrics = buildModelDetailsHeroMetrics({
       id: 'org/model',
       name: 'Model',
@@ -148,7 +148,7 @@ describe('modelDetailsPresentation', () => {
     }, (key) => (key === 'models.sizeUnknown' ? 'Unknown' : key));
 
     expect(metrics[0]).toEqual(expect.objectContaining({
-      label: 'models.fileSizeLabel',
+      label: 'models.totalSizeLabel',
       value: '4.00 GB',
     }));
   });

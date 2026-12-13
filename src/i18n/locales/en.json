@@ -1348,6 +1348,8 @@
     },
     "sizeLabel": "Size:",
     "fileSizeLabel": "File size",
+    "totalSizeLabel": "Total size",
+    "sizeWithCompanions": "{{size}} including companion files",
     "accessLabel": "Access",
     "ramFitLabel": "RAM fit",
     "downloadsLabel": "Downloads",

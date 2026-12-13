@@ -39,7 +39,9 @@ import {
 import { getVariantMemoryBadgePresentation } from '@/utils/modelMemoryBadgePresentation';
 import {
   formatModelFileSize,
+  formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
+  getModelDisplayFileSizeBytes,
   getModelDisplayProjectorCandidates,
   getModelDisplaySelectedProjectorId,
 } from '@/utils/modelSize';
@@ -149,10 +151,11 @@ export function ModelDetailsScreen() {
     ? getVariantMemoryBadgePresentation(displayModel, activeVariant, { useModelFallback: true })
     : null;
   const detailsMemoryDecision = activeVariant?.ramFit ?? displayModel?.memoryFitDecision;
+  const fileSize = displayModel ? getModelDisplayFileSizeBytes(displayModel, activeVariant) : null;
   const detailsDisplaySize = displayModel
     ? getModelDisplayArtifactSizeBytes(
       displayModel,
-      activeVariant?.size ?? displayModel.size,
+      fileSize,
       detailsProjectorCandidates,
       detailsSelectedProjectorId,
     )
@@ -162,13 +165,14 @@ export function ModelDetailsScreen() {
     || (detailsMemoryDecision === 'unknown' && detailsDisplaySize !== null)
   );
   const detailsQuantizationLabel = activeVariant?.quantizationLabel ?? displayModel?.gguf?.sizeLabel?.trim();
-  const variantSelectorValue = useMemo(() => {
-    if (!detailsQuantizationLabel) {
-      return null;
-    }
-
-    return `${detailsQuantizationLabel} - ${formatModelFileSize(detailsDisplaySize, t('models.sizeUnknown'))}`;
-  }, [detailsDisplaySize, detailsQuantizationLabel, t]);
+  const { fileLabel, combinedLabel } = formatModelSizeBreakdown(
+    fileSize,
+    detailsDisplaySize,
+    t('models.sizeUnknown'),
+  );
+  const variantSelectorValue = detailsQuantizationLabel
+    ? `${detailsQuantizationLabel} - ${fileLabel}`
+    : null;
   const shouldShowStandaloneDetailsMemoryBadge = !variantSelectorValue && shouldShowDetailsMemoryBadge;
   const detailsVisionBadge = detailsPresentationModel ? getModelVisionCapabilityBadgePresentation(detailsPresentationModel) : null;
   const detailsAudioBadge = detailsPresentationModel ? getModelAudioCapabilityBadgePresentation(detailsPresentationModel) : null;
@@ -335,6 +339,7 @@ export function ModelDetailsScreen() {
                   variantSelector={variantSelectorValue ? (
                     <ValueSelectorRow
                       value={variantSelectorValue}
+                      supportingText={combinedLabel ? t('models.sizeWithCompanions', { size: combinedLabel }) : undefined}
                       badges={detailsMemoryBadge ? (
                         <ScreenBadge
                           tone={detailsMemoryBadge.tone}

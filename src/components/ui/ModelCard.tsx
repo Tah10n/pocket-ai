@@ -15,8 +15,9 @@ import {
 import { getVariantMemoryBadgePresentation } from '../../utils/modelMemoryBadgePresentation';
 import { resolveModelReasoningCapability } from '../../utils/modelReasoningCapabilities';
 import {
-  formatModelFileSize,
+  formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
+  getModelDisplayFileSizeBytes,
   getModelDisplayProjectorCandidates,
   getModelDisplaySelectedProjectorId,
 } from '../../utils/modelSize';
@@ -55,16 +56,18 @@ const ModelCardComponent = ({
 }: ModelCardProps) => {
   const { t } = useTranslation();
   const activeVariant = getActiveModelVariant(model);
-  const displaySize = getModelDisplayArtifactSizeBytes(model);
-  const hasKnownFileSize = typeof displaySize === 'number' && Number.isFinite(displaySize) && displaySize > 0;
+  const fileSize = getModelDisplayFileSizeBytes(model, activeVariant);
+  const displaySize = getModelDisplayArtifactSizeBytes(model, fileSize);
+  const hasKnownFileSize = fileSize !== null;
   const isSizeResolving = !hasKnownFileSize && model.sizeResolutionState === 'resolving';
-  const sizeLabel = formatModelFileSize(
+  const { fileLabel, combinedLabel } = formatModelSizeBreakdown(
+    fileSize,
     displaySize,
     t(isSizeResolving ? 'models.sizeResolving' : 'models.sizeUnknown'),
   );
   const quantizationLabel = activeVariant?.quantizationLabel ?? model.gguf?.sizeLabel?.trim();
   const quantizationAndSize = quantizationLabel
-    ? `${quantizationLabel} - ${sizeLabel}`
+    ? `${quantizationLabel} - ${fileLabel}`
     : null;
   const memoryBadge = getVariantMemoryBadgePresentation(model, activeVariant, { useModelFallback: true });
   const memoryDecision = activeVariant?.ramFit ?? model.memoryFitDecision;
@@ -199,7 +202,7 @@ const ModelCardComponent = ({
           </ScreenBadge>
         ) : !quantizationLabel && hasKnownFileSize ? (
           <ScreenBadge tone="neutral" size="micro">
-            {t('models.sizeLabel')} {sizeLabel}
+            {combinedLabel ? t('models.totalSizeLabel') : t('models.sizeLabel')} {combinedLabel ?? fileLabel}
           </ScreenBadge>
         ) : null}
       </Box>
@@ -207,6 +210,7 @@ const ModelCardComponent = ({
       {quantizationAndSize ? (
         <ValueSelectorRow
           value={quantizationAndSize}
+          supportingText={combinedLabel ? t('models.sizeWithCompanions', { size: combinedLabel }) : undefined}
           badges={(
             <ScreenBadge tone={memoryBadge.tone} size="micro" iconName={memoryBadge.iconName}>
               {t(memoryBadge.labelKey)}

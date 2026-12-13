@@ -20,6 +20,9 @@ jest.mock('react-i18next', () => ({
   },
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
+      if (key === 'models.sizeWithCompanions') {
+        return `${String(options?.size)} including companion files`;
+      }
       if (key === 'models.variantSelectorAccessibilityLabel') {
         return `${key}:${String(options?.modelName ?? '')}:${String(options?.value ?? '')}`;
       }
@@ -1242,6 +1245,36 @@ describe('ModelDetailsScreen', () => {
     ]);
     expect(screen.getByText('mmproj-variant-b.gguf')).toBeTruthy();
     expect(screen.queryByText('mmproj-stale-a.gguf')).toBeNull();
+  });
+
+  it('shows and announces both the selected file size and the total with its projector', async () => {
+    const model = createModel({
+      size: 16_560_000_000,
+      gguf: { sizeLabel: 'Q4_K_M' },
+      chatModalities: ['text', 'vision'],
+      artifactRole: 'primary_chat_model',
+      projectorCandidates: [{
+        id: 'projector-org-model-main-mmproj-model-f16.gguf',
+        ownerModelId: 'org/model',
+        repoId: 'org/model',
+        fileName: 'mmproj-model-f16.gguf',
+        downloadUrl: 'https://example.com/mmproj-model-f16.gguf',
+        size: 1_370_000_000,
+        lifecycleStatus: 'available',
+        matchStatus: 'matched',
+      }],
+    });
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(model);
+    modelCatalogService.getModelDetails.mockResolvedValue(model);
+
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.getByText('Q4_K_M - 16.56 GB')).toBeTruthy();
+    expect(screen.getByText('17.93 GB including companion files')).toBeTruthy();
+    expect(screen.getByTestId('model-details-variant-selector-org/model').props.accessibilityLabel)
+      .toContain('Q4_K_M - 16.56 GB. 17.93 GB including companion files');
   });
 
   it('renders an audio badge for native-audio model details', async () => {

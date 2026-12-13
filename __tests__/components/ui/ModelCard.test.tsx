@@ -5,6 +5,9 @@ import { ModelCard } from '../../../src/components/ui/ModelCard';
 
 const mockScreenBadge = jest.fn();
 const mockT = jest.fn((key: string, options?: Record<string, unknown>) => {
+  if (key === 'models.sizeWithCompanions') {
+    return `${String(options?.size)} including companion files`;
+  }
   if (key === 'models.variantSelectorAccessibilityLabel') {
     return `${key}:${String(options?.modelName ?? '')}:${String(options?.value ?? '')}`;
   }
@@ -630,7 +633,8 @@ describe('ModelCard', () => {
       />,
     );
 
-    expect(screen.getByText('Q4_K_M - 1.20 GB')).toBeTruthy();
+    expect(screen.getByText('Q4_K_M - 1.00 GB')).toBeTruthy();
+    expect(screen.getByText('1.20 GB including companion files')).toBeTruthy();
     expect(screen.getByText('models.audio.badge')).toBeTruthy();
     expect(screen.queryByText('models.vision.badge')).toBeNull();
   });
@@ -662,7 +666,10 @@ describe('ModelCard', () => {
       />,
     );
 
-    expect(screen.getByText('Q4_K_M - 4.00 GB')).toBeTruthy();
+    expect(screen.getByText('Q4_K_M - 3.80 GB')).toBeTruthy();
+    expect(screen.getByText('4.00 GB including companion files')).toBeTruthy();
+    expect(screen.getByTestId('model-variant-selector-org/model').props.accessibilityLabel)
+      .toContain('Q4_K_M - 3.80 GB. 4.00 GB including companion files');
   });
 
   it('rerenders when the selected projector id changes the displayed size', () => {
@@ -707,7 +714,7 @@ describe('ModelCard', () => {
       />,
     );
 
-    expect(screen.getByText('Q4_K_M - 3.90 GB')).toBeTruthy();
+    expect(screen.getByText('3.90 GB including companion files')).toBeTruthy();
 
     screen.rerender(
       <ModelCard
@@ -717,8 +724,9 @@ describe('ModelCard', () => {
       />,
     );
 
-    expect(screen.queryByText('Q4_K_M - 3.90 GB')).toBeNull();
-    expect(screen.getByText('Q4_K_M - 4.10 GB')).toBeTruthy();
+    expect(screen.queryByText('3.90 GB including companion files')).toBeNull();
+    expect(screen.getByText('4.10 GB including companion files')).toBeTruthy();
+    expect(screen.getByText('Q4_K_M - 3.80 GB')).toBeTruthy();
   });
 
   it('uses active variant projector bytes and rerenders when projector size changes', () => {
@@ -756,7 +764,7 @@ describe('ModelCard', () => {
       />,
     );
 
-    expect(screen.getByText('Q4_K_M - 3.90 GB')).toBeTruthy();
+    expect(screen.getByText('3.90 GB including companion files')).toBeTruthy();
 
     screen.rerender(
       <ModelCard
@@ -766,8 +774,9 @@ describe('ModelCard', () => {
       />,
     );
 
-    expect(screen.queryByText('Q4_K_M - 3.90 GB')).toBeNull();
-    expect(screen.getByText('Q4_K_M - 4.00 GB')).toBeTruthy();
+    expect(screen.queryByText('3.90 GB including companion files')).toBeNull();
+    expect(screen.getByText('4.00 GB including companion files')).toBeTruthy();
+    expect(screen.getByText('Q4_K_M - 3.80 GB')).toBeTruthy();
   });
 
   it('ignores a stale selected projector id from another variant when displaying active variant size', () => {
@@ -825,8 +834,9 @@ describe('ModelCard', () => {
       />,
     );
 
-    expect(screen.getByText('Q4_K_M - 4.00 GB')).toBeTruthy();
-    expect(screen.queryByText('Q4_K_M - 4.30 GB')).toBeNull();
+    expect(screen.getByText('4.00 GB including companion files')).toBeTruthy();
+    expect(screen.queryByText('4.30 GB including companion files')).toBeNull();
+    expect(screen.getByText('Q4_K_M - 3.80 GB')).toBeTruthy();
   });
 
   it('rerenders when only selected projector runtime progress changes', () => {

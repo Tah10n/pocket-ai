@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ModelMetadata } from '../../types/models';
 import type { AndroidBlurTargetRef } from '../../utils/androidBlur';
 import { getVariantMemoryBadgePresentation } from '../../utils/modelMemoryBadgePresentation';
-import { formatModelFileSize } from '../../utils/modelSize';
+import { formatModelFileSize, getModelDisplayFileSizeBytes } from '../../utils/modelSize';
 import { getActiveModelVariant, getSelectableModelVariants } from '../../utils/modelVariants';
 import { ListPickerSheet, type ListPickerSheetItem } from './ListPickerSheet';
 
@@ -30,12 +30,13 @@ export function ModelVariantPickerSheet({
     }
 
     return getSelectableModelVariants(model).map((variant) => {
-      const isSizeResolving = variant.size === null && model.sizeResolutionState === 'resolving';
+      const selected = variant.variantId === activeVariant?.variantId;
+      const fileSize = selected ? getModelDisplayFileSizeBytes(model, variant) : variant.size;
+      const isSizeResolving = fileSize === null && model.sizeResolutionState === 'resolving';
       const sizeLabel = formatModelFileSize(
-        variant.size,
+        fileSize,
         t(isSizeResolving ? 'models.sizeResolving' : 'models.sizeUnknown'),
       );
-      const selected = variant.variantId === activeVariant?.variantId;
       const memoryBadge = getVariantMemoryBadgePresentation(model, variant, { useModelFallback: selected });
       const title = `${variant.quantizationLabel} - ${sizeLabel}`;
       return {

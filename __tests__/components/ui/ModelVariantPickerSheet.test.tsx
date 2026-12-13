@@ -136,6 +136,29 @@ describe('ModelVariantPickerSheet', () => {
     expect(mockLastListPickerProps.items).toEqual([]);
   });
 
+  it.each([
+    ['model.Q4_K_M.gguf', '4.00 GB'],
+    ['model.Q8_0.gguf', 'models.sizeUnknown'],
+  ])('only reuses a known size for the selected file when the resolved filename is %s', (fileName, expected) => {
+    const model = buildModel();
+    model.resolvedFileName = fileName;
+    model.variants = model.variants?.map((variant) => ({ ...variant, size: null }));
+
+    render(
+      <ModelVariantPickerSheet
+        visible
+        model={model}
+        onSelectVariant={jest.fn()}
+        onClose={jest.fn()}
+      />,
+    );
+
+    expect(mockLastListPickerProps.items.map((item: { title: string }) => item.title)).toEqual([
+      `Q4_K_M - ${expected}`,
+      'Q8_0 - models.sizeUnknown',
+    ]);
+  });
+
   it('shows a loading label for unresolved variants during deferred metadata resolution', () => {
     const model = buildModel();
     model.size = null;

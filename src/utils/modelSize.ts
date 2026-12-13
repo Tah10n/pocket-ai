@@ -64,6 +64,31 @@ export function formatModelFileSize(
   return `${(normalizedValue / DECIMAL_GIGABYTE).toFixed(2)} GB`;
 }
 
+/** Only reuse a resolved size for the same file, as in applyModelVariantSelection. */
+export function getModelDisplayFileSizeBytes(
+  model: Pick<ModelMetadata, 'size' | 'resolvedFileName'>,
+  activeVariant: Pick<ModelVariant, 'size' | 'fileName'> | undefined,
+): number | null {
+  const canUseResolvedSize = !activeVariant || activeVariant.fileName === model.resolvedFileName;
+  return normalizePositiveByteSize(activeVariant?.size ?? (canUseResolvedSize ? model.size : null));
+}
+
+/** Keep the GGUF amount comparable with the picker even when a companion is selected. */
+export function formatModelSizeBreakdown(
+  fileBytes: number | null | undefined,
+  totalBytes: number | null,
+  unknownLabel: string,
+) {
+  const file = normalizePositiveByteSize(fileBytes);
+  const total = normalizePositiveByteSize(totalBytes);
+  return {
+    fileLabel: formatModelFileSize(file, unknownLabel),
+    combinedLabel: file !== null && total !== null && total > file
+      ? formatModelFileSize(total, unknownLabel)
+      : null,
+  };
+}
+
 export function isStoredProjectorArtifact(
   projector: Pick<ProjectorArtifact, 'lifecycleStatus'>,
 ): boolean {

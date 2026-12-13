@@ -1366,6 +1366,8 @@
     },
     "sizeLabel": "Размер:",
     "fileSizeLabel": "Размер файла",
+    "totalSizeLabel": "Общий размер",
+    "sizeWithCompanions": "{{size}} с дополнительными файлами",
     "accessLabel": "Доступ",
     "ramFitLabel": "RAM",
     "downloadsLabel": "Скачивания",

@@ -9,6 +9,7 @@ export interface ValueSelectorRowProps {
   density?: 'default' | 'compact';
   label?: string;
   value: string;
+  supportingText?: string;
   leading?: React.ReactNode;
   badges?: React.ReactNode;
   onPress?: () => void;
@@ -25,6 +26,7 @@ export function ValueSelectorRow({
   density = 'default',
   label,
   value,
+  supportingText,
   leading,
   badges,
   onPress,
@@ -38,11 +40,14 @@ export function ValueSelectorRow({
 }: ValueSelectorRowProps) {
   const isInteractive = typeof onPress === 'function' && !disabled;
   const hasLabel = typeof label === 'string' && label.trim().length > 0;
-  const hasAccessibilityText = Boolean(accessibilityLabel || accessibilityHint);
+  const spokenLabel = accessibilityLabel && supportingText
+    ? `${accessibilityLabel}. ${supportingText}`
+    : accessibilityLabel;
+  const hasAccessibilityText = Boolean(spokenLabel || accessibilityHint);
   const accessibilityState = disabled ? { disabled: true } : undefined;
   const accessibilityProps = {
     accessible: hasAccessibilityText ? true : undefined,
-    accessibilityLabel,
+    accessibilityLabel: spokenLabel,
     accessibilityHint,
     accessibilityValue,
     accessibilityState,
@@ -76,6 +81,11 @@ export function ValueSelectorRow({
             {value}
           </Text>
           {badges}
+          {supportingText ? (
+            <Text colorRole="secondary" className={composeTextRole('caption', 'w-full')}>
+              {supportingText}
+            </Text>
+          ) : null}
         </Box>
       </Box>
       {showChevron ? (
@@ -95,7 +105,7 @@ export function ValueSelectorRow({
         onPress={onPress}
         disabled={disabled}
         accessible={hasAccessibilityText ? true : undefined}
-        accessibilityLabel={accessibilityLabel}
+        accessibilityLabel={spokenLabel}
         accessibilityHint={accessibilityHint}
         accessibilityValue={accessibilityValue}
         accessibilityRole="button"

@@ -107,6 +107,8 @@ async function execute(getActions: () => AndroidQaLocalToolsHookActions, timeout
   let touchedContext = false;
   let threadId: string | undefined;
   let pending: Receipt | undefined;
+  let checkpoint: string | undefined;
+  let failure: Partial<AndroidQaLocalToolsRecoveryEvidence> | undefined;
   publish({ status: 'running', phase: 'preconditions' });
   const pass = (receipt: Receipt) => publish({ steps: [...evidence.steps, { ...receipt, status: 'passed' }] });
   try {
@@ -222,25 +224,34 @@ async function execute(getActions: () => AndroidQaLocalToolsHookActions, timeout
     getAppStorage().set(getChatStreamingProgressStorageKey(threadId), JSON.stringify(progress));
     const read = readChatStreamingProgressRecord(getAppStorage(), threadId);
     check(!read.ok && read.reason === 'invalid_shape');
-    getAppStorage().set(CHECKPOINT_KEY, JSON.stringify({ threadId, checkpointId, digest: originalMessages, otherChats,
-      attachmentUris: uris, steps: evidence.steps, processStarts: getLocalToolRunStartCount() }));
-    publish({ status: 'ready_for_cold_reopen' });
+    checkpoint = JSON.stringify({ threadId, checkpointId, digest: originalMessages, otherChats,
+      attachmentUris: uris, steps: evidence.steps, processStarts: getLocalToolRunStartCount() });
   } catch (error) {
-    publish({ status: 'failed', failureCode: error instanceof QaFailure ? error.code : 'operation_failed',
+    failure = { status: 'failed', failureCode: error instanceof QaFailure ? error.code : 'operation_failed',
       requiresForceStop: error instanceof QaFailure && error.forceStop,
       steps: [...evidence.steps, ...ANDROID_QA_TOOL_RECOVERY_STEPS.filter(id => !evidence.steps.some(step => step.id === id))
-        .map(id => ({ ...(pending?.id === id ? pending : {}), id, status: id === evidence.phase ? 'failed' as const : 'not_run' as const }))] });
+        .map(id => ({ ...(pending?.id === id ? pending : {}), id, status: id === evidence.phase ? 'failed' as const : 'not_run' as const }))] };
   } finally {
     firstTokenObserver = undefined; nativeSettlementObserver = undefined;
-    if (touchedContext && !evidence.requiresForceStop) {
+    if (touchedContext && !failure?.requiresForceStop) {
       try {
         if (originalModel && originalProfile) await bounded(llmEngineService.load(originalModel, { forceReload: true,
           loadParamsMode: 'replace', loadParamsOverride: originalProfile }), timeoutMs);
         else await bounded(llmEngineService.unload(), timeoutMs);
-        useChatStore.getState().setActiveThread(originalThread);
-      } catch { publish({ status: 'failed', failureCode: 'cleanup_failed', requiresForceStop: true }); }
+        check(useChatStore.getState().setActiveThread(originalThread));
+      } catch { failure = { ...failure, status: 'failed', failureCode: 'cleanup_failed', requiresForceStop: true }; }
     }
   }
+  // The host can force-stop the process as soon as it sees a terminal state.
+  if (failure) { publish(failure); return; }
+  try {
+    check(checkpoint);
+    getAppStorage().set(CHECKPOINT_KEY, checkpoint);
+  } catch {
+    publish({ status: 'failed', failureCode: 'operation_failed' });
+    return;
+  }
+  publish({ status: 'ready_for_cold_reopen' });
 }
 
 /** After host force-stop/relaunch: validate the actual hydrated history and attachment files, never replay a run. */

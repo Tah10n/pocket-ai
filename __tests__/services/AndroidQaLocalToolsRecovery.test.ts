@@ -2,7 +2,8 @@ import { DEFAULT_PRESET_SNAPSHOT, type ChatThread } from '../../src/types/chat';
 import { ANDROID_QA_TOOL_FIXTURE } from '../../src/services/AndroidQaLocalTools';
 import { androidQaHistoryDigest, checkAndroidQaLocalToolsRecoveryAfterColdReopen, getAndroidQaLocalToolsRecoveryEvidence,
   recordAndroidQaLocalToolNativeFirstToken, recordAndroidQaLocalToolNativeSettlement,
-  resetAndroidQaLocalToolsRecoveryForTests, runAndroidQaLocalToolsRecovery } from '../../src/services/AndroidQaLocalToolsRecovery';
+  resetAndroidQaLocalToolsRecoveryForTests, runAndroidQaLocalToolsRecovery,
+  subscribeAndroidQaLocalToolsRecovery } from '../../src/services/AndroidQaLocalToolsRecovery';
 const mockEnabled = jest.fn(() => true);
 const mockLoad = jest.fn().mockResolvedValue(undefined);
 const mockUnload = jest.fn().mockResolvedValue(undefined);
@@ -111,6 +112,71 @@ it.each(['missing', 'deleted', 'foreign'])('does not select a matching title whe
   expect(getAndroidQaLocalToolsRecoveryEvidence()).toMatchObject({ status: 'failed', failureCode: 'precondition' });
   expect(mockLoad).not.toHaveBeenCalled();
   expect(hook.appendUserMessage).not.toHaveBeenCalled();
+});
+it('signals readiness for a cold restart only after restoring the engine and the original thread', async () => {
+  const hook = actions();
+  mockState.activeThreadId = 'sentinel';
+  const observations: string[] = [];
+  const unsubscribe = subscribeAndroidQaLocalToolsRecovery(() => {
+    if (getAndroidQaLocalToolsRecoveryEvidence().status === 'ready_for_cold_reopen') {
+      observations.push(`ready:${mockState.activeThreadId}`);
+    }
+  });
+  mockUnload.mockImplementationOnce(async () => {
+    observations.push(`unload:${getAndroidQaLocalToolsRecoveryEvidence().status}`);
+    await Promise.resolve();
+    observations.push('unloaded');
+  });
+  try {
+    await runAndroidQaLocalToolsRecovery(() => hook);
+    expect(observations).toEqual(['unload:running', 'unloaded', 'ready:sentinel']);
+  } finally { unsubscribe(); }
+});
+it.each(['engine', 'thread'])('never advertises a cold checkpoint if %s restoration fails', async failure => {
+  const hook = actions();
+  mockState.activeThreadId = 'sentinel';
+  if (failure === 'engine') mockUnload.mockRejectedValueOnce(new Error('unload failed'));
+  else {
+    const setActive = mockState.setActiveThread;
+    mockState.setActiveThread = (id: string) => id !== 'sentinel' && setActive(id);
+  }
+  const states: string[] = [];
+  const unsubscribe = subscribeAndroidQaLocalToolsRecovery(() => states.push(getAndroidQaLocalToolsRecoveryEvidence().status));
+  try {
+    await runAndroidQaLocalToolsRecovery(() => hook);
+    expect(states).not.toContain('ready_for_cold_reopen');
+    expect(getAndroidQaLocalToolsRecoveryEvidence()).toMatchObject({
+      status: 'failed', failureCode: 'cleanup_failed', requiresForceStop: true,
+    });
+    expect(mockValues.has('android-qa:local-tools-empty-recovery:v1')).toBe(false);
+  } finally { unsubscribe(); }
+});
+it('restores the thread before reporting an unsuccessful hook run to the host', async () => {
+  const hook = actions({ losePartial: true });
+  mockState.activeThreadId = 'sentinel';
+  const observed: string[] = [];
+  const unsubscribe = subscribeAndroidQaLocalToolsRecovery(() => {
+    if (getAndroidQaLocalToolsRecoveryEvidence().status === 'failed') observed.push(mockState.activeThreadId);
+  });
+  try {
+    await runAndroidQaLocalToolsRecovery(() => hook);
+    expect(observed).toEqual(['sentinel']);
+    expect(getAndroidQaLocalToolsRecoveryEvidence()).toMatchObject({ status: 'failed', failureCode: 'assertion' });
+  } finally { unsubscribe(); }
+});
+it('reports a rejected checkpoint write after cleanup without authorizing a cold reopen', async () => {
+  const hook = actions();
+  const originalSet = mockStorage.set.getMockImplementation()!;
+  mockStorage.set.mockImplementation((key, value) => {
+    if (key === 'android-qa:local-tools-empty-recovery:v1') throw new Error('write failed');
+    return originalSet(key, value);
+  });
+  try {
+    await runAndroidQaLocalToolsRecovery(() => hook);
+    expect(mockUnload).toHaveBeenCalledTimes(1);
+    expect(getAndroidQaLocalToolsRecoveryEvidence()).toMatchObject({ status: 'failed', failureCode: 'operation_failed' });
+    expect(mockValues.has('android-qa:local-tools-empty-recovery:v1')).toBe(false);
+  } finally { mockStorage.set.mockImplementation(originalSet); }
 });
 it('checks hook partial status, both Stop rollbacks and an actual rejected write before seeding the legacy journal', async () => {
   const hook = actions(); await runAndroidQaLocalToolsRecovery(() => hook);

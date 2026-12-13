@@ -69,7 +69,7 @@ describe('theme registry', () => {
     ['light', '#a4c2f5'],
     ['dark', '#314d63'],
   ] as const)('keeps %s Glass labels readable on the canvas and stacked controls', (mode, canvas) => {
-    const colors = resolveTheme('glass', mode).colors;
+    const { colors, materials } = resolveTheme('glass', mode);
     const card = compositePaint(colors.cardBackground, canvas);
     const backdrops = [
       canvas,
@@ -85,6 +85,14 @@ describe('theme registry', () => {
         expect(contrastRatio(text, background)).toBeGreaterThanOrEqual(4.5);
       }
     }
+
+    const inline = materials.control.inline.neutral.preferredByPlatform.android.fill.color;
+    const selected = materials.control.selected.primary!.preferredByPlatform.android.fill.color;
+    const message = materials.content.message.primary!.preferredByPlatform.android.fill.color;
+    const onAccent = resolveThemeForeground(colors, 'onAccent');
+    const selectedBackground = compositePaint(selected, compositePaint(inline, card));
+    expect(contrastRatio(onAccent, selectedBackground)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(onAccent, compositePaint(message, canvas))).toBeGreaterThanOrEqual(4.5);
   });
 
   it('keeps dark Glass dense surfaces darker than their light-mode counterparts', () => {

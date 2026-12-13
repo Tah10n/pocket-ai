@@ -298,9 +298,7 @@ function createLegacyThemeColors(mode: ResolvedThemeMode, useGlassOverrides: boo
     textSecondary: isDark ? typography[300] : typography[600],
     textTertiary: isDark ? typography[400] : typography[500],
     textInverse: isDark ? typography[900] : typography[0],
-    textOnPrimary: useGlassOverrides
-      ? (isDark ? primary[100] : primary[700])
-      : typography[0],
+    textOnPrimary: useGlassOverrides && !isDark ? primary[800] : typography[0],
     textOnSuccess: useGlassOverrides
       ? (isDark ? semanticColorTokens.success[100] : semanticColorTokens.success[700])
       : typography[0],

@@ -2940,13 +2940,13 @@ describe('android-scenarios UI hierarchy capture', () => {
   it.each([
     ['ordinary', dumpUiHierarchy, 5000],
     ['retrieval', dumpRetrievalUiHierarchy, 15000],
-  ])('retries a timed out %s dump without reading an intermediate file', (_name, dump, retryMs) => {
+  ])('uses the %s budget from the first dump and retries without an intermediate file', (_name, dump, budgetMs) => {
     const sleepSync = jest.fn();
     const spawnSync = jest.fn().mockReturnValueOnce(timeout).mockReturnValueOnce(success);
 
     expect(dump('adb', 'device-1', { spawnSync, sleepSync, retryDelayMs: 7 })).toBe(xml);
     expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([dumpArgs, dumpArgs]);
-    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([5000, retryMs]);
+    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([budgetMs, budgetMs]);
     expect(sleepSync).toHaveBeenCalledWith(7);
   });
 
@@ -2979,6 +2979,18 @@ describe('android-scenarios UI hierarchy capture', () => {
       spawnSync, sleepSync: jest.fn(), maxAttempts: 2,
     })).toThrow(/Failed to dump Android UI hierarchy/);
     expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([dumpArgs, dumpArgs]);
+  });
+
+  it('distinguishes a busy device from a truncated retrieval snapshot without exposing screen content', () => {
+    const spawnSync = jest.fn().mockReturnValueOnce(timeout)
+      .mockReturnValueOnce({ status: 0, stdout: 'ERROR: could not get idle state.' })
+      .mockReturnValueOnce({ status: 0, stdout: '<hierarchy><node text="private-screen-content" />' });
+    const capture = () => dumpRetrievalUiHierarchy('adb', 'device-1', {
+      spawnSync, sleepSync: jest.fn(), maxAttempts: 3,
+    });
+    const result = jest.fn(capture);
+    expect(result).toThrow(/ETIMEDOUT.*idle state.*no complete UI hierarchy/);
+    expect(result.mock.results[0].value.message).not.toContain('private-screen-content');
   });
 
   it('does not retry failed launches of adb', () => {

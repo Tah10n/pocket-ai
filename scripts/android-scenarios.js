@@ -9520,11 +9520,12 @@ function dumpUiHierarchy(adbPath, serial, options = {}) {
   const runSleepSync = options.sleepSync ?? sleepSync;
   const failures = [];
   let timeouts = 0;
+  // Use the full probe budget from the start. Killing the first local ADB client
+  // while ranking is busy can leave the device-side dump competing with retries.
+  const commandTimeoutMs = options.documentProbe || options.retrievalPoll
+    ? ADB_COMMAND_TIMEOUT_MS : UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    // Native ranking can keep Android busy longer than a normal UI probe.
-    const commandTimeoutMs = options.documentProbe || (options.retrievalPoll && timeouts > 0)
-      ? ADB_COMMAND_TIMEOUT_MS : UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS;
     const { result, xml } = captureAndroidUiHierarchy(adbPath, serial, {
       spawnSync: runSpawnSync, commandTimeoutMs,
     });
@@ -9535,7 +9536,11 @@ function dumpUiHierarchy(adbPath, serial, options = {}) {
       timeouts += 1;
       failures.push(describeSpawnError("uiautomator dump", result.error));
     } else {
-      failures.push(`uiautomator returned no complete UI hierarchy (status=${result.status})`);
+      // Only report the fixed Android diagnostic, never raw XML or stderr.
+      const busy = [result.stdout, result.stderr].some(value => /^\s*ERROR:\s*could not get idle state\.?\s*$/im.test(value ?? ""));
+      failures.push(busy
+        ? "uiautomator could not get idle state"
+        : `uiautomator returned no complete UI hierarchy (status=${result.status})`);
     }
 
     if (attempt < maxAttempts) {

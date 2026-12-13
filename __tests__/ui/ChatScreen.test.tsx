@@ -4602,6 +4602,77 @@ describe('ChatScreen', () => {
   });
 
   it.each([
+    { enabled: true, tools: 'running', recovery: 'idle', forceStop: false, shouldLoad: false },
+    { enabled: true, tools: 'idle', recovery: 'running', forceStop: false, shouldLoad: false },
+    { enabled: true, tools: 'idle', recovery: 'ready_for_cold_reopen', forceStop: false, shouldLoad: false },
+    { enabled: true, tools: 'idle', recovery: 'failed', forceStop: true, shouldLoad: false },
+    { enabled: true, tools: 'idle', recovery: 'passed', forceStop: false, shouldLoad: false },
+    { enabled: true, tools: 'idle', recovery: 'idle', forceStop: true, shouldLoad: false },
+    { enabled: true, tools: 'idle', recovery: 'idle', forceStop: false, shouldLoad: true },
+    { enabled: false, tools: 'idle', recovery: 'running', forceStop: true, shouldLoad: true },
+  ] as const)('checks tool recovery ownership on unload (QA=$enabled tools=$tools recovery=$recovery stop=$forceStop)', async ({
+    enabled, tools, recovery, forceStop, shouldLoad,
+  }) => {
+    const qaBootstrap = jest.requireActual('../../src/services/AndroidQaDocumentModelBootstrap');
+    const qaTools = jest.requireMock('../../src/services/AndroidQaLocalTools');
+    const qaRecovery = jest.requireActual<typeof import('../../src/services/AndroidQaLocalToolsRecovery')>(
+      '../../src/services/AndroidQaLocalToolsRecovery',
+    );
+    const gate = jest.spyOn(qaBootstrap, 'isAndroidQaDocumentModelBootstrapEnabled').mockReturnValue(enabled);
+    const toolSpy = jest.spyOn(qaTools, 'getAndroidQaLocalToolsEvidence').mockReturnValue({
+      ...qaTools.getAndroidQaLocalToolsEvidence(), status: tools, requiresForceStop: false,
+    });
+    const recoverySpy = jest.spyOn(qaRecovery, 'getAndroidQaLocalToolsRecoveryEvidence').mockReturnValue({
+      ...qaRecovery.getAndroidQaLocalToolsRecoveryEvidence(), status: recovery, requiresForceStop: forceStop,
+    });
+    registry.saveModels([{
+      id: 'author/model-q4', name: 'Model Q4', author: 'Test', size: 1024,
+      localPath: 'model-q4.gguf', lifecycleStatus: 'downloaded',
+    }]);
+    const view = render(React.createElement(ChatScreen));
+    try {
+      await act(async () => {
+        mockEngineState = { status: 'idle', loadProgress: 0, activeModelId: null };
+        view.rerender(React.createElement(ChatScreen));
+      });
+      expect(mockLoadModel).toHaveBeenCalledTimes(shouldLoad ? 1 : 0);
+      expect(getThreadActiveModelId(useChatStore.getState().getActiveThread())).toBe('author/model-q4');
+    } finally {
+      view.unmount(); recoverySpy.mockRestore(); toolSpy.mockRestore(); gate.mockRestore();
+    }
+  });
+
+  it('rechecks tool recovery ownership when an earlier automatic load fails before the next render', async () => {
+    const qaBootstrap = jest.requireActual('../../src/services/AndroidQaDocumentModelBootstrap');
+    const qaRecovery = jest.requireActual<typeof import('../../src/services/AndroidQaLocalToolsRecovery')>(
+      '../../src/services/AndroidQaLocalToolsRecovery',
+    );
+    const gate = jest.spyOn(qaBootstrap, 'isAndroidQaDocumentModelBootstrapEnabled').mockReturnValue(true);
+    const initial = qaRecovery.getAndroidQaLocalToolsRecoveryEvidence();
+    const recoverySpy = jest.spyOn(qaRecovery, 'getAndroidQaLocalToolsRecoveryEvidence').mockReturnValue(initial);
+    registry.saveModels([{
+      id: 'author/model-q4', name: 'Model Q4', author: 'Test', size: 1024,
+      localPath: 'model-q4.gguf', lifecycleStatus: 'downloaded',
+    }]);
+    const deferred = createDeferred<void>();
+    mockLoadModel.mockImplementationOnce(() => deferred.promise);
+    mockEngineState = { status: 'idle', loadProgress: 0, activeModelId: null };
+    const view = render(React.createElement(ChatScreen));
+    try {
+      expect(mockLoadModel).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        recoverySpy.mockReturnValue({ ...initial, status: 'running', phase: 'preconditions' });
+        deferred.reject(new Error('context replaced during cold recovery'));
+        await deferred.promise.catch(() => undefined);
+      });
+      expect(alertSpy).not.toHaveBeenCalled();
+      expect(mockLoadModel).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount(); recoverySpy.mockRestore(); gate.mockRestore();
+    }
+  });
+
+  it.each([
     { qaEnabled: true, status: 'running', shouldLoad: false },
     { qaEnabled: true, status: 'failed', shouldLoad: false },
     { qaEnabled: true, status: 'passed', shouldLoad: false },

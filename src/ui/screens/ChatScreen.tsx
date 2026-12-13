@@ -1097,6 +1097,22 @@ function isAndroidQaTtsBlockingPublicSpeech(): boolean {
     return evidence.status === 'running' || evidence.phase === 'awaiting_clip_copy' || evidence.requiresForceStop;
 }
 
+function isAndroidQaThreadModelReserved(ttsBusy?: boolean): boolean {
+    if (!isAndroidQaDocumentModelBootstrapEnabled()) return false;
+    // A cold reopen resets the inference smoke state. The tool recovery hook
+    // reloads its fixture before changing the active thread, so check it directly.
+    const tools = getAndroidQaLocalToolsEvidence();
+    const recovery = getAndroidQaLocalToolsRecoveryEvidence();
+    const retrieval = getAndroidQaDocumentRetrievalEvidence();
+    const publication = getAndroidQaDocumentIndexPublicationEvidence();
+    return (ttsBusy ?? isAndroidQaTtsBlockingPublicSpeech())
+        || getAndroidQaInferenceSmokeEvidence().status !== 'idle'
+        || tools.status !== 'idle' || tools.requiresForceStop
+        || recovery.status !== 'idle' || recovery.requiresForceStop
+        || retrieval.status !== 'idle' || retrieval.requiresForceStop
+        || publication.status !== 'idle' || publication.requiresForceStop;
+}
+
 const ChatScreenContent = () => {
     const {
         activeThread,
@@ -3215,13 +3231,8 @@ const ChatScreenContent = () => {
         }
         // Explicit native QA owns unload/reload until process restart, including
         // cold-reopen checkpoints and failed drains.
-        if (isAndroidQaDocumentModelBootstrapEnabled()
-            && (isTtsQaBusy
-                || getAndroidQaInferenceSmokeEvidence().status !== 'idle'
-                || getAndroidQaDocumentRetrievalEvidence().status !== 'idle'
-                || getAndroidQaDocumentRetrievalEvidence().requiresForceStop
-                || getAndroidQaDocumentIndexPublicationEvidence().status !== 'idle'
-                || getAndroidQaDocumentIndexPublicationEvidence().requiresForceStop)) {
+        if (isAndroidQaThreadModelReserved(isTtsQaBusy)) {
+            autoModelLoadTargetKeyRef.current = null;
             return;
         }
         if (
@@ -3263,6 +3274,9 @@ const ChatScreenContent = () => {
         }
         autoModelLoadTargetKeyRef.current = targetKey;
 
+        // The owner can change before React renders the next engine snapshot.
+        const isCurrentAutoLoad = () => autoModelLoadTargetKeyRef.current === targetKey
+            && !isAndroidQaThreadModelReserved();
         void executeThreadModelLoad({
             targetModelId: currentChatActiveModelId,
             threadId: activeThreadId,
@@ -3270,10 +3284,7 @@ const ChatScreenContent = () => {
             applySelection: false,
             options: { preferLastWorkingProfile: true },
         }).then((result) => {
-            if (
-                result.status === 'failed'
-                && autoModelLoadTargetKeyRef.current === targetKey
-            ) {
+            if (result.status === 'failed' && isCurrentAutoLoad()) {
                 showAlertForError(
                     'chat.threadModelLoadErrorTitle',
                     'ChatScreen.autoLoadThreadModel',
@@ -3287,7 +3298,7 @@ const ChatScreenContent = () => {
                 autoModelLoadTargetKeyRef.current = null;
             }
         }).catch((error) => {
-            if (autoModelLoadTargetKeyRef.current !== targetKey) return;
+            if (!isCurrentAutoLoad()) return;
             try {
                 showAlertForError(
                     'chat.threadModelLoadErrorTitle',

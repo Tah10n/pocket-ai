@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import {
   Alert,
+  Keyboard,
   StyleSheet,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -110,6 +111,18 @@ export type ModelsCatalogScrollSnapshot = {
   sessionIdentity: string;
   offset: number;
 };
+
+// A file picker should open on the first tap, but the tap that dismisses search
+// must not also leave the app, start a download or change a model's lifecycle.
+function useCatalogModelAction<Args extends unknown[]>(action: (...args: Args) => void) {
+  return useCallback((...args: Args) => {
+    if (Keyboard.isVisible()) {
+      Keyboard.dismiss();
+      return;
+    }
+    action(...args);
+  }, [action]);
+}
 
 function CatalogFlashList({
   initialScrollOffset,
@@ -1142,8 +1155,16 @@ export const ModelsList = ({
       return;
     }
 
+    Keyboard.dismiss();
     setVariantPickerModelId(modelId);
   }, [filteredModels]);
+
+  const downloadFromCard = useCatalogModelAction(handleDownload);
+  const openPageFromCard = useCatalogModelAction(openModelPage);
+  const loadFromCard = useCatalogModelAction(handleLoad);
+  const unloadFromCard = useCatalogModelAction(handleUnload);
+  const deleteFromCard = useCatalogModelAction(handleDelete);
+  const cancelFromCard = useCatalogModelAction(cancelModelDownload);
 
   const renderModelItem = useCallback<ListRenderItem<ModelMetadata>>(({ item }) => (
     <ModelCardWithRuntimeState
@@ -1151,31 +1172,31 @@ export const ModelsList = ({
       localModel={localModelsById.get(item.id)}
       activeModelId={engineState.activeModelId}
       onOpenDetails={openModelDetails}
-      onDownload={handleDownload}
+      onDownload={downloadFromCard}
       onConfigureToken={openTokenSettings}
-      onOpenModelPage={openModelPage}
+      onOpenModelPage={openPageFromCard}
       selectedVariantId={selectedVariantIds[item.id]}
       activeTab={activeTab}
       onOpenVariantSelector={openVariantPicker}
-      onLoad={handleLoad}
+      onLoad={loadFromCard}
       onOpenSettings={openModelParameters}
-      onUnload={handleUnload}
-      onDelete={handleDelete}
-      onCancel={cancelModelDownload}
+      onUnload={unloadFromCard}
+      onDelete={deleteFromCard}
+      onCancel={cancelFromCard}
       onChat={openChat}
     />
   ), [
-    cancelModelDownload,
+    cancelFromCard,
     engineState.activeModelId,
     activeTab,
-    handleDelete,
-    handleDownload,
-    handleLoad,
-    handleUnload,
+    deleteFromCard,
+    downloadFromCard,
+    loadFromCard,
+    unloadFromCard,
     localModelsById,
     openChat,
     openModelDetails,
-    openModelPage,
+    openPageFromCard,
     openVariantPicker,
     selectedVariantIds,
     openModelParameters,
@@ -1290,6 +1311,7 @@ export const ModelsList = ({
             extraData={selectedVariantIds}
             keyExtractor={(item) => item.id}
             renderItem={renderModelItem}
+            keyboardShouldPersistTaps="handled"
             ItemSeparatorComponent={renderItemSeparator}
             ListHeaderComponent={listHeader}
             ListEmptyComponent={renderEmptyState}

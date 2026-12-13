@@ -58,7 +58,7 @@ const {
   dumpUiHierarchy,
   dismissTransientSurfaceWithBack,
   findCatalogRiskModelCard,
-  findQuantizationSelectorNodeClearOfBottomOverlay,
+  findVisibleVariantSelector,
   findBlockingSystemDialogAction,
   findChatResourceWithScroll,
   escapeAdbInputText,
@@ -2317,6 +2317,70 @@ describe('android-scenarios UI snapshot matching', () => {
     expect(isBoundsClearOfBottomOverlay(safeLanguage.node.bounds, snapshot.viewportBounds)).toBe(true);
   });
 
+  it('skips variant buttons underneath the floating search and sort controls', () => {
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node resource-id="models-search-input" bounds="[61,284][1019,383]" />
+        <node resource-id="test.qa:id/models-filter-triggers" bounds="[42,533][1038,627]" />
+        <node resource-id="model-variant-selector-covered" clickable="true" bounds="[77,284][1004,421]" />
+        <node resource-id="model-variant-selector-disabled" clickable="true" enabled="false" bounds="[77,692][1004,764]" />
+        <node resource-id="test.qa:id/model-variant-selector-open" clickable="true" bounds="[77,846][1004,983]" />
+        <node resource-id="model-variant-selector-clipped" clickable="true" bounds="[77,2110][1004,2121]" />
+      </hierarchy>
+    `);
+    expect(findVisibleVariantSelector(snapshot)?.node.resourceId)
+      .toBe('test.qa:id/model-variant-selector-open');
+  });
+
+  it.each(['models-catalog-controls', 'models-floating-filter-row', 'models-sort-toggle'])(
+    'does not tap behind the measured bottom edge of %s', id => {
+      const snapshot = parseUiSnapshot(`
+        <hierarchy>
+          <node bounds="[0,0][1080,2412]" />
+          <node resource-id="${id}" bounds="[42,520][1038,753]" />
+          <node resource-id="model-variant-selector-clipped" clickable="true" bounds="[77,675][1004,779]" />
+          <node text="Q4_0 - 3 GB" clickable="true" bounds="[77,452][1004,507]" />
+        </hierarchy>
+      `);
+      expect(findVisibleVariantSelector(snapshot)).toBeNull();
+    },
+  );
+
+  it.each(['models-sort-panel', 'models-filter-panel'])('waits for %s to close before tapping a card', id => {
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node resource-id="${id}" bounds="[42,583][1038,1600]" />
+        <node resource-id="model-variant-selector-open" clickable="true" bounds="[77,846][1004,983]" />
+      </hierarchy>
+    `);
+    expect(findVisibleVariantSelector(snapshot)).toBeNull();
+  });
+
+  it('does not guess from nearby file sizes when the identified selector is disabled', () => {
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node resource-id="model-variant-selector-busy" clickable="true" enabled="false" bounds="[77,846][1004,983]" />
+        <node text="Q4_0 - 3 GB" clickable="true" bounds="[77,1020][1004,1170]" />
+      </hierarchy>
+    `);
+    expect(findVisibleVariantSelector(snapshot)).toBeNull();
+  });
+
+  it('prefers an enabled file selector to smaller controls containing a size', () => {
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node text="Q4_0 - 3 GB" clickable="true" bounds="[77,952][1004,1007]" />
+        <node resource-id="model-variant-selector-open" clickable="true" bounds="[77,1220][1004,1357]" />
+      </hierarchy>
+    `);
+    expect(findVisibleVariantSelector(snapshot)?.node.resourceId)
+      .toBe('model-variant-selector-open');
+  });
+
   it('finds quantization selector rows by the compact value text', () => {
     const compactSelectorSnapshot = parseUiSnapshot(`
       <hierarchy>
@@ -2326,7 +2390,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const match = findQuantizationSelectorNodeClearOfBottomOverlay(compactSelectorSnapshot);
+    const match = findVisibleVariantSelector(compactSelectorSnapshot);
 
     expect(match).toBeTruthy();
     expect(match.node.text).toBe('Q4_K_M - 3.80 GB');
@@ -2341,7 +2405,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const match = findQuantizationSelectorNodeClearOfBottomOverlay(compactSelectorSnapshot);
+    const match = findVisibleVariantSelector(compactSelectorSnapshot);
 
     expect(match).toBeTruthy();
     expect(match.node.contentDesc).toBe('Choose GGUF file, current: Q8_0 - 7.20 GB');
@@ -2356,7 +2420,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const match = findQuantizationSelectorNodeClearOfBottomOverlay(genericSelectorSnapshot);
+    const match = findVisibleVariantSelector(genericSelectorSnapshot);
 
     expect(match).toBeTruthy();
     expect(match.node.resourceId).toBe('model-variant-selector-deepseek-v4-gguf');
@@ -2371,7 +2435,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const match = findQuantizationSelectorNodeClearOfBottomOverlay(compactSelectorSnapshot);
+    const match = findVisibleVariantSelector(compactSelectorSnapshot);
 
     expect(match).toBeTruthy();
     expect(match.node.text).toBe('IQ4_XS - 2.10 GB');
@@ -2383,7 +2447,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const f16Match = findQuantizationSelectorNodeClearOfBottomOverlay(f16SelectorSnapshot);
+    const f16Match = findVisibleVariantSelector(f16SelectorSnapshot);
 
     expect(f16Match).toBeTruthy();
     expect(f16Match.node.text).toBe('F16 - unknown');

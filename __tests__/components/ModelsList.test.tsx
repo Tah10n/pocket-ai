@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { View } from 'react-native';
+import { Keyboard, View } from 'react-native';
 import { ModelsList } from '../../src/components/models/ModelsList';
 import { useModelsCatalogData } from '../../src/hooks/useModelsCatalogData';
 import { useModelsStore } from '../../src/store/modelsStore';
@@ -20,6 +20,7 @@ let mockLastProjectorChoiceSheetProps: any = null;
 let mockLastModelsFilterProps: any = null;
 let mockDownloadQueue: ModelMetadata[] = [];
 let mockOpenModelDetails = jest.fn();
+let mockOpenModelPage = jest.fn();
 let mockUseModelActionsInput: any = null;
 let mockHandleDownload = jest.fn();
 let mockRegistryModel: ModelMetadata | undefined;
@@ -278,7 +279,7 @@ jest.mock('@/hooks/useModelActions', () => ({
     handleUnload: jest.fn(),
     openChat: jest.fn(),
     openModelDetails: mockOpenModelDetails,
-    openModelPage: jest.fn(),
+    openModelPage: mockOpenModelPage,
     openTokenSettings: jest.fn(),
     };
   },
@@ -455,6 +456,7 @@ describe('ModelsList', () => {
     mockLastModelsFilterProps = null;
     mockDownloadQueue = [];
     mockOpenModelDetails = jest.fn();
+    mockOpenModelPage = jest.fn();
     mockUseModelActionsInput = null;
     mockHandleDownload = jest.fn();
     mockRegistryModel = undefined;
@@ -1322,6 +1324,56 @@ describe('ModelsList', () => {
     expect(mockLastFlashListProps.data).toHaveLength(1);
     expect(screen.queryByText('models.checkingCompatibility')).toBeNull();
     expect(mockModelCardPropsLog.at(-1)?.model.id).toBe(summary.id);
+  });
+
+  it('opens a file picker on the first handled tap after search without starting a download', () => {
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()),
+      models: [createModel()],
+    } as any);
+    const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
+    try {
+      render(<ModelsList activeTab="all" searchQuery="phi" />);
+      expect(mockLastFlashListProps.keyboardShouldPersistTaps).toBe('handled');
+      const open = mockModelCardPropsLog.at(-1).onOpenVariantSelector;
+      act(() => open('missing/model'));
+      expect(dismiss).not.toHaveBeenCalled();
+      expect(mockLastVariantPickerProps.visible).toBe(false);
+
+      act(() => open('org/model'));
+      expect(dismiss).toHaveBeenCalledTimes(1);
+      expect(mockLastVariantPickerProps.visible).toBe(true);
+      expect(mockLastVariantPickerProps.model.id).toBe('org/model');
+      expect(mockHandleDownload).not.toHaveBeenCalled();
+    } finally {
+      dismiss.mockRestore();
+    }
+  });
+
+  it.each(['onDownload', 'onOpenModelPage'])('keeps a search dismissal from invoking %s', action => {
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()),
+      models: [createModel()],
+    } as any);
+    const visible = jest.spyOn(Keyboard, 'isVisible').mockReturnValue(true);
+    const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
+    try {
+      render(<ModelsList activeTab="all" searchQuery="phi" />);
+      const card = mockModelCardPropsLog.at(-1);
+      const handler = action === 'onDownload' ? mockHandleDownload : mockOpenModelPage;
+      const arg = action === 'onDownload' ? card.model : card.model.id;
+      act(() => { card[action](arg); });
+      expect(handler).not.toHaveBeenCalled();
+      expect(dismiss).toHaveBeenCalledTimes(1);
+
+      visible.mockReturnValue(false);
+      act(() => { card[action](arg); });
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(handler).toHaveBeenCalledWith(arg);
+    } finally {
+      visible.mockRestore();
+      dismiss.mockRestore();
+    }
   });
 
   it('hides a selected variant that no longer satisfies RAM filters', async () => {

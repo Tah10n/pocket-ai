@@ -8081,6 +8081,7 @@ async function openFirstVisibleVariantPicker(ctx, options = {}) {
   const waitAfterTapTimeoutMs = options.waitAfterTapTimeoutMs ?? 5_000;
   const adbPath = resolveAdb();
   const maxAttempts = 8;
+  let taps = 0;
 
   const initialPickerAlreadyOpen = await findNodeNow(adbPath, ctx.serial, VARIANT_PICKER_TITLE_LABELS, {
     visibleOnly: true,
@@ -8106,9 +8107,10 @@ async function openFirstVisibleVariantPicker(ctx, options = {}) {
     }
 
     const snapshot = createSnapshot(adbPath, ctx.serial);
-    const quantizationNode = findQuantizationSelectorNodeClearOfBottomOverlay(snapshot);
+    const quantizationNode = findVisibleVariantSelector(snapshot);
 
     if (quantizationNode?.node.bounds) {
+      taps += 1;
       tap(adbPath, ctx.serial, quantizationNode.node.bounds);
 
       try {
@@ -8128,7 +8130,10 @@ async function openFirstVisibleVariantPicker(ctx, options = {}) {
     await ctx.swipeUp();
   }
 
-  throw new Error(withUiSummary(adbPath, ctx.serial, "Timed out opening a visible quantization picker."));
+  throw new Error(withUiSummary(
+    adbPath, ctx.serial,
+    `Timed out opening a visible quantization picker after ${maxAttempts} scans and ${taps} taps.`
+  ));
 }
 
 async function waitForVariantPickerCatalogScanTarget(adbPath, serial, options = {}) {
@@ -8151,7 +8156,7 @@ async function waitForVariantPickerCatalogScanTarget(adbPath, serial, options = 
       return;
     }
 
-    if (findQuantizationSelectorNodeClearOfBottomOverlay(snapshot)) {
+    if (findVisibleVariantSelector(snapshot)) {
       return;
     }
 
@@ -8189,23 +8194,37 @@ function isWaitForAnyNodeTimeout(error) {
     && error.message.includes("Timed out waiting for any of:");
 }
 
-function findQuantizationSelectorNodeClearOfBottomOverlay(snapshot) {
-  const candidates = snapshot.nodes.filter((node) => (
-    node.clickable
-    && isLikelyQuantizationSelectorNode(node)
-    && isBoundsClearOfBottomOverlay(node.bounds, snapshot.viewportBounds)
-  ));
-  const node = pickBestNode(candidates);
+const catalogTopControlIds = [
+  "models-catalog-header", "models-catalog-controls", "models-search-input",
+  "models-floating-filter-row", "models-filter-triggers",
+  MODELS_FILTER_TOGGLE_RESOURCE_ID, MODELS_SORT_TOGGLE_RESOURCE_ID,
+];
+
+function findVisibleVariantSelector(snapshot) {
+  // Android reports recycled cards behind the floating search bar as clickable.
+  // Measure the current controls on every scan, including wrapped sort labels.
+  let headerBottom = 0;
+  const selectors = [];
+  for (const node of snapshot.nodes) {
+    if (/^(?:[^:]+:id\/)?model-variant-selector-/u.test(node.resourceId)) {
+      selectors.push(node);
+    }
+    if (!isBoundsInViewport(node.bounds, snapshot.viewportBounds)) continue;
+    if (isResourceId(node, MODELS_SORT_PANEL_RESOURCE_ID) || isResourceId(node, MODELS_FILTER_PANEL_RESOURCE_ID)) {
+      return null;
+    }
+    if (catalogTopControlIds.some((id) => isResourceId(node, id))) {
+      headerBottom = Math.max(headerBottom, node.bounds.bottom);
+    }
+  }
+  const rows = selectors.length ? selectors : snapshot.nodes.filter(isLikelyQuantizationSelectorNode);
+  const node = rows.find((row) => row.enabled && row.clickable
+    && isBoundsClearOfBottomOverlay(row.bounds, snapshot.viewportBounds)
+    && row.bounds.top >= headerBottom);
   return node ? { label: "quantization-value", node } : null;
 }
 
 function isLikelyQuantizationSelectorNode(node) {
-  const hasStableVariantSelectorId = typeof node.resourceId === "string"
-    && node.resourceId.includes("model-variant-selector-");
-  if (hasStableVariantSelectorId) {
-    return true;
-  }
-
   const normalizedLabel = normalizeUiLabel(`${node.text || ""} ${node.contentDesc || ""}`);
   const hasQuantizationValue = /\b(?:(?:i?q|tq)\d(?:_[a-z0-9]+){0,3}|bf16|f16|fp16)\b/.test(normalizedLabel);
   const hasSizeContext = normalizedLabel.includes(" gb")
@@ -11967,7 +11986,7 @@ module.exports = {
   dismissTransientSurfaceWithBack,
   findCatalogRiskModelCard,
   findChatResourceWithScroll,
-  findQuantizationSelectorNodeClearOfBottomOverlay,
+  findVisibleVariantSelector,
   openFirstVisibleVariantPicker,
   prepareCatalogForUnfilteredResults,
   prepareCatalogForVariantPickerSmokeScenario,

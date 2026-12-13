@@ -1,7 +1,9 @@
 package __PACKAGE__
 
+import android.view.Choreographer
 import android.view.View
 import android.view.ViewTreeObserver
+import android.view.WindowInsets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.facebook.react.bridge.Arguments
@@ -19,6 +21,8 @@ class PocketKeyboardInsets(context: ReactApplicationContext) :
     View.OnAttachStateChangeListener {
   private var anchor: WeakReference<View>? = null
   private var session = 0
+  private var pendingMount: Choreographer.FrameCallback? = null
+  private var observedInsets: WindowInsets? = null
   private var previousTop: Double? = null
   private var imeVisible = false
   private val location = IntArray(2)
@@ -29,17 +33,32 @@ class PocketKeyboardInsets(context: ReactApplicationContext) :
   fun observe(tag: Int, id: Int) {
     reactApplicationContext.runOnUiQueueThread {
       clear()
-      val view = try {
-        UIManagerHelper.getUIManagerForReactTag(reactApplicationContext, tag)?.resolveView(tag)
-      } catch (_: RuntimeException) {
-        // The route may have unmounted between committing the ref and resolving its tag.
-        null
-      } ?: return@runOnUiQueueThread
       session = id
-      anchor = WeakReference(view)
-      view.addOnAttachStateChangeListener(this)
-      if (view.isAttachedToWindow) onViewAttachedToWindow(view)
+      resolveAnchor(tag, id, retriesLeft = 4)
     }
+  }
+
+  private fun resolveAnchor(tag: Int, id: Int, retriesLeft: Int) {
+    if (session != id) return
+    pendingMount = null
+    val view = try {
+      UIManagerHelper.getUIManagerForReactTag(reactApplicationContext, tag)?.resolveView(tag)
+    } catch (_: RuntimeException) {
+      // Fabric may have committed the JS ref before mounting the native view.
+      null
+    }
+    if (view == null) {
+      // Only retry the initial lookup. A route that went away must not keep scheduling frames.
+      if (retriesLeft > 0) {
+        val retry = Choreographer.FrameCallback { resolveAnchor(tag, id, retriesLeft - 1) }
+        pendingMount = retry
+        Choreographer.getInstance().postFrameCallback(retry)
+      }
+      return
+    }
+    anchor = WeakReference(view)
+    view.addOnAttachStateChangeListener(this)
+    if (view.isAttachedToWindow) onViewAttachedToWindow(view)
   }
 
   override fun onViewAttachedToWindow(view: View) {
@@ -54,6 +73,7 @@ class PocketKeyboardInsets(context: ReactApplicationContext) :
       observer.removeOnGlobalLayoutListener(this)
       observer.removeOnPreDrawListener(this)
     }
+    observedInsets = null
     imeVisible = false
     previousTop = null
   }
@@ -63,7 +83,8 @@ class PocketKeyboardInsets(context: ReactApplicationContext) :
   override fun onPreDraw(): Boolean {
     // Gboard can resize an open IME without laying out the chat window again.
     // Follow floating keyboards too. They can dock without another show event.
-    if (imeVisible || previousTop == null) updateKeyboardTop()
+    val frameChanged = imeVisible && anchor?.get()?.rootWindowInsets != observedInsets
+    if (previousTop == null || frameChanged) updateKeyboardTop()
     return true
   }
 
@@ -73,6 +94,7 @@ class PocketKeyboardInsets(context: ReactApplicationContext) :
     val decor = view.rootView
     if (decor.height <= 0) return
     val insets = ViewCompat.getRootWindowInsets(decor) ?: return
+    observedInsets = decor.rootWindowInsets
     val ime = WindowInsetsCompat.Type.ime()
     imeVisible = insets.isVisible(ime)
     val bottom = insets.getInsets(ime).bottom
@@ -103,11 +125,15 @@ class PocketKeyboardInsets(context: ReactApplicationContext) :
   }
 
   private fun clear() {
+    session = 0
+    pendingMount?.let { Choreographer.getInstance().removeFrameCallback(it) }
+    pendingMount = null
     anchor?.get()?.let { view ->
       view.removeOnAttachStateChangeListener(this)
       if (view.isAttachedToWindow) onViewDetachedFromWindow(view)
     }
     anchor = null
+    observedInsets = null
     imeVisible = false
     previousTop = null
   }

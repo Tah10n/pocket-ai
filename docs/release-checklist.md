@@ -413,7 +413,8 @@ part of the production app surface.
   committed partial prefix is recovered as stopped without duplicating the assistant turn
   or resurrecting a replaced branch.
 - While sending, confirm the header stays stable, does not add a redundant `Generating` label, and the composer does not visibly jump on Android.
-- With the Android keyboard open, confirm the composer keeps a small but visible gap above the keyboard instead of touching it or floating too high.
+- On Android, start the app from a stopped state in each visual style. Open Chat for the first time and focus the composer. With the keyboard still open, increase and then reset its height (for example, use Gboard’s Resize tool). Check that the input stays visible with about 7 dp of space above the keyboard and keeps the draft.
+- Repeat in the lower window of split screen and after cancelling document selection. Check that the tabs hide while typing and return when the keyboard closes.
 - Confirm the preset and model chips stay aligned to the normal chat content inset and do not inherit extra left offset from the back-button slot.
 - On a device with a gesture area or home indicator, confirm the composer keeps safe bottom spacing and the send button never falls into the unsafe zone.
 - If the active model exposes reasoning, expand `Thinking` or `Thought` and confirm the main reply remains outside the inner reasoning bubble.

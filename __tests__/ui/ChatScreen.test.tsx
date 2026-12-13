@@ -3269,6 +3269,54 @@ describe('ChatScreen', () => {
     }
   });
 
+  it('reconnects on first keyboard show when Fabric missed the cold chat mount', () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const stop = jest.fn();
+    const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(stop);
+    const keyboard = jest.spyOn(Keyboard, 'addListener');
+    const dimensions = jest.spyOn(Dimensions, 'get').mockReturnValue({
+      width: 411, height: 914, scale: 2.625, fontScale: 1,
+    });
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 411, 914, 0, 0);
+    });
+    try {
+      const view = render(
+        <StaticThemeProvider themeId="glass" resolvedMode="light"><ChatScreen /></StaticThemeProvider>,
+      );
+      const bottom = () => StyleSheet.flatten(view.getByTestId('chat-keyboard-avoiding-view').props.style).bottom;
+      const show = () => act(() => {
+        for (const [event, listener] of keyboard.mock.calls) {
+          if (event === 'keyboardDidShow') {
+            listener({ endCoordinates: { height: 336, screenY: 578, screenX: 0, width: 411 },
+              duration: 0, easing: 'keyboard' });
+          }
+        }
+      });
+      // The first subscription has not supplied even a hidden snapshot.
+      expect(observe).toHaveBeenCalledTimes(1);
+      show();
+      expect(bottom()).toBe(336);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(observe).toHaveBeenCalledTimes(2);
+      const update = observe.mock.calls[1][1];
+      act(() => update(491));
+      expect(bottom()).toBe(423);
+      show();
+      expect(bottom()).toBe(423);
+      expect(observe).toHaveBeenCalledTimes(2);
+      act(() => update(null));
+      view.unmount();
+      expect(stop).toHaveBeenCalledTimes(2);
+    } finally {
+      measure.mockRestore();
+      dimensions.mockRestore();
+      keyboard.mockRestore();
+      observe.mockRestore();
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
+    }
+  });
+
   it.each(['standard', 'glass'])('tracks Gboard resizing without blur or a window resize in %s', theme => {
     Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
     const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(jest.fn());
@@ -3482,6 +3530,8 @@ describe('ChatScreen', () => {
 
   it('restores the Android inset on focus if the keyboard was already visible without a native snapshot', () => {
     Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    const stop = jest.fn();
+    const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(stop);
     const metrics = jest.spyOn(Keyboard, 'metrics').mockReturnValue({
       screenX: 0, screenY: 533, height: 255, width: 360,
     });
@@ -3494,7 +3544,15 @@ describe('ChatScreen', () => {
     try {
       const view = render(React.createElement(ChatScreen));
       expect(view.getByTestId('chat-android-keyboard-spacer').props.style.height).toBe(223);
+      expect(observe).toHaveBeenCalledTimes(2);
+      expect(stop).toHaveBeenCalledTimes(1);
+      act(() => observe.mock.calls[1][1](470));
+      expect(view.getByTestId('chat-android-keyboard-spacer').props.style.height).toBe(286);
+      expect(observe).toHaveBeenCalledTimes(2);
+      view.unmount();
+      expect(stop).toHaveBeenCalledTimes(2);
     } finally {
+      observe.mockRestore();
       measure.mockRestore();
       dimensions.mockRestore();
       metrics.mockRestore();

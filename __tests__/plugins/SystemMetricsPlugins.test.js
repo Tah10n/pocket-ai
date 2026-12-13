@@ -14,6 +14,16 @@ describe('SystemMetrics config plugins', () => {
     expect(source).not.toContain('setOnApplyWindowInsetsListener');
   });
 
+  it('bounds pending Fabric mount retries and cancels them with the keyboard session', () => {
+    const source = withAndroidSystemMetrics._internal.createKeyboardInsetsSource('com.example.app');
+    expect(source).toContain('if (session != id) return');
+    expect(source).toContain('if (retriesLeft > 0)');
+    expect(source).toContain('resolveAnchor(tag, id, retriesLeft - 1)');
+    expect(source).toContain('postFrameCallback(');
+    expect(source).toContain('removeFrameCallback(');
+    expect(source).toMatch(/private fun clear\(\) \{[\s\S]*?session = 0[\s\S]*?pendingMount = null/);
+  });
+
   it('observes keyboard frame changes between layouts without taking over window listeners', () => {
     const source = withAndroidSystemMetrics._internal.createKeyboardInsetsSource('com.example.app');
     expect(source).toContain('addOnPreDrawListener(this)');

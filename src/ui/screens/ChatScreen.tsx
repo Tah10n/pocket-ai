@@ -2729,6 +2729,10 @@ const ChatScreenContent = () => {
                     viewportBottomY: pageY + height,
                     keyboardTopY,
                 }));
+                // A cold Fabric mount can outlast the native lookup. Reconnect once
+                // the fallback can measure its viewport, even if the IME was
+                // already open on focus and there is no keyboardDidShow event.
+                if ('height' in keyboardMetrics && height > 0) refreshKeyboardInsetsRef.current?.();
             });
         });
     }, [systemBottomInset, tabBarHeight]);

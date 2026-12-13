@@ -5,6 +5,8 @@ import {
   themeUsesAndroidLiquidGlass,
 } from '../../src/design-system/materials/resolver';
 import { resolveTheme } from '../../src/design-system/themes/resolver';
+import { withMaterialPaintOpacity } from '../../src/design-system/materials/style';
+import { compositePaint, contrastRatio } from '../../testUtils/contrast';
 
 const iosNativeEnvironment = createMaterialEnvironment('ios', {
   blurViewAvailable: true,
@@ -50,6 +52,28 @@ describe('material resolver', () => {
       androidTargetBlurSupported: true,
       transparencyState: 'allowed',
     })).renderer).toBe('blur');
+  });
+
+  it('keeps the dark Android Glass placeholder legible over a bright composer blur', () => {
+    const theme = resolveTheme('glass', 'dark');
+    const recipe = resolveMaterialRecipe(
+      theme.materials,
+      { role: 'chrome', variant: 'composer' },
+      createMaterialEnvironment('android', {
+        androidSdkVersion: 34,
+        androidLiquidGlassAvailable: true,
+        androidTargetBlurSupported: true,
+        transparencyState: 'allowed',
+      }),
+    );
+    expect(recipe.renderer).toBe('android-liquid-glass');
+    const film = recipe.contrastFilm;
+    // Representative native blur before the contrast film is composited.
+    const blur = '#576a7f';
+    const background = film
+      ? compositePaint(withMaterialPaintOpacity(film.color, film.opacity), blur)
+      : blur;
+    expect(contrastRatio(theme.colors.textTertiary, background)).toBeGreaterThanOrEqual(4.5);
   });
 
   it('keeps warning popover fallback semantic when effects are unavailable', () => {

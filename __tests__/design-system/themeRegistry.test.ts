@@ -12,6 +12,7 @@ import {
 } from '../../src/utils/themeTokens';
 import { deepFreeze } from '../../src/design-system/themes/immutable';
 import { resolveThemeForeground } from '../../src/design-system/themes/foreground';
+import { compositePaint, contrastRatio } from '../../testUtils/contrast';
 
 describe('theme registry', () => {
   it.each(['default', 'glass'] as const)('keeps %s status foregrounds distinct from paint colors', (themeId) => {
@@ -63,13 +64,36 @@ describe('theme registry', () => {
     expect(resolveTheme('glass', 'dark').colors.divider).toBe('transparent');
   });
 
+  // Samples from the Glass gradient behind the empty chat, before card and control paints.
+  it.each([
+    ['light', '#a4c2f5'],
+    ['dark', '#314d63'],
+  ] as const)('keeps %s Glass labels readable on the canvas and stacked controls', (mode, canvas) => {
+    const colors = resolveTheme('glass', mode).colors;
+    const card = compositePaint(colors.cardBackground, canvas);
+    const backdrops = [
+      canvas,
+      card,
+      compositePaint(colors.surface, card),
+      compositePaint(colors.surfaceMuted, card),
+      compositePaint(colors.surfaceElevated, card),
+      compositePaint(colors.surfaceOverlay, card),
+      compositePaint(colors.inputBackground, card),
+    ];
+    for (const background of backdrops) {
+      for (const text of [colors.textSecondary, colors.textTertiary, colors.primaryStrong]) {
+        expect(contrastRatio(text, background)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   it('keeps dark Glass dense surfaces darker than their light-mode counterparts', () => {
     expect(resolveTheme('glass', 'dark').colors).toMatchObject({
-      surface: withAlpha(semanticColorTokens.background[0], 0.12),
-      surfaceMuted: withAlpha(semanticColorTokens.background[0], 0.1),
-      surfaceElevated: withAlpha(semanticColorTokens.background[0], 0.15),
-      inputBackground: withAlpha(semanticColorTokens.background[0], 0.12),
-      cardBackground: withAlpha(semanticColorTokens.background[0], 0.14),
+      surface: withAlpha(semanticColorTokens.background[500], 0.12),
+      surfaceMuted: withAlpha(semanticColorTokens.background[500], 0.1),
+      surfaceElevated: withAlpha(semanticColorTokens.background[500], 0.15),
+      inputBackground: withAlpha(semanticColorTokens.background[500], 0.12),
+      cardBackground: withAlpha(semanticColorTokens.background[500], 0.14),
     });
     expect(resolveTheme('glass', 'light').colors).toMatchObject({
       surface: withAlpha(semanticColorTokens.background[50], 0.3),

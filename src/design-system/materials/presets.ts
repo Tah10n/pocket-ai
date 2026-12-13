@@ -465,7 +465,7 @@ function androidLiquidGlassRecipe(
     renderer: 'android-liquid-glass',
     fill: paint(colors.surface, 0.1),
     tint: paint(tintColor, mode === 'dark' ? 0.28 : 0.34),
-    contrastFilm: paint(colors.background, mode === 'dark' ? 0.14 : 0.06),
+    contrastFilm: paint(colors.background, mode === 'dark' ? 0.26 : 0.06),
     rim: rim(colors.borderSubtle, mode === 'dark' ? 0.66 : 0.76),
     shadow: glassShadow(colors, mode),
     interactionSupport,

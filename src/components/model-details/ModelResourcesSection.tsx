@@ -10,7 +10,10 @@ import { LifecycleStatus } from '../../types/models';
 import { normalizeSha256Digest } from '../../utils/sha256';
 import { MODEL_ROLES, getModelFileIdentity, getModelRoleEvidence } from '../../utils/modelRoles';
 import { getModelDiscovery } from '../../utils/modelDiscovery';
-import { bindManagedCompanion, getManagedCompanionArtifacts, getSelectedManagedCompanions, getManagedCompanionDiskPlan, getCompanionBindingIdentity } from '../../utils/modelArtifacts';
+import {
+  bindManagedCompanion, getManagedCompanionArtifacts, getSelectedManagedCompanions,
+  getManagedCompanionDiskPlan, getCompanionBindingIdentity, getCompanionSourceIdentity,
+} from '../../utils/modelArtifacts';
 import { ModelLoraControls } from './ModelLoraControls';
 import { registry } from '../../services/LocalStorageRegistry';
 import { getModelDownloadManager } from '../../services/ModelDownloadManager';
@@ -23,8 +26,10 @@ import { TtsError } from '../../types/tts';
 export function ModelResourcesSection({ model }: { model: ModelMetadata }) {
   const { chat, roles } = getModelDiscovery(model);
   const speech = roles.has('tts');
-  // Draft links and check results belong to the base file and its available actions.
-  const key = JSON.stringify([getCompanionBindingIdentity(model), chat, speech]);
+  const codec = speech ? getSelectedManagedCompanions(model).find(artifact => artifact.kind === 'tts_codec') : undefined;
+  // A successful file check applies to this pair only. Queue progress does not change the binding.
+  const key = JSON.stringify([getCompanionBindingIdentity(model), chat, speech,
+    codec && getCompanionSourceIdentity(codec), codec?.localPath, codec?.installState === 'installed', speech && model.localPath]);
   return <ModelResourceControls key={key} model={model} canChat={chat} canBindCodec={speech} />;
 }
 
@@ -33,7 +38,8 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
 }) {
   const { t } = useTranslation();
   const [settings, setSettings] = useState(getSettings);
-  const [message, setMessage] = useState<string>();
+  const [messageKey, setMessageKey] = useState<string>();
+  const [editingCodec, setEditingCodec] = useState(false);
   const [checkingAuxiliary, setChecking] = useState(false);
   const [loraBusy, setLoraBusy] = useState(false);
   const [checkingTtsFiles, setCheckingTtsFiles] = useState(false);
@@ -62,31 +68,37 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
   const companionQueued = queued && artifacts.some((artifact) => ['queued', 'downloading', 'verifying', 'paused', 'failed'].includes(artifact.installState));
   const compatible = { ...model, artifacts: model.artifacts?.filter(artifact => bindingKind(artifact.kind)) };
   const diskPlan = getManagedCompanionDiskPlan(compatible);
-  const selectedIds = new Set(getSelectedManagedCompanions(compatible).map((artifact) => artifact.id));
+  const selectedFiles = getSelectedManagedCompanions(compatible);
+  const selectedIds = new Set(selectedFiles.map(artifact => artifact.id));
   const baseReady = Boolean(model.localPath) && [LifecycleStatus.DOWNLOADED, LifecycleStatus.ACTIVE].includes(model.lifecycleStatus);
+  const voiceReady = baseReady && selectedFiles.some(artifact =>
+    artifact.kind === 'tts_codec' && artifact.installState === 'installed' && artifact.localPath);
+  const compactVoice = !canChat && voiceReady && !settings.showAdvancedInferenceControls;
+  const needsFileRepair = messageKey === 'tts.errors.integrity_failed' || messageKey === 'tts.errors.files_missing';
 
   const runAction = async (action: () => unknown | Promise<unknown>) => {
-    try { await action(); setMessage(undefined); }
-    catch { setMessage(t('resources.actionFailed')); }
+    try { await action(); setMessageKey(undefined); }
+    catch { setMessageKey('resources.actionFailed'); }
   };
   const check = async (role: AuxiliaryModelRole) => {
     const controller = new AbortController();
     abort.current = controller;
     setChecking(true);
-    setMessage(t('resources.checking'));
+    setMessageKey('resources.checking');
     try {
       await checkAuxiliaryModel(role, { signal: controller.signal });
-      setMessage(t('resources.checkPassed'));
+      setMessageKey('resources.checkPassed');
     } catch (error) {
-      setMessage(t(`resources.errors.${error instanceof AuxiliaryModelError ? error.code : 'native_failed'}`));
+      setMessageKey(`resources.errors.${error instanceof AuxiliaryModelError ? error.code : 'native_failed'}`);
     } finally { abort.current = null; setChecking(false); }
   };
   const checkTtsFiles = async () => {
     ttsFileCheck.current = true;
     setCheckingTtsFiles(true);
-    setMessage(t('tts.phases.checking'));
-    try { await ttsService.checkFiles(); setMessage(t('tts.filesChecked')); }
-    catch (error) { setMessage(t('tts.errors.' + (error instanceof TtsError ? error.code : 'integrity_failed'))); }
+    setMessageKey('tts.phases.checking');
+    try { await ttsService.checkFiles(); setMessageKey('tts.filesChecked'); }
+    // File validation reports a TtsError. Resource contention can reject before that check.
+    catch (error) { setMessageKey('tts.errors.' + (error instanceof TtsError ? error.code : 'busy')); }
     finally { ttsFileCheck.current = false; setCheckingTtsFiles(false); }
   };
   useEffect(() => () => {
@@ -119,15 +131,19 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
           && getModelFileIdentity(resolvedSelection) === getModelFileIdentity(model);
         const verified = model.roleValidation?.some((entry) => entry.role === role
           && entry.fileIdentity === getModelFileIdentity(model) && entry.runtimeVersion === '0.13.0-rc.3');
-        const profileReady = baseReady && (role !== 'tts' || getSelectedManagedCompanions(model)
-          .some((artifact) => artifact.kind === 'tts_codec' && artifact.installState === 'installed' && artifact.localPath));
+        const showLoadStatus = role !== 'tts' || settings.showAdvancedInferenceControls;
         return <Box key={role} className="gap-2">
           <Text colorRole="primary" className="font-semibold">
             {t(role === 'tts' ? 'resources.roles.tts' : `featureModels.${role}Title`)}
           </Text>
-          <Text colorRole="primary">{t(selected ? 'resources.selected' : 'resources.notSelected')} · {t(baseReady ? 'resources.filesReady' : 'resources.filesMissing')} · {t(verified ? 'resources.loadVerified' : 'resources.loadUnverified')}</Text>
+          <Text colorRole="primary">
+            {t(selected ? 'resources.selected' : 'resources.notSelected')}
+            {showLoadStatus ? ` · ${t(baseReady ? 'resources.filesReady' : 'resources.filesMissing')} · ${t(verified ? 'resources.loadVerified' : 'resources.loadUnverified')}` : null}
+          </Text>
           {role === 'tts' ? (
-            <Text colorRole="primary">{t(profileReady ? 'resources.profileReady' : 'resources.profileMissing')}</Text>
+            !needsFileRepair ? <Text colorRole="primary">
+              {t(!baseReady ? 'resources.filesMissing' : voiceReady ? 'resources.profileReady' : 'resources.profileMissing')}
+            </Text> : null
           ) : <Text colorRole="secondary">{t('resources.checkLoadHint')}</Text>}
           <Box className="flex-row flex-wrap gap-2">
             <Button size="sm" action="secondary" disabled={checking || Boolean(queued)} onPress={() => void runAction(() => selectAuxiliaryModel(role, selected ? null : model))}>
@@ -136,15 +152,15 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
             {role !== 'tts' ? <Button size="sm" disabled={!selected || !baseReady || checking || Boolean(queued)} onPress={() => void check(role)} testID={`resource-check-${role}`}>
               <ButtonText>{t('resources.checkLoad')}</ButtonText>
             </Button> : null}
-            {role === 'tts' ? <Button size="sm" action="secondary" disabled={!selected || !profileReady || checking || Boolean(queued)}
+            {role === 'tts' ? <Button size="sm" disabled={!selected || !voiceReady || checking || Boolean(queued)}
               testID="resource-check-tts-files" onPress={() => void checkTtsFiles()}><ButtonText>{t('tts.checkFiles')}</ButtonText></Button> : null}
           </Box>
         </Box>;
       })}
       {checkingAuxiliary ? <Button action="secondary" onPress={() => abort.current?.abort()}><ButtonText>{t('resources.cancelCheck')}</ButtonText></Button> : null}
-      {checkingTtsFiles ? <Button action="secondary" onPress={() => void ttsService.cancelAndClear().catch(() => setMessage(t('tts.errors.storage_failed')))}><ButtonText>{t('tts.stop')}</ButtonText></Button> : null}
-      {message ? <Text colorRole="primary" accessibilityLiveRegion="polite">{message}</Text> : null}
-      {canBindCodec ? <Text colorRole="secondary">{t('resources.futureFunctions')}</Text> : null}
+      {checkingTtsFiles ? <Button action="secondary" onPress={() => void ttsService.cancelAndClear().catch(() => setMessageKey('tts.errors.storage_failed'))}><ButtonText>{t('tts.stop')}</ButtonText></Button> : null}
+      {messageKey ? <Text colorRole="primary" accessibilityLiveRegion="polite">{t(messageKey)}</Text> : null}
+      {canBindCodec && !messageKey ? <Text colorRole="secondary">{t('resources.futureFunctions')}</Text> : null}
       {canChat ? (
         <ModelLoraControls model={model}
           disabled={checking || Boolean(queued)} onBusyChange={setLoraBusy} />
@@ -152,12 +168,14 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
       {canChat || canBindCodec || artifacts.length > 0 ? <>
         <Text colorRole="primary" className="font-semibold">{t('resources.companions')}</Text>
         {canChat && canBindCodec ? <Text colorRole="secondary">{t('resources.companionScope')}</Text> : null}
-        {canChat || canBindCodec ? (
+        {(canChat || canBindCodec) && diskPlan.selectedDownloadBytes !== 0 ? (
           <Text colorRole="primary">{t('resources.downloadBytes', { bytes: diskPlan.selectedDownloadBytes ?? t('resources.unknownSize') })}</Text>
         ) : null}
       </> : null}
       {artifacts.map((artifact) => {
         const kind = bindingKind(artifact.kind);
+        const installedCodec = kind === 'tts_codec' && artifact.installState === 'installed' && artifact.localPath;
+        const canPrepare = kind && (!installedCodec || (needsFileRepair && selectedIds.has(artifact.id)));
         return <Box key={artifact.id} className="gap-2 rounded-xl border border-outline-200 p-3">
           <Text colorRole="primary">{artifact.remoteFileName}</Text>
           <Text colorRole="primary">{t(`resources.kinds.${artifact.kind}`)} · {t(`resources.states.${artifact.installState}`)} · {t(selectedIds.has(artifact.id) ? 'resources.selected' : 'resources.notSelected')}</Text>
@@ -170,7 +188,7 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
                 sizeBytes: artifact.sizeBytes, sha256: artifact.sha256,
               }));
             })}><ButtonText>{t('resources.select')}</ButtonText></Button> : null}
-            {kind ? <Button size="sm" disabled={!model.localPath || checking || Boolean(queueBusy) || !selectedIds.has(artifact.id)} onPress={() => void runAction(() => getModelDownloadManager().prepareCompanion(model, artifact.id))}>
+            {canPrepare ? <Button size="sm" disabled={!model.localPath || checking || Boolean(queueBusy) || !selectedIds.has(artifact.id)} onPress={() => void runAction(() => getModelDownloadManager().prepareCompanion(model, artifact.id))}>
               <ButtonText>{t('resources.prepareRetry')}</ButtonText>
             </Button> : null}
             <Button size="sm" action="secondary" disabled={Boolean(queued) || checking} onPress={() => void runAction(() => getModelDownloadManager().removeCompanion(model.id, artifact.id))}>
@@ -183,7 +201,13 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
         <Button size="sm" action="secondary" onPress={() => void runAction(() => getModelDownloadManager().pauseDownload(model.id))}><ButtonText>{t('resources.pause')}</ButtonText></Button>
         <Button size="sm" action="secondary" onPress={() => void runAction(() => getModelDownloadManager().cancelDownload(model.id))}><ButtonText>{t('models.cancel')}</ButtonText></Button>
       </Box> : null}
-      {canChat || canBindCodec ? <>
+      {compactVoice ? (
+        <Button action="secondary" size="sm" testID="resource-toggle-codec-form"
+          accessibilityState={{ expanded: editingCodec }} onPress={() => setEditingCodec(open => !open)}>
+          <ButtonText>{t(editingCodec ? 'resources.hideCodecForm' : 'resources.changeCodec')}</ButtonText>
+        </Button>
+      ) : null}
+      {canChat || (canBindCodec && (!compactVoice || editingCodec)) ? <>
         <Text colorRole="secondary">{t('resources.bindDescription')}</Text>
         <Input><InputField value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} accessibilityLabel={t('resources.url')} placeholder={t('resources.url')} /></Input>
         <Input><InputField value={size} onChangeText={setSize} keyboardType="numeric" accessibilityLabel={t('resources.size')} placeholder={t('resources.size')} /></Input>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 import { ModelResourcesSection } from '../../src/components/model-details/ModelResourcesSection';
+import { AppError } from '../../src/services/AppError';
 import { checkAuxiliaryModel, selectAuxiliaryModel } from '../../src/services/AuxiliaryModelService';
 import { getModelDownloadManager } from '../../src/services/ModelDownloadManager';
 import { ttsService } from '../../src/services/TtsService';
@@ -97,14 +98,70 @@ it('checks TTS files without offering generic load checks or claiming verified s
   expect(view.queryByTestId('resource-check-tts')).toBeNull();
   expect(view.queryByText('resources.checkLoad')).toBeNull();
   expect(view.getByTestId('resource-check-tts-files')).toBeEnabled();
+  expect(view.getByText('resources.futureFunctions')).toBeTruthy();
+  expect(view.queryByText('resources.prepareRetry')).toBeNull();
+  expect(view.queryByText('resources.downloadBytes')).toBeNull();
   fireEvent.press(view.getByTestId('resource-check-tts-files'));
   await waitFor(() => expect(view.getByText('tts.filesChecked')).toBeTruthy());
+  expect(view.queryByText('resources.futureFunctions')).toBeNull();
+  expect(view.queryByText('resources.prepareRetry')).toBeNull();
+  expect(view.getByText('common.delete')).toBeEnabled();
   expect(ttsService.checkFiles).toHaveBeenCalledTimes(1);
   expect(checkAuxiliaryModel).not.toHaveBeenCalled();
   expect(ttsService.start).not.toHaveBeenCalled();
   expect(getModelDownloadManager).not.toHaveBeenCalled();
-  expect(view.getByText(/resources.loadUnverified/)).toBeTruthy();
+  expect(view.queryByText(/resources.loadUnverified/)).toBeNull();
   expect(view.queryByText(/resources.loadVerified/)).toBeNull();
+});
+
+it('keeps manual codec setup reachable without putting a form under a working voice', () => {
+  const model = preparedModel('tts');
+  select(model, 'tts');
+  const view = render(<ModelResourcesSection model={model} />);
+  expect(view.queryByLabelText('resources.url')).toBeNull();
+  fireEvent.press(view.getByText('resources.changeCodec'));
+  expect(view.getByLabelText('resources.url')).toBeTruthy();
+  expect(view.getByText('resources.bindCodec')).toBeDisabled();
+  fireEvent.press(view.getByText('resources.hideCodecForm'));
+  expect(view.queryByLabelText('resources.url')).toBeNull();
+});
+
+it('keeps installation and native load status distinct in the advanced voice view', () => {
+  const model = preparedModel('tts');
+  select(model, 'tts');
+  mockSettings = { ...mockSettings, showAdvancedInferenceControls: true };
+  const view = render(<ModelResourcesSection model={model} />);
+  expect(view.getByText(/resources.loadUnverified/)).toBeTruthy();
+  expect(view.getByText('resources.profileReady')).toBeTruthy();
+  expect(view.getByText('resources.bindCodec')).toBeTruthy();
+  expect(view.queryByText('resources.prepareRetry')).toBeNull();
+});
+
+it('clears a successful check when the selected codec changes even if the voice stays the same', async () => {
+  const model = preparedModel('tts');
+  select(model, 'tts');
+  const view = render(<ModelResourcesSection model={model} />);
+  fireEvent.press(view.getByTestId('resource-check-tts-files'));
+  await waitFor(() => expect(view.getByText('tts.filesChecked')).toBeTruthy());
+  const next = bindManagedCompanion(model, { kind: 'tts_codec',
+    downloadUrl: 'https://example.test/second.gguf', sizeBytes: 150, sha256: 'd'.repeat(64) });
+  select(next, 'tts');
+  view.rerender(<ModelResourcesSection model={next} />);
+  expect(view.queryByText('tts.filesChecked')).toBeNull();
+  expect(view.getByText('resources.prepareRetry')).toBeEnabled();
+  expect(view.getByText('resources.downloadBytes')).toBeTruthy();
+  expect(view.getByText('resources.bindCodec')).toBeTruthy();
+  expect(view.getByTestId('resource-check-tts-files')).toBeDisabled();
+});
+
+it('lets users retry a paused codec without offering a second download for an installed one', () => {
+  const model = preparedModel('tts');
+  select(model, 'tts');
+  mockQueue = [{ ...model, lifecycleStatus: LifecycleStatus.PAUSED,
+    artifacts: model.artifacts!.map(file => ({ ...file, installState: 'paused' })) }];
+  const view = render(<ModelResourcesSection model={model} />);
+  expect(view.getByText('resources.prepareRetry')).toBeEnabled();
+  expect(view.getByText('models.cancel')).toBeTruthy();
 });
 
 it.each(['unselected', 'missing codec', 'queued'] as const)('blocks TTS file checking when %s', reason => {
@@ -120,6 +177,22 @@ it.each(['unselected', 'missing codec', 'queued'] as const)('blocks TTS file che
   expect(checkAuxiliaryModel).not.toHaveBeenCalled();
 });
 
+it('keeps a busy engine distinct from damaged voice files and allows a fresh check', async () => {
+  const model = preparedModel('tts');
+  select(model, 'tts');
+  jest.mocked(ttsService.checkFiles).mockRejectedValueOnce(new AppError('engine_busy', 'Still generating'));
+  const view = render(<ModelResourcesSection model={model} />);
+  await act(async () => { fireEvent.press(view.getByTestId('resource-check-tts-files')); });
+  expect(view.getByText('tts.errors.busy')).toBeTruthy();
+  expect(view.queryByText('tts.errors.integrity_failed')).toBeNull();
+  expect(view.queryByText('resources.prepareRetry')).toBeNull();
+  expect(view.getByText('resources.profileReady')).toBeTruthy();
+  await act(async () => { fireEvent.press(view.getByTestId('resource-check-tts-files')); });
+  expect(view.queryByText('tts.errors.busy')).toBeNull();
+  expect(view.getByText('tts.filesChecked')).toBeTruthy();
+  expect(getModelDownloadManager).not.toHaveBeenCalled();
+});
+
 it('reports failed TTS file integrity without routing to a generic load check', async () => {
   const model = preparedModel('tts');
   select(model, 'tts');
@@ -128,6 +201,11 @@ it('reports failed TTS file integrity without routing to a generic load check', 
   fireEvent.press(view.getByTestId('resource-check-tts-files'));
   await waitFor(() => expect(view.getByText('tts.errors.integrity_failed')).toBeTruthy());
   expect(view.queryByText('tts.filesChecked')).toBeNull();
+  expect(view.queryByText('resources.futureFunctions')).toBeNull();
+  const prepareCompanion = jest.fn().mockResolvedValue(undefined);
+  jest.mocked(getModelDownloadManager).mockReturnValue({ prepareCompanion } as never);
+  await act(async () => { fireEvent.press(view.getByText('resources.prepareRetry')); });
+  expect(prepareCompanion).toHaveBeenCalledWith(model, model.artifacts![0].id);
   expect(checkAuxiliaryModel).not.toHaveBeenCalled();
 });
 
@@ -175,7 +253,7 @@ it('retains both bindings for a declared mixed chat and speech model', () => {
   const view = render(<ModelResourcesSection model={model} />);
   expect(view.getByText('resources.bindCodec')).toBeTruthy();
   expect(view.getByText('resources.bindLora')).toBeTruthy();
-  expect(view.getByText('resources.prepareRetry')).toBeEnabled();
+  expect(view.queryByText('resources.prepareRetry')).toBeNull();
   expect(view.getByTestId('resource-check-tts-files')).toBeTruthy();
 });
 

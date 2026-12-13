@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 
 const APP_ROOT = path.resolve(__dirname, '../..');
 const SOURCE_ROOTS = ['app', 'src'].map((segment) => path.join(APP_ROOT, segment));
@@ -29,6 +30,35 @@ function findMatches(
   });
 }
 
+function missingTextForegrounds(filePath: string) {
+  if (!filePath.endsWith('.tsx')) return [];
+  const source = fs.readFileSync(filePath, 'utf8');
+  if (!source.includes('<Text')) return [];
+
+  const file = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest);
+  const missing: string[] = [];
+  function visit(node: ts.Node, nested = false) {
+    const opening = ts.isJsxElement(node) ? node.openingElement
+      : ts.isJsxSelfClosingElement(node) ? node : undefined;
+    const isText = opening?.tagName.getText(file) === 'Text';
+    if (isText) {
+      const props = new Map(opening.attributes.properties.filter(ts.isJsxAttribute)
+        .map(attr => [attr.name.getText(file), attr.initializer?.getText(file)]));
+      const classes = props.get('className') ?? '';
+      const hasRole = (key: string) => props.has(key) && !/\b(?:null|undefined)\b/.test(props.get(key) ?? '');
+      const explicitColor = /\bcolor\s*:\s*(?!undefined\b|null\b)\S/.test(props.get('style') ?? '');
+      // Visible standalone labels cannot inherit a color from a parent Text.
+      const needsColor = !nested && !hasRole('textRole') && !explicitColor && !/\bsr-only\b/.test(classes);
+      if (!hasRole('colorRole') && (needsColor || classes.includes('composeTextRole'))) {
+        missing.push(`${relativePath(filePath)}:${file.getLineAndCharacterOfPosition(opening.getStart(file)).line + 1}`);
+      }
+    }
+    ts.forEachChild(node, child => visit(child, nested || isText));
+  }
+  visit(file);
+  return missing;
+}
+
 describe('theme and material architecture boundaries', () => {
   const sourceFiles = SOURCE_ROOTS.flatMap(collectSourceFiles);
 
@@ -50,16 +80,10 @@ describe('theme and material architecture boundaries', () => {
   it('keeps foreground paint behind semantic roles instead of palette-class parsing', () => {
     const rawForegroundClass = /(?:dark:)?text-(?:typography|primary|success|warning|error|info)-\d+/;
     expect(findMatches(sourceFiles, rawForegroundClass)).toEqual([]);
+  });
 
-    const composedRoleWithoutColor = sourceFiles.flatMap((filePath) => {
-      const source = fs.readFileSync(filePath, 'utf8');
-      const invalidTag = [...source.matchAll(/<Text\b[\s\S]*?>/g)].some(({ 0: tag }) => (
-        tag.includes('composeTextRole') && !tag.includes('colorRole=')
-      ));
-      return invalidTag ? [relativePath(filePath)] : [];
-    });
-
-    expect(composedRoleWithoutColor).toEqual([]);
+  it('keeps visible text from falling back to the platform foreground in dark mode', () => {
+    expect(sourceFiles.flatMap(missingTextForegrounds)).toEqual([]);
   });
 
   it('keeps raw live-effect imports inside the renderer and target-ownership boundary', () => {

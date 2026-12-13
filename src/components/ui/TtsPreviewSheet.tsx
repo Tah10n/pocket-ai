@@ -316,14 +316,14 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
             testID="chat-qa-tts-playback-state" accessibilityLabel={getTtsQaPlaybackMarker(state)}
             style={{ height: 1, width: 1 }} /> : null}
           <Box className="flex-row items-center justify-between gap-3 pb-3">
-            <Box className="flex-1 gap-1"><Text className="text-xl font-semibold">{t('tts.title')}</Text>
+            <Box className="flex-1 gap-1"><Text colorRole="primary" className="text-xl font-semibold">{t('tts.title')}</Text>
               <Text colorRole="secondary">{t('tts.subtitle')}</Text></Box>
             <ScreenIconButton iconName="close" testID="tts-close" accessibilityLabel={t('common.close')} onPress={() => close(onClose)} />
           </Box>
           <ScrollView style={{ maxHeight: height * 0.6, flexShrink: 1 }} keyboardShouldPersistTaps="handled">
             <Box className="gap-4 pb-3">
               <ScreenCard variant="inset" className="gap-2">
-                <Text className="font-semibold">{t('tts.editText')}</Text>
+                <Text colorRole="primary" className="font-semibold">{t('tts.editText')}</Text>
               <Input><InputField testID="tts-text-input" multiline value={draft} onChangeText={changeText}
                 accessibilityLabel={t('tts.editText')} placeholder={t('tts.editText')} className="min-h-28 px-3 py-3" /></Input>
               <Text colorRole={tooLong ? 'danger' : 'secondary'}>{t('tts.characters', {
@@ -334,7 +334,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                 accessibilityRole="button" accessibilityState={{ expanded: needsReview || tooLong || showExactPreview }} onPress={() => setShowExactPreview(value => !value)}>
                 <Text colorRole="secondary">{t('tts.exactPreview')}</Text><MaterialSymbols name={needsReview || tooLong || showExactPreview ? 'expand-less' : 'expand-more'} colorRole="secondary" />
               </Pressable>
-              {needsReview || tooLong || showExactPreview ? <Text selectable testID="tts-exact-preview">{prepared?.text ?? ''}</Text> : null}
+              {needsReview || tooLong || showExactPreview ? <Text colorRole="primary" selectable testID="tts-exact-preview">{prepared?.text ?? ''}</Text> : null}
               {needsReview ? <Box className="gap-2">
                 <Text colorRole="warning">{t('tts.review.' + reason)}</Text>
                 <Button action="secondary" size="sm" testID="tts-confirm-review" onPress={() => setReviewed(value => !value)}>
@@ -350,12 +350,12 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                   else setShowVoiceOptions(value => !value);
                 }}>
                 <Box className="flex-row items-center gap-3"><MaterialSymbols name="record-voice-over" colorRole="accent" />
-                  <Box className="flex-1 gap-1"><Text className="font-semibold">{voiceLabel}</Text>
+                  <Box className="flex-1 gap-1"><Text colorRole="primary" className="font-semibold">{voiceLabel}</Text>
                     <Text colorRole="secondary">{languageLabel(language)} · {selection.modelName ?? t('tts.chooseModel')}</Text></Box>
                   <MaterialSymbols name={showVoiceOptions ? 'expand-less' : 'expand-more'} colorRole="secondary" /></Box>
               </ScreenPressableCard>
               {showVoiceOptions || showModelRecovery || setup.phase !== 'idle' ? <ScreenCard variant="inset" className="gap-2" testID="tts-recommended-voice-card">
-                <Text className="font-semibold">{t('tts.setup.title')}</Text>
+                <Text colorRole="primary" className="font-semibold">{t('tts.setup.title')}</Text>
                 <Text colorRole="secondary">{t('tts.setup.description', { model: getRecommendedTtsModelMetadata().name })}</Text>
                 {setup.phase !== 'idle' ? <Text testID="tts-setup-phase" colorRole="secondary" accessibilityLiveRegion="polite">
                   {t('tts.setup.phases.' + setup.phase)}
@@ -376,7 +376,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                     }}><ButtonText>{t(recommendedInstalled ? 'tts.setup.use' : 'tts.setup.download', { mib: RECOMMENDED_TTS_DOWNLOAD_MIB })}</ButtonText></Button>}
               </ScreenCard> : null}
               {showVoiceOptions ? <Box testID="tts-voice-options-content" className="gap-3">
-                <Text className="font-semibold">{t('tts.language')}</Text>
+                <Text colorRole="primary" className="font-semibold">{t('tts.language')}</Text>
               <Box className="flex-row flex-wrap gap-2">
                 {(selection.languages ?? []).map(value => <Button key={value} size="sm" disabled={clearing || fatalCleanup} action={language === value ? 'primary' : 'secondary'}
                   accessibilityState={{ selected: language === value }} testID={'tts-language-' + value}
@@ -400,7 +400,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                   accessibilityState={{ checked: builtinVoice === voice, selected: builtinVoice === voice }} disabled={clearing || fatalCleanup}
                   onPress={() => { ++voiceRevision.current; setBuiltinVoice(voice); void clear().catch(() => undefined); }}>
                   <Box className="flex-row items-center justify-between gap-3">
-                    <Text className="font-semibold">{builtinLabel(voice)}</Text>
+                    <Text colorRole="primary" className="font-semibold">{builtinLabel(voice)}</Text>
                     <MaterialSymbols name={builtinVoice === voice ? 'radio-button-checked' : 'radio-button-unchecked'} colorRole={builtinVoice === voice ? 'accent' : 'secondary'} />
                   </Box>
                 </ScreenPressableCard>)}</Box>
@@ -456,7 +456,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                     }, 'reference_invalid')}><ButtonText>{t('tts.importReference')}</ButtonText></Button>
                 </Box>
                 {temporary && !selectedSavedVoice ? <ScreenCard variant="inset" className="gap-3">
-                  <Text className="font-semibold">{t('tts.temporaryReference', { seconds: (temporary.durationMs / 1000).toFixed(1) })}</Text>
+                  <Text colorRole="primary" className="font-semibold">{t('tts.temporaryReference', { seconds: (temporary.durationMs / 1000).toFixed(1) })}</Text>
                   <Button size="sm" action="secondary" disabled={blocked} testID="tts-reference-preview"
                     onPress={() => void invoke(async () => {
                       const captured = revision.current;
@@ -492,12 +492,12 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                   <Pressable className="min-h-12 flex-row items-center gap-3 py-2" accessibilityRole="checkbox" disabled={clearing || fatalCleanup} testID="tts-reference-consent"
                     accessibilityState={{ checked: consent }} onPress={() => { ++voiceRevision.current; setConsent(value => !value); void clear().catch(() => undefined); }}>
                     <MaterialSymbols name={consent ? 'check-box' : 'check-box-outline-blank'} colorRole={consent ? 'accent' : 'secondary'} />
-                    <Text className="flex-1">{t('tts.referenceConsent')}</Text>
+                    <Text colorRole="primary" className="flex-1">{t('tts.referenceConsent')}</Text>
                   </Pressable>
                   <Text colorRole="secondary">{t('tts.temporaryHint')}</Text>
                   <Pressable testID="tts-save-options" className="min-h-12 flex-row items-center justify-between gap-3 py-2"
                     accessibilityRole="button" accessibilityState={{ expanded: showSaveVoice }} onPress={() => setShowSaveVoice(value => !value)}>
-                    <Text>{t('tts.saveForLater')}</Text><MaterialSymbols name={showSaveVoice ? 'expand-less' : 'expand-more'} colorRole="secondary" />
+                    <Text colorRole="primary">{t('tts.saveForLater')}</Text><MaterialSymbols name={showSaveVoice ? 'expand-less' : 'expand-more'} colorRole="secondary" />
                   </Pressable>
                   {showSaveVoice ? <Box className="gap-2">
                   <Input><InputField value={voiceName} onChangeText={setVoiceName} maxLength={60}
@@ -512,13 +512,13 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                     }, 'storage_failed')}><ButtonText>{t('tts.saveReference')}</ButtonText></Button>
                   </Box> : null}
                 </ScreenCard> : null}
-                {saved.voices.length ? <Text className="font-semibold">{t('tts.savedVoices')}</Text> : null}
+                {saved.voices.length ? <Text colorRole="primary" className="font-semibold">{t('tts.savedVoices')}</Text> : null}
                 {saved.voices.map(voice => <Box key={voice.id} className="gap-2">
                   <ScreenPressableCard padding="compact" accessibilityRole="radio" accessibilityState={{ checked: saved.selectedVoiceId === voice.id, selected: saved.selectedVoiceId === voice.id }}
                     tone={saved.selectedVoiceId === voice.id ? 'accent' : 'default'} disabled={clearing || fatalCleanup}
                     testID={'tts-saved-' + voice.id} onPress={() => {
                       ++voiceRevision.current; referenceVoiceStore.select(voice.id); void clear().catch(() => undefined);
-                    }}><Box className="flex-row items-center justify-between gap-3"><Text className="font-semibold flex-1">{voice.name}</Text>
+                    }}><Box className="flex-row items-center justify-between gap-3"><Text colorRole="primary" className="font-semibold flex-1">{voice.name}</Text>
                       <MaterialSymbols name={saved.selectedVoiceId === voice.id ? 'radio-button-checked' : 'radio-button-unchecked'} colorRole="secondary" />
                     </Box></ScreenPressableCard>
                   {saved.selectedVoiceId === voice.id ? <Button size="sm" action="softDestructive" disabled={blocked} testID={'tts-delete-' + voice.id}
@@ -533,7 +533,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
 
               </Box> : null}
               {audioReady ? <ScreenCard variant="inset" className="gap-3">
-                <Text className="font-semibold">{t('tts.listen')}</Text>
+                <Text colorRole="primary" className="font-semibold">{t('tts.listen')}</Text>
               <Box className="flex-row flex-wrap gap-2">
                 {audioReady && state.phase !== 'playing' ? <Button size="sm" action="secondary" testID="tts-play" disabled={blocked}
                   onPress={() => void invoke(() => ttsService.play(), 'playback_failed')}><ButtonText>{t('tts.play')}</ButtonText></Button> : null}
@@ -571,8 +571,8 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
 
                 {voiceMode === 'builtin' ? <Box className="gap-2"><Text colorRole="secondary">{t('tts.localPhonemizer')}</Text>
                   <Button action="secondary" onPress={() => setShowNotices(value => !value)}><ButtonText>{t('tts.phonemizerNotices')}</ButtonText></Button>
-                  {showNotices ? <Text selectable>{phonemizerNotices.notices.map(item => item.component + '\n' + item.license).join('\n\n')}</Text> : null}</Box> : null}
-                {voiceMode === 'reference' ? <Box className="gap-2"><Text className="font-semibold">{t('tts.voicePreparation')}</Text>
+                  {showNotices ? <Text colorRole="primary" selectable>{phonemizerNotices.notices.map(item => item.component + '\n' + item.license).join('\n\n')}</Text> : null}</Box> : null}
+                {voiceMode === 'reference' ? <Box className="gap-2"><Text colorRole="primary" className="font-semibold">{t('tts.voicePreparation')}</Text>
                 <Box className="flex-row flex-wrap gap-2">{(['eager', 'lazy'] as const).map(value => <Button key={value}
                   size="sm" action={bake === value ? 'primary' : 'secondary'} disabled={clearing || fatalCleanup}
                   testID={'tts-bake-' + value} accessibilityState={{ selected: bake === value }}

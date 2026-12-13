@@ -203,7 +203,7 @@ export function AudioRecordingSheet({ ownerKey, purpose, isCurrent, onAttach, on
           <Box className="gap-4">
             <Box className="flex-row items-center justify-between gap-3">
               <Box className="min-w-0 flex-1 gap-1">
-                <Text className="text-lg font-semibold">{t(purpose === 'chat' ? 'audioRecording.title' : 'audioRecording.referenceTitle')}</Text>
+                <Text colorRole="primary" className="text-lg font-semibold">{t(purpose === 'chat' ? 'audioRecording.title' : 'audioRecording.referenceTitle')}</Text>
                 <Text colorRole="secondary" className="text-sm">{t(purpose === 'chat' ? 'audioRecording.chatHint' : 'audioRecording.referenceHint')}</Text>
               </Box>
               <ScreenIconButton testID="audio-record-discard" iconName="close" className="h-11 w-11"
@@ -215,7 +215,7 @@ export function AudioRecordingSheet({ ownerKey, purpose, isCurrent, onAttach, on
                 : 'h-16 w-16 items-center justify-center rounded-full bg-primary-500/10'}>
                 <MaterialSymbols name={ready ? 'check' : 'mic'} size="lg" colorRole={phase === 'recording' ? 'danger' : 'accent'} />
               </Box>
-              <Text testID="audio-recording-timer" className="text-4xl font-semibold">
+              <Text colorRole="primary" testID="audio-recording-timer" className="text-4xl font-semibold">
                 {recordingTime(ownsRecording ? recorder.durationMillis : 0)}
               </Text>
               <Text colorRole="secondary" className="text-xs">{t('audioRecording.limit', { seconds: maxSeconds })}</Text>

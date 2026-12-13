@@ -86,13 +86,13 @@ export function ModelResourcesSection({ model }: { model: ModelMetadata }) {
 
   return (
     <ScreenCard testID="model-resources-section" className="gap-3">
-      <Text className="text-lg font-semibold">{t('resources.title')}</Text>
+      <Text colorRole="primary" className="text-lg font-semibold">{t('resources.title')}</Text>
       <Text colorRole="secondary">{t('resources.separation')}</Text>
       {evidence.length ? evidence.map((entry, index) => (
-        <Text key={`${entry.role}-${entry.source}-${index}`}>
+        <Text colorRole="primary" key={`${entry.role}-${entry.source}-${index}`}>
           {t(`resources.roles.${entry.role}`)} · {t(`resources.sources.${entry.source}`)} · {t(`resources.confidence.${entry.confidence}`)}
         </Text>
-      )) : <Text>{t('resources.unknown')}</Text>}
+      )) : <Text colorRole="primary">{t('resources.unknown')}</Text>}
       {(['embedding', 'reranker', 'tts'] as const).filter((role) => evidence.some((entry) => entry.role === role)).map((role) => {
         const resolvedSelection = getAuxiliarySelection(role);
         const selected = resolvedSelection?.id === model.id
@@ -102,9 +102,9 @@ export function ModelResourcesSection({ model }: { model: ModelMetadata }) {
         const profileReady = baseReady && (role !== 'tts' || getSelectedManagedCompanions(model)
           .some((artifact) => artifact.kind === 'tts_codec' && artifact.installState === 'installed' && artifact.localPath));
         return <Box key={role} className="gap-2">
-          <Text className="font-semibold">{t(`resources.roles.${role}`)}</Text>
-          <Text>{t(selected ? 'resources.selected' : 'resources.notSelected')} · {t(baseReady ? 'resources.filesReady' : 'resources.filesMissing')} · {t(verified ? 'resources.loadVerified' : 'resources.loadUnverified')}</Text>
-          <Text>{t(profileReady ? 'resources.profileReady' : 'resources.profileMissing')}</Text>
+          <Text colorRole="primary" className="font-semibold">{t(`resources.roles.${role}`)}</Text>
+          <Text colorRole="primary">{t(selected ? 'resources.selected' : 'resources.notSelected')} · {t(baseReady ? 'resources.filesReady' : 'resources.filesMissing')} · {t(verified ? 'resources.loadVerified' : 'resources.loadUnverified')}</Text>
+          <Text colorRole="primary">{t(profileReady ? 'resources.profileReady' : 'resources.profileMissing')}</Text>
           <Box className="flex-row flex-wrap gap-2">
             <Button size="sm" action="secondary" disabled={checking || Boolean(queued)} onPress={() => void runAction(() => selectAuxiliaryModel(role, selected ? null : model))}>
               <ButtonText>{t(selected ? 'resources.unselect' : 'resources.select')}</ButtonText>
@@ -119,18 +119,18 @@ export function ModelResourcesSection({ model }: { model: ModelMetadata }) {
       })}
       {checkingAuxiliary ? <Button action="secondary" onPress={() => abort.current?.abort()}><ButtonText>{t('resources.cancelCheck')}</ButtonText></Button> : null}
       {checkingTtsFiles ? <Button action="secondary" onPress={() => void ttsService.cancelAndClear().catch(() => setMessage(t('tts.errors.storage_failed')))}><ButtonText>{t('tts.stop')}</ButtonText></Button> : null}
-      {message ? <Text accessibilityLiveRegion="polite">{message}</Text> : null}
+      {message ? <Text colorRole="primary" accessibilityLiveRegion="polite">{message}</Text> : null}
       <Text colorRole="secondary">{t('resources.futureFunctions')}</Text>
       <ModelLoraControls key={getCompanionBindingIdentity(model)} model={model}
         disabled={checking || Boolean(queued)} onBusyChange={setLoraBusy} />
-      <Text className="font-semibold">{t('resources.companions')}</Text>
+      <Text colorRole="primary" className="font-semibold">{t('resources.companions')}</Text>
       <Text colorRole="secondary">{t('resources.companionScope')}</Text>
-      <Text>{t('resources.downloadBytes', { bytes: diskPlan.selectedDownloadBytes ?? t('resources.unknownSize') })}</Text>
+      <Text colorRole="primary">{t('resources.downloadBytes', { bytes: diskPlan.selectedDownloadBytes ?? t('resources.unknownSize') })}</Text>
       {artifacts.map((artifact) => (
         <Box key={artifact.id} className="gap-2 rounded-xl border border-outline-200 p-3">
-          <Text>{artifact.remoteFileName}</Text>
-          <Text>{t(`resources.kinds.${artifact.kind}`)} · {t(`resources.states.${artifact.installState}`)} · {t(selectedIds.has(artifact.id) ? 'resources.selected' : 'resources.notSelected')}</Text>
-          <Text>{t(artifact.integrity?.kind === 'sha256' && normalizeSha256Digest(artifact.sha256)
+          <Text colorRole="primary">{artifact.remoteFileName}</Text>
+          <Text colorRole="primary">{t(`resources.kinds.${artifact.kind}`)} · {t(`resources.states.${artifact.installState}`)} · {t(selectedIds.has(artifact.id) ? 'resources.selected' : 'resources.notSelected')}</Text>
+          <Text colorRole="primary">{t(artifact.integrity?.kind === 'sha256' && normalizeSha256Digest(artifact.sha256)
             && normalizeSha256Digest(artifact.integrity.sha256) === normalizeSha256Digest(artifact.sha256) ? 'resources.hashVerified' : 'resources.hashUnverified')}</Text>
           <Box className="flex-row flex-wrap gap-2">
             {!selectedIds.has(artifact.id) && artifact.kind !== 'main_model' && artifact.kind !== 'multimodal_projector' ? <Button size="sm" action="secondary" disabled={Boolean(queued) || checking} onPress={() => void runAction(() => {
@@ -161,7 +161,7 @@ export function ModelResourcesSection({ model }: { model: ModelMetadata }) {
         <Button size="sm" action="secondary" disabled={!url || !size || checking || Boolean(queued)} onPress={() => void bind('lora_adapter')}><ButtonText>{t('resources.bindLora')}</ButtonText></Button>
       </Box>
       {settings.showAdvancedInferenceControls ? <Box className="gap-2">
-        <Text>{t('resources.manualDescription')}</Text>
+        <Text colorRole="primary">{t('resources.manualDescription')}</Text>
         <Box className="flex-row flex-wrap gap-2">{MODEL_ROLES.map((role) => <Button key={role} size="sm" action="secondary" disabled={Boolean(queued) || checking} onPress={() => void runAction(() => {
           const current = resolveModelForResourceEdit(model);
           registry.updateModel({ ...current, roleEvidence: [...(current.roleEvidence ?? []), { role, source: 'manual', confidence: 'inferred' }] });

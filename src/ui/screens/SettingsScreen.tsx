@@ -697,12 +697,12 @@ const SettingsScreenContent = () => {
                                     onPress={handleStorageManagerPress}
                                 />
                                 <ScreenCard className="gap-3">
-                                    <Text className="text-lg font-semibold">{t('resources.title')}</Text>
+                                    <Text colorRole="primary" className="text-lg font-semibold">{t('resources.title')}</Text>
                                     {(['embedding', 'reranker', 'tts'] as const).map((role) => {
                                         const binding = settings.auxiliaryModels?.[role];
                                         const modelId = (role === 'tts' ? getAuxiliarySelection(role)?.id : undefined) ?? binding?.modelId;
                                         return <Box key={role} className="gap-2">
-                                            <Text testID={`settings-resource-${role}`}>{t(`resources.roles.${role}`)}: {modelId ?? t('resources.notSelected')}</Text>
+                                            <Text colorRole="primary" testID={`settings-resource-${role}`}>{t(`resources.roles.${role}`)}: {modelId ?? t('resources.notSelected')}</Text>
                                             <Button size="sm" action="secondary" testID={`settings-resource-details-${role}`} onPress={() => {
                                                 if (modelId) router.push({ pathname: '/model-details', params: { modelId } });
                                                 else router.push('/(tabs)/models');

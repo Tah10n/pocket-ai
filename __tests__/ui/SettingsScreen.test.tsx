@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert } from 'react-native';
+import { Alert, StyleSheet } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SettingsScreen } from '../../src/ui/screens/SettingsScreen';
@@ -7,6 +7,7 @@ import { llmEngineService } from '../../src/services/LLMEngineService';
 import { AppError } from '../../src/services/AppError';
 import { getAppStorageMetrics } from '../../src/services/StorageManagerService';
 import { screenLayoutMetrics } from '../../src/utils/themeTokens';
+import { resolveTheme } from '../../src/design-system/themes/resolver';
 import type { AuxiliaryModelBindings } from '../../src/services/SettingsStore';
 
 const mockBack = jest.fn();
@@ -14,6 +15,7 @@ const mockReplace = jest.fn();
 const mockPush = jest.fn();
 const mockSetTheme = jest.fn();
 const mockSetThemeId = jest.fn();
+let mockResolvedTheme: ReturnType<typeof resolveTheme>;
 let mockCanGoBack = true;
 let mockDeviceMetricsResult: {
   metrics: Record<string, any>;
@@ -129,23 +131,12 @@ jest.mock('expo-router', () => ({
 jest.mock('../../src/providers/ThemeProvider', () => ({
   useTheme: () => ({
     mode: 'system',
-    themeId: 'default',
-    resolvedMode: 'light',
-    resolvedTheme: jest.requireActual('../../src/design-system/themes/resolver').resolveTheme('default', 'light'),
+    themeId: mockResolvedTheme.id,
+    resolvedMode: mockResolvedTheme.mode,
+    resolvedTheme: mockResolvedTheme,
     setTheme: mockSetTheme,
     setThemeId: mockSetThemeId,
-    colors: {
-      background: '#f6f6f8',
-      surface: '#ffffff',
-      text: '#0f172a',
-      textSecondary: '#64748b',
-      primary: '#3211d4',
-      border: '#e2e8f0',
-      error: '#ef4444',
-      warning: '#f59e0b',
-      success: '#10b981',
-      inputBackground: '#ffffff',
-    },
+    colors: mockResolvedTheme.colors,
   }),
 }));
 
@@ -201,6 +192,7 @@ describe('SettingsScreen', () => {
     mockPush.mockReset();
     mockSetTheme.mockReset();
     mockSetThemeId.mockReset();
+    mockResolvedTheme = resolveTheme('default', 'light');
     mockCanGoBack = true;
     mockEngineState = { activeModelId: null };
     mockEngineIsReady = false;
@@ -224,6 +216,23 @@ describe('SettingsScreen', () => {
     expect(queryByTestId('settings-back-button')).toBeNull();
     expect(mockBack).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['default', 'light'],
+    ['default', 'dark'],
+    ['glass', 'light'],
+    ['glass', 'dark'],
+  ] as const)('paints model resource labels with the %s %s foreground', async (themeId, mode) => {
+    mockResolvedTheme = resolveTheme(themeId, mode);
+    const view = await renderScreen();
+    const labels = [
+      view.getByText('resources.title'),
+      ...['embedding', 'reranker', 'tts'].map(role => view.getByTestId(`settings-resource-${role}`)),
+    ];
+    for (const label of labels) {
+      expect(StyleSheet.flatten(label.props.style)?.color).toBe(mockResolvedTheme.colors.text);
+    }
   });
 
   it('shows and opens the resolved automatic TTS model after registry updates', async () => {

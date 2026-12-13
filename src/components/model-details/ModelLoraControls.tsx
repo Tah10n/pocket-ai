@@ -76,13 +76,13 @@ export function ModelLoraControls({ model, disabled = false, onBusyChange }: {
     }
   };
   return <Box className="gap-3" testID="model-lora-controls">
-    <Text className="font-semibold">{t('loraControls.title')}</Text>
+    <Text colorRole="primary" className="font-semibold">{t('loraControls.title')}</Text>
     <Text colorRole="secondary" className="text-sm">{t('loraControls.scope')}</Text>
     {artifacts.length === 0 ? <Text colorRole="secondary">{t('loraControls.noAdapters')}</Text> : null}
     {artifacts.map(artifact => {
       const selected = selection.includes(artifact.id);
       return <Box key={artifact.id} className="gap-2 rounded-xl border border-outline-200 p-3">
-        <Text>{artifact.remoteFileName}</Text>
+        <Text colorRole="primary">{artifact.remoteFileName}</Text>
         <Text colorRole="secondary" className="text-xs">{t(ready(artifact.id) ? 'loraControls.prepared' : 'loraControls.prepareFirst')}</Text>
         <Button size="sm" action={selected ? 'primary' : 'secondary'} testID={`lora-select-${artifact.id}`}
           accessibilityRole="checkbox" accessibilityLabel={t('loraControls.selectAdapter', { name: artifact.remoteFileName })}
@@ -92,7 +92,7 @@ export function ModelLoraControls({ model, disabled = false, onBusyChange }: {
           <ButtonText>{t(selected ? 'loraControls.selected' : 'loraControls.select')}</ButtonText>
         </Button>
         {selected ? <Box className="gap-1">
-          <Text className="text-xs">{t('loraControls.scaleHint', { order: selection.indexOf(artifact.id) + 1 })}</Text>
+          <Text colorRole="primary" className="text-xs">{t('loraControls.scaleHint', { order: selection.indexOf(artifact.id) + 1 })}</Text>
           <ScreenInlineInput testID={`lora-scale-${artifact.id}`} editable={!disabled && !busy} maxLength={24}
             accessibilityLabel={t('loraControls.scaleLabel', { name: artifact.remoteFileName })}
             value={scales[artifact.id] ?? '1'} autoCapitalize="none" autoCorrect={false}
@@ -101,10 +101,10 @@ export function ModelLoraControls({ model, disabled = false, onBusyChange }: {
         </Box> : null}
       </Box>;
     })}
-    <Text className="font-semibold">{t('loraControls.loadedTitle')}</Text>
+    <Text colorRole="primary" className="font-semibold">{t('loraControls.loadedTitle')}</Text>
     {applied === null ? <Text testID="lora-native-unconfirmed" colorRole="secondary">{t('loraControls.unconfirmed')}</Text>
-      : applied.length === 0 ? <Text testID="lora-native-empty">{t('loraControls.noneApplied')}</Text>
-        : applied.map((adapter, index) => <Text key={adapter.artifactId} testID={`lora-applied-${adapter.artifactId}`}>
+      : applied.length === 0 ? <Text colorRole="primary" testID="lora-native-empty">{t('loraControls.noneApplied')}</Text>
+        : applied.map((adapter, index) => <Text colorRole="primary" key={adapter.artifactId} testID={`lora-applied-${adapter.artifactId}`}>
           {t('loraControls.loadedAdapter', { order: index + 1,
             name: artifacts.find(artifact => artifact.id === adapter.artifactId)?.remoteFileName ?? t('loraControls.unknownAdapter'), scale: adapter.scale })}
         </Text>)}
@@ -122,6 +122,6 @@ export function ModelLoraControls({ model, disabled = false, onBusyChange }: {
       </Button> : null}
     </Box>
     {!canOperate && !busy ? <Text colorRole="secondary" className="text-xs">{t('loraControls.requiresLoaded')}</Text> : null}
-    {message ? <Text accessibilityLiveRegion="polite">{message}</Text> : null}
+    {message ? <Text colorRole="primary" accessibilityLiveRegion="polite">{message}</Text> : null}
   </Box>;
 }

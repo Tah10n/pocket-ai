@@ -78,7 +78,7 @@ function DraftField({ id, value, hint, disabled = false, multiline = false, maxL
   };
   const label = t(`advancedGeneration.fields.${id}`);
   return <Box className="gap-2">
-    <Text className="text-sm font-semibold">{label}</Text>
+    <Text colorRole="primary" className="text-sm font-semibold">{label}</Text>
     <Text colorRole="secondary" className="text-xs">{hint}</Text>
     <ScreenInlineInput testID={`generation-${id}`} accessibilityLabel={label}
       accessibilityHint={hint} accessibilityState={{ disabled }} editable={!disabled}
@@ -105,7 +105,7 @@ function Choice({ id, value, options, disabled = false, onChange }: {
 }) {
   const { t } = useTranslation();
   return <Box className="gap-2">
-    <Text className="text-sm font-semibold">{t(`advancedGeneration.fields.${id}`)}</Text>
+    <Text colorRole="primary" className="text-sm font-semibold">{t(`advancedGeneration.fields.${id}`)}</Text>
     <ScreenSegmentedControl activeKey={value} disabled={disabled}
       options={options.map(key => ({ key, label: t(`advancedGeneration.choices.${key}`),
         accessibilityLabel: `${t(`advancedGeneration.fields.${id}`)}: ${t(`advancedGeneration.choices.${key}`)}`,
@@ -188,7 +188,7 @@ export function AdvancedGenerationControls({ params, supportsReasoning, disabled
             disabled={disabled || reasoningInactive} hint={t('advancedGeneration.thinkingMessageHint')}
             onCommit={value => onChange({ thinkingBudgetMessage: value })} />
           <Box className="gap-2">
-            <Text className="text-sm font-semibold">{t('advancedGeneration.fields.ignoreEos')}</Text>
+            <Text colorRole="primary" className="text-sm font-semibold">{t('advancedGeneration.fields.ignoreEos')}</Text>
             <Text colorRole="secondary" className="text-xs">{t('advancedGeneration.ignoreEosHint')}</Text>
             <Box className="flex-row gap-2">
               {(['off', 'on'] as const).map(key => {

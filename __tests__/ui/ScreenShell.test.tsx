@@ -8,9 +8,11 @@ import {
   ScreenAndroidContentBlurTarget,
   ScreenBadge,
   ScreenCard,
+  ScreenChip,
   ScreenContent,
   ScreenHeaderShell,
   ScreenIconButton,
+  ScreenIconTile,
   ScreenModalOverlay,
   ScreenRoot,
   ScreenSegmentedControl,
@@ -352,6 +354,27 @@ describe('ScreenShell semantic material contracts', () => {
       material: { role: 'content', variant: 'inset', tone: 'neutral' },
       shape: 'md',
     });
+  });
+
+  it('keeps tone foregrounds and explicit roles when labels and icons have layout classes', () => {
+    const screen = render(
+      <>
+        <ScreenBadge tone="success" textClassName="text-xs" iconName="check" iconClassName="mr-1">
+          Ready
+        </ScreenBadge>
+        <ScreenBadge textColorRole="secondary" textClassName="font-bold">Custom</ScreenBadge>
+        <ScreenChip tone="accent" textClassName="shrink" label="Filter" />
+        <ScreenIconButton iconName="delete" tone="danger" iconClassName="ml-1" accessibilityLabel="Delete" />
+        <ScreenIconTile iconName="info" tone="info" iconClassName="mt-1" />
+      </>,
+    );
+
+    expect(screen.getByText('Ready').props.colorRole).toBe('success');
+    expect(screen.getByText('Custom').props.colorRole).toBe('secondary');
+    expect(screen.getByText('Filter').props.colorRole).toBe('toneAccent');
+    for (const [name, colorRole] of [['check', 'toneIconSuccess'], ['delete', 'danger'], ['info', 'toneIconInfo']]) {
+      expect(mockMaterialSymbols).toHaveBeenCalledWith(expect.objectContaining({ name, colorRole }));
+    }
   });
 
   it('exposes a labelled badge as one semantic text element', () => {

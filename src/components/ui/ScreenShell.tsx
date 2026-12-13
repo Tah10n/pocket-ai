@@ -965,7 +965,7 @@ export function ScreenIconButton({
       name={iconName}
       size={iconSize}
       className={iconClassName}
-      colorRole={iconColorRole ?? (iconClassName ? undefined : colorRole)}
+      colorRole={iconColorRole ?? colorRole}
     />
   );
 
@@ -1029,7 +1029,7 @@ export function ScreenIconTile({
           size={iconSize}
           className={iconClassName}
           color={iconColor}
-          colorRole={iconColorRole ?? (iconColor || iconClassName ? undefined : getToneIconForegroundRole(materialTone))}
+          colorRole={iconColorRole ?? getToneIconForegroundRole(materialTone)}
         />
       )}
     </MaterialSurface>
@@ -1193,11 +1193,11 @@ export function ScreenBadge({
           name={iconName}
           size={iconSize}
           className={iconClassName}
-          colorRole={iconClassName ? undefined : iconColorRole}
+          colorRole={iconColorRole}
         />
       ) : null}
       <Text
-        colorRole={textColorRole ?? (textClassName ? undefined : colorRole)}
+        colorRole={textColorRole ?? colorRole}
         className={joinClassNames(
           composeTextRole(size === 'micro' ? 'eyebrow' : 'chip'),
           textClassName,
@@ -1235,7 +1235,7 @@ export function ScreenChip({
       ) : null}
       <Text
         numberOfLines={1}
-        colorRole={textClassName ? undefined : colorRole}
+        colorRole={colorRole}
         className={joinClassNames(composeTextRole('chip', 'min-w-0 shrink'), textClassName)}
       >
         {label}

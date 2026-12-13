@@ -65,7 +65,7 @@ function NumericField({ field, value, disabled, hint, onCommit }: {
     }
   };
   return <Box className="gap-2">
-    <Text className="text-sm font-semibold">{t(`advancedLoad.fields.${field}`)}</Text>
+    <Text colorRole="primary" className="text-sm font-semibold">{t(`advancedLoad.fields.${field}`)}</Text>
     <Text colorRole="secondary" className="text-xs">{hint}</Text>
     <ScreenInlineInput testID={`load-${field}`} value={text} editable={!disabled} maxLength={24}
       accessibilityLabel={t(`advancedLoad.fields.${field}`)} accessibilityHint={hint} accessibilityState={{ disabled }}
@@ -117,7 +117,7 @@ export function AdvancedLoadControls({ value, onChange, disabled = false, mtpEna
   const cache = (field: CacheKey) => {
     const inactive = disabled || (field.startsWith('specDraft') && (!mtpEnabled || !hasSpeculativeDraft));
     return <Box className="gap-2">
-      <Text className="text-sm font-semibold">{t(`advancedLoad.fields.${field}`)}</Text>
+      <Text colorRole="primary" className="text-sm font-semibold">{t(`advancedLoad.fields.${field}`)}</Text>
       <Text colorRole="secondary" className="text-xs">{t('advancedLoad.cacheHint')} {t('advancedLoad.reload')}</Text>
       <Box className="flex-row flex-wrap gap-2">
         {['default', ...PUBLIC_KV_CACHE_TYPES].map(type => {
@@ -137,7 +137,7 @@ export function AdvancedLoadControls({ value, onChange, disabled = false, mtpEna
     </Box>;
   };
   const flag = (field: 'noExtraBufts' | 'swaFull') => <Box className="gap-2">
-    <Text className="text-sm font-semibold">{t(`advancedLoad.fields.${field}`)}</Text>
+    <Text colorRole="primary" className="text-sm font-semibold">{t(`advancedLoad.fields.${field}`)}</Text>
     <Text colorRole="secondary" className="text-xs">{t(`advancedLoad.hints.${field}`)} {t('advancedLoad.reload')}</Text>
     <ScreenSegmentedControl activeKey={value[field] === undefined ? 'default' : value[field] ? 'on' : 'off'} disabled={disabled}
       options={['default', 'on', 'off'].map(key => ({ key, label: t(`advancedLoad.${key}`), testID: `load-${field}-${key}`,

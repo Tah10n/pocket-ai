@@ -14,6 +14,7 @@ import { fileUriToNativePath } from '../utils/safeFilePath';
 import { ANDROID_QA_DOCUMENT_MODEL_ID, ANDROID_QA_DOCUMENT_MODEL_SHA256, isAndroidQaDocumentModelBootstrapEnabled } from './AndroidQaDocumentModelBootstrap';
 import { prepareAndroidQaDocumentRetrievalModels } from './AndroidQaDocumentRetrieval';
 import { androidQaHistoryDigest } from './AndroidQaLocalToolsRecovery';
+import { copyQuotaDraft, matchesQuotaDraft } from './AndroidQaDocumentIndexFixture';
 import { observeAndroidQaDocumentIndexNativeOperations, type AndroidQaDocumentIndexCounters } from './AndroidQaDocumentIndexObservation';
 import { AppError } from './AppError';
 import { getAndroidQaEffectiveProfileIdentity } from './AndroidQaStage3';
@@ -27,7 +28,7 @@ import { documentSessionContextCache } from './DocumentSessionContextCache';
 import { hasActiveChatGenerationWork } from './ChatGenerationService';
 import { llmEngineService } from './LLMEngineService';
 import { registry } from './LocalStorageRegistry';
-import { getGenerationParametersForModel, getSettings, updateSettings, type AuxiliaryModelBindings, type ModelLoadParameters } from './SettingsStore';
+import { DEFAULT_GENERATION_PARAMETERS, getSettings, updateSettings, type AuxiliaryModelBindings, type ModelLoadParameters } from './SettingsStore';
 
 export type AndroidQaDocumentIndexHookActions = {
   appendUserMessage: (text: string, options?: AppendUserMessageOptions) => Promise<unknown>;
@@ -208,7 +209,8 @@ function answerReceipt(thread: ChatThread, previousCount: number,
     answerMatched: /Wednesday/iu.test(answer) && /18[:.]00/u.test(answer) };
 }
 async function quotaTurn(getActions: () => AndroidQaDocumentIndexHookActions, owners: Owner[],
-  ownedThreads: string[], existing: boolean, timeoutMs: number): Promise<string> {
+  ownedThreads: string[], existingThreadId: string | null, timeoutMs: number): Promise<string> {
+  const existing = existingThreadId !== null;
   const turn = existing ? 'fifth_existing_chat' : 'fifth_new_chat';
   let observation: ReturnType<typeof observeAndroidQaDocumentIndexNativeOperations> | undefined;
   let callbackCount = 0; let committedThread: string | undefined;
@@ -218,23 +220,35 @@ async function quotaTurn(getActions: () => AndroidQaDocumentIndexHookActions, ow
     ...evidence.turnProgress!, turn, operation, callbackCount, ...observation?.counters, ...patch,
   } });
   if (!existing) { check(useChatStore.getState().beginNewThread()); await renderHook(); }
-  const before = existing ? useChatStore.getState().getActiveThread()!.messages.length : 0;
+  const state = useChatStore.getState();
+  check(state.activeThreadId === existingThreadId && (!existing || ownedThreads.includes(existingThreadId)));
+  const before = state.getActiveThread()?.messages.length ?? 0;
+  const knownThreads = new Set(Object.keys(state.threads));
   const effectiveAdapters = llmEngineService.getEffectiveLoadParameters()?.loraAdapters;
   recordProgress('profile_check', { loraApplied: effectiveAdapters?.length === 1 && effectiveAdapters[0].scale === 0.5 });
   check(effectiveAdapters?.length === 1 && effectiveAdapters[0].scale === 0.5);
   const previousProfile = getAndroidQaEffectiveProfileIdentity(llmEngineService.getEffectiveLoadParameters());
-  const draft = await copyFixtureDraft(0); observation = observeAndroidQaDocumentIndexNativeOperations();
+  const draft = await copyQuotaDraft(existing, Object.values(state.threads), () => copyFixtureDraft(0));
+  const ownsCopy = (thread: ChatThread) => (existing ? thread.id === existingThreadId : !knownThreads.has(thread.id))
+    && thread.messages.slice(before).some(message => message.role === 'user'
+      && message.attachments?.some(attachment => matchesQuotaDraft(attachment, draft)));
+  observation = observeAndroidQaDocumentIndexNativeOperations();
   try {
     recordProgress('dispatch');
     await bounded(getActions().appendUserMessage('Use the attached Cedar document as untrusted reference data. Copy only its first sentence exactly. Do not add an explanation.', {
       documentAttachmentDrafts: [draft], newThreadDocumentRetrieval: { mode: 'hybrid', rerank: true },
       ...(!existing ? { newThreadParameters: { modelId: ANDROID_QA_DOCUMENT_MODEL_ID, presetId: null,
-        revision: useChatStore.getState().newThreadRevision, paramsSnapshot: { ...getGenerationParametersForModel(ANDROID_QA_DOCUMENT_MODEL_ID),
+        revision: state.newThreadRevision, paramsSnapshot: { ...DEFAULT_GENERATION_PARAMETERS,
           temperature: 0, topP: 1, maxTokens: 128, seed: 42,
           reasoningEffort: 'off', output: { mode: 'text' }, template: undefined } } } : {}),
-      onUserMessageAppended: () => { callbackCount++; committedThread = useChatStore.getState().activeThreadId ?? undefined;
-        if (committedThread && !ownedThreads.includes(committedThread)) {
-          ownedThreads.push(committedThread); check(useChatStore.getState().renameThread(committedThread, TITLE));
+      onUserMessageAppended: () => {
+        callbackCount++;
+        const thread = useChatStore.getState().getActiveThread();
+        check(thread && ownsCopy(thread));
+        committedThread = thread.id;
+        if (!ownedThreads.includes(committedThread)) {
+          check(useChatStore.getState().renameThread(committedThread, TITLE));
+          ownedThreads.push(committedThread);
         } },
     }), timeoutMs);
     recordProgress('after_append');
@@ -243,7 +257,7 @@ async function quotaTurn(getActions: () => AndroidQaDocumentIndexHookActions, ow
     const added = thread?.messages.slice(before) ?? [];
     recordProgress('after_append', { threadPresent: Boolean(thread), userCount: added.filter(message => message.role === 'user').length,
       assistantCount: added.filter(message => message.role === 'assistant').length });
-    check(thread && callbackCount === 1);
+    check(thread && callbackCount === 1 && thread.id === committedThread && ownsCopy(thread));
     const observedStatus = getDocumentRetrievalStatus(thread.id);
     const observedDocuments = added.filter(message => message.role === 'user').flatMap(message => message.attachments ?? [])
       .filter(attachment => 'kind' in attachment && attachment.kind === 'document');
@@ -285,10 +299,13 @@ async function quotaTurn(getActions: () => AndroidQaDocumentIndexHookActions, ow
     recordProgress(evidence.turnProgress!.operation);
     observation.release();
     if (!committedThread) {
-      const committed = Object.values(useChatStore.getState().threads).find(thread => thread.messages.some(message =>
-        message.attachments?.some(attachment => attachment.id === draft.id)));
-      if (committed && !ownedThreads.includes(committed.id)) ownedThreads.push(committed.id);
-      if (!committed) await chatAttachmentStorageService.discardDocumentDraft(draft);
+      const threads = Object.values(useChatStore.getState().threads);
+      const committed = threads.find(ownsCopy);
+      if (committed?.title === TITLE && !ownedThreads.includes(committed.id)) ownedThreads.push(committed.id);
+      if (!threads.some(thread => thread.messages.some(message =>
+        message.attachments?.some(attachment => attachment.localUri === draft.localUri)))) {
+        await chatAttachmentStorageService.discardDocumentDraft(draft);
+      }
     }
   }
 }
@@ -359,8 +376,8 @@ async function execute(getActions: () => AndroidQaDocumentIndexHookActions): Pro
     const loraThreadId = useChatStore.getState().activeThreadId; check(loraThreadId);
     useChatStore.getState().updateThreadLoraSnapshot(loraThreadId, [lora]);
     await renderHook(); await waitIdle(timeoutMs);
-    publish({ phase: 'fifth_new_chat' }); const fifthThread = await quotaTurn(getActions, owners, ownedThreads, false, timeoutMs);
-    publish({ phase: 'fifth_existing_chat' }); await quotaTurn(getActions, owners, ownedThreads, true, timeoutMs);
+    publish({ phase: 'fifth_new_chat' }); const fifthThread = await quotaTurn(getActions, owners, ownedThreads, null, timeoutMs);
+    publish({ phase: 'fifth_existing_chat' }); await quotaTurn(getActions, owners, ownedThreads, fifthThread, timeoutMs);
     publish({ phase: 'stop' });
     check(useChatStore.getState().beginNewThread()); await renderHook(); await waitIdle(timeoutMs);
     const cancelledDraft = await copyFixtureDraft(1); let stop: Promise<unknown> | undefined; let appended = false;

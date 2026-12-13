@@ -218,7 +218,16 @@ export function EffectSurface({
       {children}
     </>
   );
-  if (recipe.renderer === 'android-liquid-glass') {
+  // A late GPU result must not replace the composer's host and drop input focus.
+  // Reserve the same host while the effect layers use their tinted fallback.
+  const needsGlassHost = recipe.renderer === 'android-liquid-glass'
+    || (effectiveEnvironment.androidLiquidGlassAvailable
+      && effectiveEnvironment.transparencyState !== 'allowed'
+      && resolveMaterialRecipe(resolvedTheme.materials, material, {
+        ...effectiveEnvironment,
+        transparencyState: 'allowed',
+      }).renderer === 'android-liquid-glass');
+  if (needsGlassHost) {
     return (
       <AndroidLiquidGlassCaptureExclusion
         {...props}

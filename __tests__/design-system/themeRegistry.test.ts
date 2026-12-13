@@ -18,11 +18,11 @@ describe('theme registry', () => {
   it.each(['default', 'glass'] as const)('keeps %s status foregrounds distinct from paint colors', (themeId) => {
     expect(resolveTheme(themeId, 'light').colors).toMatchObject({
       textToneNeutral: semanticColorTokens.typography[700],
-      textToneAccent: semanticColorTokens.primary[700],
+      textToneAccent: semanticColorTokens.primary[themeId === 'glass' ? 800 : 700],
       textStatusAccent: semanticColorTokens.primary[600],
       textStatusWarning: semanticColorTokens.warning[700],
       textInfo: semanticColorTokens.info[700],
-      textSuccess: semanticColorTokens.success[700],
+      textSuccess: semanticColorTokens.success[themeId === 'glass' ? 800 : 700],
       textWarning: semanticColorTokens.warning[800],
       textDanger: semanticColorTokens.error[800],
     });
@@ -93,6 +93,25 @@ describe('theme registry', () => {
     const selectedBackground = compositePaint(selected, compositePaint(inline, card));
     expect(contrastRatio(onAccent, selectedBackground)).toBeGreaterThanOrEqual(4.5);
     expect(contrastRatio(onAccent, compositePaint(message, canvas))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it.each([
+    ['light', '#a4c2f5', '#c0e6f3'],
+    ['dark', '#314d63', '#1e3143'],
+  ] as const)('keeps %s Glass labels readable on accented cards and floating tabs', (mode, canvas, tabBar) => {
+    const { colors, materials } = resolveTheme('glass', mode);
+    const card = compositePaint(materials.content.raised.accent!.preferredByPlatform.android.fill.color, canvas);
+    const badge = compositePaint(materials.control.inline.accent!.preferredByPlatform.android.fill.color, card);
+    const action = compositePaint(materials.control.inline.primary!.preferredByPlatform.android.fill.color, card);
+    const storage = compositePaint(colors.cardBackground, compositePaint(colors.cardBackground, canvas));
+
+    expect(contrastRatio(colors.textToneAccent, badge)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.textOnPrimary, action)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.textTertiary, card)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.textSuccess, storage)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.textOnSoftAction, compositePaint(colors.surfaceMuted, canvas))).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.tabBarActive, tabBar)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(colors.tabBarInactive, tabBar)).toBeGreaterThanOrEqual(4.5);
   });
 
   it('keeps dark Glass dense surfaces darker than their light-mode counterparts', () => {

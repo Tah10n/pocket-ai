@@ -1152,6 +1152,38 @@ describe('ChatScreen', () => {
     });
   });
 
+  it.each([true, false])('waits for speech cleanup and opens speech settings only for the current preview (focused %s)', async focused => {
+    const navigation = jest.requireMock('@react-navigation/native');
+    const tts = require('../../src/services/TtsService') as typeof import('../../src/services/TtsService');
+    const selection = jest.spyOn(tts, 'getTtsSelectionStatus').mockReturnValue({ errorCode: 'selection_missing' });
+    const cleanup = createDeferred<void>();
+    const cancel = jest.spyOn(tts.ttsService, 'cancelAndClear').mockResolvedValue(undefined);
+    const view = render(React.createElement(ChatScreen));
+    try {
+      act(() => lastChatInputBarProps.onDraftChange('Keep this draft'));
+      fireEvent.press(view.getByTestId('chat-speech-preview'));
+      await waitFor(() => expect(view.getByTestId('tts-preview-sheet')).toBeTruthy());
+      cancel.mockReturnValueOnce(cleanup.promise);
+      fireEvent.press(view.getByTestId('tts-voice-options'));
+      expect(mockRouterPush).not.toHaveBeenCalled();
+      if (!focused) {
+        navigation.__setIsFocused(false);
+        view.rerender(React.createElement(ChatScreen));
+      }
+      await act(async () => { cleanup.resolve(undefined); });
+      expect(view.queryByTestId('tts-preview-sheet')).toBeNull();
+      expect(mockRouterPush.mock.calls).toEqual(focused ? [['/speech']] : []);
+      expect(mockRouterNavigate).not.toHaveBeenCalled();
+      expect(lastChatInputBarProps.draft).toBe('Keep this draft');
+    } finally {
+      cleanup.resolve(undefined);
+      view.unmount();
+      navigation.__setIsFocused(true);
+      selection.mockRestore();
+      cancel.mockRestore();
+    }
+  });
+
   it.each(['success', 'cancel', 'background', 'close', 'thread', 'blur', 'model', 'unmount', 'timeout', 'drain-failure'] as const)(
     'owns the real speech reference picker through parent AppState: %s', async outcome => {
       const { AppState } = require('react-native') as typeof import('react-native');
@@ -1390,6 +1422,30 @@ describe('ChatScreen', () => {
       events.mockRestore();
       if (sharedImplementation) events.mockImplementation(sharedImplementation);
       cancel.mockRestore();
+    }
+  });
+
+  it('opens document search settings without losing the draft or changing its retrieval mode', async () => {
+    const navigation = jest.requireMock('@react-navigation/native');
+    useChatStore.setState({ activeThreadId: null });
+    const view = render(React.createElement(ChatScreen));
+    const revision = useChatStore.getState().newThreadRevision;
+    try {
+      act(() => lastChatInputBarProps.onDraftChange('Question about a report'));
+      fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+      fireEvent.press(view.getByTestId('chat-retrieval-mode-hybrid'));
+      fireEvent.press(view.getByTestId('chat-retrieval-manage-models'));
+      expect(mockRouterPush).toHaveBeenCalledWith('/document-search');
+      expect(mockRouterNavigate).not.toHaveBeenCalled();
+      navigation.__setIsFocused(false);
+      await act(async () => { view.rerender(React.createElement(ChatScreen)); });
+      navigation.__setIsFocused(true);
+      view.rerender(React.createElement(ChatScreen));
+      expect(useChatStore.getState()).toMatchObject({ activeThreadId: null, newThreadRevision: revision });
+      expect(lastChatInputBarProps.draft).toBe('Question about a report');
+      expect(view.getByTestId('chat-retrieval-mode-hybrid').props.accessibilityState.selected).toBe(true);
+    } finally {
+      navigation.__setIsFocused(true);
     }
   });
 
@@ -4087,6 +4143,32 @@ describe('ChatScreen', () => {
     expect(getByTestId('model-option-author/model-q4')).toBeTruthy();
     expect(getByTestId('model-option-author/model-q8')).toBeTruthy();
     expect(queryByTestId('model-option-author/model-remote')).toBeNull();
+  });
+
+  it('offers chat models for switching without rewriting an existing thread or its history', () => {
+    const local = { author: 'Test', size: 1024, lifecycleStatus: 'downloaded' };
+    registry.saveModels([
+      { ...local, id: 'author/model-q4', name: 'Legacy Embed', localPath: 'model-q4.gguf' },
+      { ...local, id: 'author/unknown', name: 'Older model', localPath: 'unknown.gguf' },
+      { ...local, id: 'author/bge-small-en-embed', name: 'BGE Small EN Embed', localPath: 'bge-small-en-embed.gguf' },
+      ...['embedding', 'reranker', 'tts'].map(role => ({
+        ...local, id: 'author/' + role, name: role, localPath: role + '.gguf',
+        roleEvidence: [{ role, source: 'model_card', confidence: 'declared' }],
+      })),
+      { ...local, id: 'author/mixed', name: 'Mixed', localPath: 'mixed.gguf', roleEvidence: [
+        { role: 'chat', source: 'model_card', confidence: 'declared' },
+        { role: 'embedding', source: 'model_card', confidence: 'declared' },
+      ] },
+    ]);
+    const view = render(React.createElement(ChatScreen));
+    expect(view.getByText('Saved assistant reply')).toBeTruthy();
+    fireEvent.press(view.getByTestId('model-selector-button'));
+    expect(view.getByTestId('model-option-author/unknown')).toBeTruthy();
+    expect(view.getByTestId('model-option-author/mixed')).toBeTruthy();
+    for (const id of ['model-q4', 'bge-small-en-embed', 'embedding', 'reranker', 'tts']) {
+      expect(view.queryByTestId('model-option-author/' + id)).toBeNull();
+    }
+    expect(useChatStore.getState().getActiveThread().modelId).toBe('author/model-q4');
   });
 
   it('switches models inside the existing thread when selecting another model', async () => {

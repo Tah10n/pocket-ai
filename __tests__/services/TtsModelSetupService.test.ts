@@ -4,7 +4,7 @@ import type { AuxiliaryModelBindings } from '../../src/services/SettingsStore';
 import { bindManagedCompanion } from '../../src/utils/modelArtifacts';
 import { getModelFileIdentity } from '../../src/utils/modelRoles';
 import { DEFAULT_TTS_PROFILE_ID, TTS_EXECUTION_PROFILES } from '../../src/services/TtsExecutionProfiles';
-import { getInstalledRecommendedTtsModel, getRecommendedTtsModelMetadata, RECOMMENDED_TTS_DOWNLOAD_MIB,
+import { getInstalledRecommendedTtsModel, getRecommendedTtsModelMetadata, getTtsSetupModelMetadata, RECOMMENDED_TTS_DOWNLOAD_MIB,
   RECOMMENDED_TTS_MODEL_ID, TtsModelSetupService } from '../../src/services/TtsModelSetupService';
 
 const mockModels = new Map<string, ModelMetadata>();
@@ -35,7 +35,10 @@ jest.mock('../../src/services/SettingsStore', () => ({
   getSettings: () => mockSettings,
   subscribeSettings: (listener: () => void) => { mockSettingsListeners.add(listener); return () => mockSettingsListeners.delete(listener); },
 }));
-jest.mock('../../src/services/AuxiliaryModelService', () => ({ selectAuxiliaryModel: (...args: unknown[]) => mockSelect(...args) }));
+jest.mock('../../src/services/AuxiliaryModelService', () => ({
+  selectAuxiliaryModel: (...args: unknown[]) => mockSelect(...args),
+  resolveModelForResourceEdit: (model: ModelMetadata) => model,
+}));
 jest.mock('../../src/services/ModelDownloadManager', () => ({ getModelDownloadManager: () => ({
   prepareCompanion: (...args: unknown[]) => mockPrepareCompanion(...args),
   cancelDownload: (...args: unknown[]) => mockCancelDownload(...args),
@@ -152,6 +155,59 @@ describe('explicit recommended TTS setup', () => {
     expect(setup.getState()).toEqual({ phase: 'ready', progress: 1 });
     expect(mockCancelDownload).not.toHaveBeenCalled(); expect(removeAppState).toHaveBeenCalledTimes(1);
     expect(mockSettingsListeners.size).toBe(0); expect(mockQueueListeners.size).toBe(0); expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it.each(TTS_EXECUTION_PROFILES)('uses the exact pinned pair for $id and selects only after both checks', async entry => {
+    const target = getTtsSetupModelMetadata(entry);
+    const work = setup.startProfile(entry.id, () => true);
+    await tick();
+    expect(mockQueue[0]).toMatchObject({ id: target.id, size: entry.backbone.bytes, sha256: entry.backbone.sha256,
+      hfRevision: entry.backbone.revision, resolvedFileName: entry.backbone.filename });
+    const base = { ...installedBackbone(target), downloadIntegrity: { kind: 'sha256' as const,
+      sha256: entry.backbone.sha256, sizeBytes: entry.backbone.bytes, checkedAt: 1 } };
+    mockModels.set(base.id, base);
+    removeJob(base.id);
+    await tick();
+    const bound = mockModels.get(base.id)!;
+    const codec = bound.artifacts?.find(artifact => artifact.kind === 'tts_codec' && artifact.selected)!;
+    expect(codec).toMatchObject({ sizeBytes: entry.codec.bytes, sha256: entry.codec.sha256, hfRevision: entry.codec.revision });
+    expect(codec.downloadUrl).toContain(entry.codec.filename);
+    expect(mockSelect).not.toHaveBeenCalled();
+    mockModels.set(base.id, { ...bound, artifacts: [{ ...codec, localPath: 'decoder.gguf', installState: 'installed',
+      integrity: { kind: 'sha256', sha256: entry.codec.sha256, sizeBytes: entry.codec.bytes, checkedAt: 1 } }] });
+    removeJob(base.id);
+    await tick();
+    await work;
+    expect(mockSelect).toHaveBeenCalledWith('tts', expect.objectContaining({ id: base.id }));
+    expect(setup.getState().phase).toEqual('ready');
+  });
+
+  it('rejects unlisted or concurrent alternative voices without changing the active download', async () => {
+    await expect(setup.startProfile('custom-id', () => true)).rejects.toMatchObject({ code: 'conflict' });
+    expect(mockAddToQueue).not.toHaveBeenCalled();
+    const work = setup.startRecommended(() => true);
+    const cancelled = expect(work).rejects.toMatchObject({ code: 'cancelled' });
+    await tick();
+    const alternative = TTS_EXECUTION_PROFILES.find(item => item.id !== DEFAULT_TTS_PROFILE_ID)!;
+    await expect(setup.startProfile(alternative.id, () => true)).rejects.toMatchObject({ code: 'conflict' });
+    expect(mockAddToQueue).toHaveBeenCalledTimes(1);
+    await setup.cancel();
+    await cancelled;
+    expect(mockSelect).not.toHaveBeenCalled();
+  });
+
+  it('can prepare an alternative voice over a metadata-only choice from a different revision', async () => {
+    const entry = TTS_EXECUTION_PROFILES.find(item => item.family === 'qwen3_tts')!;
+    const desired = getTtsSetupModelMetadata(entry);
+    mockModels.set(desired.id, { ...desired, hfRevision: 'previous', sha256: undefined });
+    const work = setup.startProfile(entry.id, () => true);
+    const cancelled = expect(work).rejects.toMatchObject({ code: 'cancelled' });
+    await tick();
+    expect(mockModels.get(desired.id)?.hfRevision).toBe(entry.backbone.revision);
+    expect(mockQueue[0].sha256).toBe(entry.backbone.sha256);
+    await setup.cancel();
+    await cancelled;
+    expect(mockSelect).not.toHaveBeenCalled();
   });
 
   it('reuses the exact verified voice under an existing catalog id without duplicating weights', async () => {

@@ -446,7 +446,7 @@ const NO_MODEL_STATE_LABELS = [
   "Открыть каталог",
 ];
 const MODELS_TAB_LABELS = ["Models", "Модели"];
-const MODEL_CATALOG_LABELS = ["Model Catalog", "Каталог моделей"];
+const MODEL_CATALOG_LABELS = ["Chat models", "Модели для чата", "Model Catalog", "Каталог моделей"];
 const ALL_MODELS_LABELS = ["All Models", "Все модели"];
 const DOWNLOADED_TAB_LABELS = ["Downloaded", "Загруженные"];
 const MODELS_FILTER_TOGGLE_LABELS = ["Filters", "Фильтры"];

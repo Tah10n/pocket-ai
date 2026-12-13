@@ -2377,6 +2377,23 @@ describe('LocalStorageRegistry', () => {
     });
   });
 
+  it('keeps all files in storage but counts only completed chat models for navigation', () => {
+    const freshRegistry = new (LocalStorageRegistry as any)();
+    freshRegistry.storage = mockStorage;
+    const voice = createMockModel({
+      id: 'org/voice-tts', localPath: 'voice.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED,
+    });
+    freshRegistry.updateModel(voice);
+    expect(freshRegistry.getDownloadedChatModelsCount()).toBe(0);
+    const chat = createMockModel({ localPath: 'chat.gguf', lifecycleStatus: LifecycleStatus.ACTIVE });
+    freshRegistry.updateModel(chat);
+    expect(freshRegistry.getDownloadedModelsCount()).toBe(2);
+    expect(freshRegistry.getDownloadedChatModelsCount()).toBe(1);
+    freshRegistry.updateModel({ ...chat, tags: ['feature-extraction'] });
+    expect(freshRegistry.getDownloadedChatModelsCount()).toBe(0);
+    expect(freshRegistry.getDownloadedModelsCount()).toBe(2);
+  });
+
   it('updates the downloaded count only for completed local model files', () => {
     const freshRegistry = new (LocalStorageRegistry as any)();
     (freshRegistry as any).storage = mockStorage;

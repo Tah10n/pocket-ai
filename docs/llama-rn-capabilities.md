@@ -24,10 +24,16 @@ runtime build needs fresh device results before release.
 
 ## Stage 2 resource workflow
 
+The **Chat models** catalog, its file picker and the chat switcher hide dedicated
+embedding, reranking and speech files. File-specific declarations can distinguish
+chat variants inside a mixed repository. Older files without purpose metadata
+remain available for chat. **Settings → Document search** and **Settings → Read aloud**
+provide separate model selection and downloads for those features.
+
 Model details shows independent purpose evidence for chat, embedding, reranker and TTS.
-Catalog task/model-card declarations and GGUF metadata remain distinct from filename,
-tag and manual hints. None proves native compatibility. Unknown legacy models remain
-available for chat; declared specialized models are excluded from new chat selection.
+Catalog task and model-card declarations and GGUF metadata remain distinct from filename,
+tag and manual hints. None proves native compatibility. A discovery hint alone
+does not change an existing chat or authorize a new runtime capability.
 Input audio support does not imply speech synthesis. Evidence survives public catalog
 cache, registry hydration and refresh. Native check receipts belong to the exact
 source/revision/path/checksum/size and are invalidated when that file changes.

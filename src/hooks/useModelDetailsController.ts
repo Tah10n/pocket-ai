@@ -17,6 +17,7 @@ import {
 } from '@/services/ModelCatalogService';
 import { projectorArtifactService } from '@/services/ProjectorArtifactService';
 import { offloadModel } from '@/services/StorageManagerService';
+import { DEFAULT_TTS_PROFILE, RECOMMENDED_TTS_MODEL_ID } from '@/services/TtsExecutionProfiles';
 import { LifecycleStatus, type ModelMetadata } from '@/types/models';
 import type { ModelDownloadRequestOptions } from '@/types/downloads';
 import { getReportedErrorMessage, toAppError } from '../services/AppError';
@@ -31,6 +32,7 @@ import { startModelDownloadFlow } from '../utils/modelDownloadFlow';
 import { mergeModelWithRuntimeState } from '../utils/modelRuntimeState';
 import { clearProjectorScopedMemoryFit, shouldClearProjectorScopedMemoryFit } from '../utils/projectorMemoryFitInvalidation';
 import { applyModelVariantSelection, canSelectModelVariant } from '../utils/modelVariants';
+import { getChatCatalogModel } from '../utils/chatCatalog';
 import { clearModelProjectorLocalState, selectModelProjectorLifecycleState } from '../store/modelsStore';
 import {
   getEffectiveActiveVariantKeys,
@@ -231,7 +233,7 @@ function shouldRequestReadinessRefreshAfterProjectorSelection({
     || getReadinessSignature(sourceModel) !== getReadinessSignature(nextModel);
 }
 
-export function useModelDetailsController(modelId: string, initialVariantId?: string) {
+export function useModelDetailsController(modelId: string, initialVariantId?: string, chatOnly = false) {
   const router = useRouter();
   const { t } = useTranslation();
   const missingModelMessage = t('models.detailMissingModel');
@@ -273,6 +275,16 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
       return () => {
         cancelled = true;
       };
+    }
+
+    if (modelId === RECOMMENDED_TTS_MODEL_ID) {
+      // The guided download uses a local alias. Never send that id to the catalog.
+      previousModelIdRef.current = modelId;
+      selectedVariantIdRef.current = null;
+      setModel(registry.getModel(modelId) ?? null);
+      setErrorMessage(null);
+      setLoading(false);
+      return;
     }
 
     const requestController = new AbortController();
@@ -370,10 +382,11 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
     }));
 
     const selectedVariantId = selectedVariantIdRef.current;
-    return shouldApplyVariantSelection(runtimeModel, selectedVariantId)
+    const selected = shouldApplyVariantSelection(runtimeModel, selectedVariantId)
       ? applyModelVariantSelection(runtimeModel, selectedVariantId)
       : runtimeModel;
-  }, [engineState.activeModelId, model, modelsRegistryRevision, queuedItem, runtimeRevision]);
+    return chatOnly ? getChatCatalogModel(selected) ?? null : selected;
+  }, [chatOnly, engineState.activeModelId, model, modelsRegistryRevision, queuedItem, runtimeRevision]);
 
   const getConfigurableModelById = useCallback((targetModelId: string | null) => {
     if (!targetModelId) {
@@ -456,7 +469,9 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
     }
 
     try {
-      await Linking.openURL(getHuggingFaceModelUrl(resolvedModelId));
+      const repository = resolvedModelId === RECOMMENDED_TTS_MODEL_ID
+        ? DEFAULT_TTS_PROFILE.backbone.repository : resolvedModelId;
+      await Linking.openURL(getHuggingFaceModelUrl(repository));
     } catch (error) {
       showModelActionError('ModelDetailsScreen.handleOpenModelPage', error);
     }
@@ -633,6 +648,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
 
     startModelDownloadFlow({
       model: nextModel,
+      chatOnly,
       t,
       startDownload,
       downloadOptions: pendingDownloadRequest?.downloadOptions,
@@ -649,6 +665,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
       },
     });
   }, [
+    chatOnly,
     displayModel,
     engineState.activeModelId,
     handleOpenModelPage,
@@ -667,6 +684,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
   ) => {
     startModelDownloadFlow({
       model: targetModel,
+      chatOnly,
       t,
       startDownload,
       downloadOptions,
@@ -683,6 +701,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
       },
     });
   }, [
+    chatOnly,
     handleOpenModelPage,
     handleOpenTokenSettings,
     handleProjectorChoiceRequired,
@@ -692,7 +711,8 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
   ]);
 
   const handleSelectVariant = useCallback((variantId: string) => {
-    if (!displayModel || !canSelectModelVariant(displayModel)) {
+    if (!displayModel || !canSelectModelVariant(displayModel)
+      || !displayModel.variants?.some(variant => variant.variantId === variantId)) {
       return;
     }
 
@@ -855,7 +875,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
     cancelDownload,
     displayModel,
     engineState,
-    errorMessage,
+    errorMessage: chatOnly && model && !displayModel ? t('models.chatCatalogHint') : errorMessage,
     handleChat,
     handleDelete,
     handleDownload,

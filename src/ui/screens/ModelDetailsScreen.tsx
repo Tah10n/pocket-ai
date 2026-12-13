@@ -60,7 +60,7 @@ import { ModelResourcesSection } from '@/components/model-details/ModelResources
 export function ModelDetailsScreen() {
   const router = useRouter();
   const { t } = useTranslation();
-  const params = useLocalSearchParams<{ modelId?: string; variantId?: string }>();
+  const params = useLocalSearchParams<{ modelId?: string; variantId?: string; catalog?: string }>();
   const modelId = typeof params.modelId === 'string' ? params.modelId : '';
   const variantId = typeof params.variantId === 'string' ? params.variantId : undefined;
   const {
@@ -90,7 +90,7 @@ export function ModelDetailsScreen() {
     projectorChoiceModel,
     closeProjectorChoice,
     reportEngineError,
-  } = useModelDetailsController(modelId, variantId);
+  } = useModelDetailsController(modelId, variantId, params.catalog === 'chat');
   const modelDescription = useMemo(
     () => formatModelDetailsDescription(displayModel?.description),
     [displayModel?.description],

@@ -50,7 +50,7 @@ const HomeScreenContent = () => {
   }, []);
 
   const handleOpenModelPicker = () => {
-    const hasDownloadedModels = registry.hasAnyDownloadedModels();
+    const hasDownloadedModels = registry.getDownloadedChatModelsCount() > 0;
     if (!engineState.activeModelId && hasDownloadedModels) {
       router.navigate({ pathname: '/(tabs)/models', params: { initialTab: 'downloaded' } });
       return;

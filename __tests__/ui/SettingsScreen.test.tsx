@@ -23,9 +23,7 @@ let mockDeviceMetricsResult: {
 };
 let mockEngineState: Record<string, any>;
 let mockEngineIsReady: boolean;
-let mockResolvedTtsModel: { id: string } | undefined;
 let mockSettingsValue: { language: 'en'; auxiliaryModels?: AuxiliaryModelBindings };
-const mockModelsListeners = new Set<() => void>();
 
 function createStorageMetrics() {
   return {
@@ -167,14 +165,6 @@ jest.mock('../../src/services/SettingsStore', () => ({
   subscribeSettings: () => jest.fn(),
   updateSettings: jest.fn(),
 }));
-jest.mock('../../src/services/AuxiliaryModelService', () => ({
-  getAuxiliarySelection: (role: string) => role === 'tts' ? mockResolvedTtsModel : undefined,
-}));
-jest.mock('../../src/services/LocalStorageRegistry', () => ({ registry: {
-  subscribeModels: (listener: () => void) => {
-    mockModelsListeners.add(listener); return () => mockModelsListeners.delete(listener);
-  },
-} }));
 
 jest.mock('../../src/components/ui/MaterialSymbols', () => {
   const mockReact = require('react');
@@ -196,9 +186,7 @@ describe('SettingsScreen', () => {
     mockCanGoBack = true;
     mockEngineState = { activeModelId: null };
     mockEngineIsReady = false;
-    mockResolvedTtsModel = undefined;
     mockSettingsValue = { language: 'en' };
-    mockModelsListeners.clear();
     (getAppStorageMetrics as jest.Mock).mockResolvedValue({ appFilesBytes: 12_000_000_000 });
     (llmEngineService.unload as jest.Mock).mockResolvedValue(undefined);
     mockDeviceMetricsResult = {
@@ -227,42 +215,20 @@ describe('SettingsScreen', () => {
     mockResolvedTheme = resolveTheme(themeId, mode);
     const view = await renderScreen();
     const labels = [
-      view.getByText('resources.title'),
-      ...['embedding', 'reranker', 'tts'].map(role => view.getByTestId(`settings-resource-${role}`)),
+      view.getByText('chat.retrieval.title'),
+      view.getByText('tts.title'),
     ];
     for (const label of labels) {
       expect(StyleSheet.flatten(label.props.style)?.color).toBe(mockResolvedTheme.colors.text);
     }
   });
 
-  it('shows and opens the resolved automatic TTS model after registry updates', async () => {
-    const view = await renderScreen();
-    expect(view.getByTestId('settings-resource-tts')).toHaveTextContent('resources.roles.tts: resources.modelNotSelected');
-    expect(view.getByTestId('settings-resource-details-tts')).toHaveTextContent('home.chooseModel');
-    act(() => {
-      mockResolvedTtsModel = { id: 'tts/preferred-installed' };
-      mockModelsListeners.forEach(listener => listener());
-    });
-    expect(view.getByTestId('settings-resource-tts')).toHaveTextContent('resources.roles.tts: tts/preferred-installed');
-    fireEvent.press(view.getByTestId('settings-resource-details-tts'));
-    expect(mockPush).toHaveBeenLastCalledWith({ pathname: '/model-details', params: { modelId: 'tts/preferred-installed' } });
-    act(() => {
-      mockResolvedTtsModel = undefined;
-      mockModelsListeners.forEach(listener => listener());
-    });
-    expect(view.getByTestId('settings-resource-tts')).toHaveTextContent('resources.roles.tts: resources.modelNotSelected');
-    fireEvent.press(view.getByTestId('settings-resource-details-tts'));
-    expect(mockPush).toHaveBeenLastCalledWith('/(tabs)/models');
-    view.unmount();
-    expect(mockModelsListeners.size).toBe(0);
-  });
-
-  it('retains the explicit TTS setup link when its current selection cannot resolve', async () => {
+  it.each(['document-search', 'speech'])('opens dedicated %s settings even with a stale selection', async path => {
     mockSettingsValue = { language: 'en', auxiliaryModels: { tts: { modelId: 'tts/custom-missing', fileIdentity: 'stale' } } };
     const view = await renderScreen();
-    expect(view.getByTestId('settings-resource-tts')).toHaveTextContent('resources.roles.tts: tts/custom-missing');
-    fireEvent.press(view.getByTestId('settings-resource-details-tts'));
-    expect(mockPush).toHaveBeenLastCalledWith({ pathname: '/model-details', params: { modelId: 'tts/custom-missing' } });
+    fireEvent.press(view.getByTestId(`settings-${path}`));
+    expect(mockPush).toHaveBeenCalledWith(`/${path}`);
+    expect(mockPush).not.toHaveBeenCalledWith('/(tabs)/models');
   });
 
   it('keeps the root-tab chrome when there is no back history', async () => {

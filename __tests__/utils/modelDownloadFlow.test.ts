@@ -90,6 +90,18 @@ describe('modelDownloadFlow', () => {
     alertSpy.mockRestore();
   });
 
+  it('does not download a specialist discovered by a late chat catalog probe', async () => {
+    const startDownload = jest.fn();
+    mockRefreshModelMetadata.mockResolvedValue(createModel({ tags: ['text-to-speech'] }));
+    startModelDownloadFlow({
+      model: createModel({ requiresTreeProbe: true }), chatOnly: true, t: key => key, startDownload,
+      openTokenSettings: jest.fn(), openModelPage: jest.fn(), onError: jest.fn(),
+    });
+    await Promise.resolve();
+    expect(startDownload).not.toHaveBeenCalled();
+    expect(alertSpy).toHaveBeenCalledWith('models.detailUnavailable', 'models.chatCatalogHint');
+  });
+
   it('shows a RAM warning before downloading a model that does not fit', async () => {
     const startDownload = jest.fn();
 

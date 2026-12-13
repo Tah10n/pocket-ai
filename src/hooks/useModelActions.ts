@@ -63,7 +63,7 @@ export function useModelActions({
 
     router.push({
       pathname: '/model-details',
-      params: variantId ? { modelId, variantId } : { modelId },
+      params: { modelId, catalog: 'chat', ...(variantId ? { variantId } : {}) },
     });
   }, [router]);
 
@@ -74,6 +74,7 @@ export function useModelActions({
   const handleDownload = useCallback((model: ModelMetadata) => {
     startModelDownloadFlow({
       model,
+      chatOnly: true,
       t,
       startDownload,
       openTokenSettings,

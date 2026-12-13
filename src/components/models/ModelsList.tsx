@@ -55,6 +55,8 @@ import {
   type ModelVariant,
 } from '@/types/models';
 import { mergeModelWithRuntimeState } from '@/utils/modelRuntimeState';
+import { getChatCatalogModel } from '@/utils/chatCatalog';
+import { getModelDiscovery } from '@/utils/modelDiscovery';
 import {
   getEffectiveActiveVariantProjectorCandidates,
   getEffectiveActiveVariantSelectedProjectorId,
@@ -88,6 +90,7 @@ import {
 
 interface ModelsListProps {
   activeTab: ModelsCatalogTab;
+  onOpenFeatureSettings?: (path: '/document-search' | '/speech') => void;
   searchQuery: string;
   searchSessionKey?: number | string;
   androidContentBlurTargetRef?: AndroidBlurTargetRef | null;
@@ -250,10 +253,13 @@ const ModelCardWithRuntimeState = React.memo(({
     localModel,
     queuedItem: queuedItem?.id === model.id ? queuedItem : undefined,
   });
-  const displayModel = getModelForCardDisplay(runtimeModel, activeTab, selectedVariantId);
+  const chatModel = getChatCatalogModel(runtimeModel);
+  const displayModel = chatModel && getModelForCardDisplay(chatModel, activeTab, selectedVariantId);
   const handleOpenDetails = React.useCallback((modelId: string) => {
     onOpenDetails(modelId, displayModel);
   }, [displayModel, onOpenDetails]);
+
+  if (!displayModel) return null;
 
   return (
     <ModelCard
@@ -389,6 +395,7 @@ function sortModels(models: ModelMetadata[], sort: ModelSortPreference): ModelMe
 
 export const ModelsList = ({
   activeTab,
+  onOpenFeatureSettings,
   searchQuery,
   searchSessionKey,
   androidContentBlurTargetRef,
@@ -477,7 +484,7 @@ export const ModelsList = ({
     syncDiscoveryTokenState,
   });
 
-  const { displayModels, localModelsById } = useMemo(() => {
+  const { displayModels, localModelsById, hiddenResources } = useMemo(() => {
     void modelsRegistryRevision;
 
     const registryModels = typeof registry.getModels === 'function'
@@ -509,8 +516,16 @@ export const ModelsList = ({
       });
     });
 
+    const chatModels: ModelMetadata[] = [];
+    const resources: ModelMetadata[] = [];
+    for (const model of projectedModels) {
+      const chat = getChatCatalogModel(model);
+      if (chat) chatModels.push(chat);
+      else resources.push(model);
+    }
     return {
-      displayModels: projectedModels,
+      displayModels: chatModels,
+      hiddenResources: resources,
       localModelsById,
     };
   }, [activeTab, engineState.activeModelId, models, modelsRegistryRevision, projectorSelectionOverrides, queueLifecycleSignature]);
@@ -648,9 +663,10 @@ export const ModelsList = ({
     });
   }, [handleLoadMore]);
 
+  const hasHiddenResources = hiddenResources.length > 0;
   const handleLoadMorePress = useCallback(() => {
     const shouldBatchFilteredResults = activeTab === 'all'
-      && (filters.fitsInRamOnly || filters.noTokenRequiredOnly);
+      && (hasHiddenResources || filters.fitsInRamOnly || filters.noTokenRequiredOnly);
 
     if (!shouldBatchFilteredResults) {
       handleLoadMore('manual');
@@ -677,6 +693,7 @@ export const ModelsList = ({
     filters.fitsInRamOnly,
     filters.noTokenRequiredOnly,
     handleLoadMore,
+    hasHiddenResources,
     hasMore,
     isFetchingMore,
     loading,
@@ -919,7 +936,7 @@ export const ModelsList = ({
       return;
     }
 
-    const needsAutoFill = filters.fitsInRamOnly || filters.noTokenRequiredOnly;
+    const needsAutoFill = hasHiddenResources || filters.fitsInRamOnly || filters.noTokenRequiredOnly;
     if (!needsAutoFill || isFilteredLoadMoreBatching) {
       return;
     }
@@ -959,6 +976,7 @@ export const ModelsList = ({
     filters.noTokenRequiredOnly,
     filteredModels.length,
     handleLoadMore,
+    hasHiddenResources,
     hasMore,
     isFilteredLoadMoreBatching,
     isFetchingMore,
@@ -1031,7 +1049,7 @@ export const ModelsList = ({
     && !hasFilters
     && searchQuery.trim().length === 0;
 
-  const hasEmptyWarning = Boolean(warningMessage) && displayModels.length === 0;
+  const hasEmptyWarning = Boolean(warningMessage) && !hasHiddenResources && displayModels.length === 0;
   const checkingCompatibility = activeTab === 'all'
     && filteredModels.length === 0
     && (filters.fitsInRamOnly || filters.sizeRanges.length > 0)
@@ -1055,6 +1073,18 @@ export const ModelsList = ({
       );
     }
 
+    const destinations = new Set<'/document-search' | '/speech'>();
+    if (!filteredModels.length && onOpenFeatureSettings) {
+      const query = searchQuery.trim().toLowerCase();
+      for (const model of hiddenResources) {
+        if (activeTab === 'downloaded' && (!matchesActiveTab(model, activeTab)
+          || (query && !model.name.toLowerCase().includes(query) && !model.id.toLowerCase().includes(query)))) continue;
+        for (const role of getModelDiscovery(model).roles) {
+          destinations.add(role === 'tts' ? '/speech' : '/document-search');
+        }
+      }
+    }
+
     return (
       <Box className="flex-1 justify-center py-6">
         <ScreenCard dashed padding="compact" className="items-center">
@@ -1065,7 +1095,19 @@ export const ModelsList = ({
                 ? t('models.emptyDownloadedTitle')
                 : t('models.noResults', 'No models found')}
           </Text>
-          {!hasMorePages ? (
+          {destinations.size > 0 ? (
+            <Box className="mt-3 w-full gap-2">
+              <Text colorRole="secondary" textRole="caption" className="text-center">
+                {t('models.chatCatalogHint')}
+              </Text>
+              {[...destinations].map(path => (
+                <Button key={path} action="secondary" testID={`models-settings-${path.slice(1)}`}
+                  onPress={() => onOpenFeatureSettings?.(path)}>
+                  <ButtonText>{t(path === '/speech' ? 'tts.title' : 'chat.retrieval.title')}</ButtonText>
+                </Button>
+              ))}
+            </Box>
+          ) : !hasMorePages ? (
             <Text colorRole="tertiary" className="mt-2 text-center text-sm">
               {hasFilters
                 ? t('models.emptyFiltered')
@@ -1082,7 +1124,8 @@ export const ModelsList = ({
         </ScreenCard>
       </Box>
     );
-  }, [activeTab, checkingCompatibility, clearFilters, hasEmptyWarning, hasFilters, hasMorePages, isEmptyDownloadedCatalog, isSearchingPages, t]);
+  }, [activeTab, checkingCompatibility, clearFilters, filteredModels.length, hasEmptyWarning, hasFilters, hasMorePages,
+    hiddenResources, isEmptyDownloadedCatalog, isSearchingPages, onOpenFeatureSettings, searchQuery, t]);
 
   const discoveryBanner = useMemo(() => {
     if (activeTab !== 'all' || discoveryMode !== 'guided') {

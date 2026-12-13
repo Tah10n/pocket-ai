@@ -1,0 +1,61 @@
+import { VERIFIED_RETRIEVAL_PROFILES } from '../services/DocumentRetrievalProfiles';
+import { isSupportedGgufFileName } from '../services/ModelCatalogFileSelector';
+import { TTS_EXECUTION_PROFILES } from '../services/TtsExecutionProfiles';
+import type { ModelMetadata } from '../types/models';
+import type { ModelRole } from '../types/modelRoles';
+import { resolveActiveModelVariant } from './activeModelVariant';
+import { getModelRoleEvidence, getResourceNameHint, isChatModelEligibleWithEvidence } from './modelRoles';
+import { normalizeSha256Digest } from './sha256';
+
+type AuxiliaryRole = Exclude<ModelRole, 'chat'>;
+
+// A pinned resource can predate role metadata, or have a generic text-generation tag.
+const resourceDigests = new Map<string, AuxiliaryRole>();
+const resourceRepositories = new Map<string, AuxiliaryRole>();
+for (const profile of VERIFIED_RETRIEVAL_PROFILES) {
+  resourceDigests.set(profile.modelSha256, profile.role);
+  resourceRepositories.set(profile.modelRepository.toLowerCase(), profile.role);
+}
+for (const profile of TTS_EXECUTION_PROFILES) {
+  resourceDigests.set(profile.backbone.sha256, 'tts');
+  resourceDigests.set(profile.codec.sha256, 'tts');
+  resourceRepositories.set(profile.backbone.repository.toLowerCase(), 'tts');
+  resourceRepositories.set(profile.codec.repository.toLowerCase(), 'tts');
+}
+
+export function getPinnedResourceRole(sha256?: string): AuxiliaryRole | undefined {
+  const digest = normalizeSha256Digest(sha256);
+  return digest ? resourceDigests.get(digest) : undefined;
+}
+
+export function getModelDiscovery(model: ModelMetadata) {
+  const variant = resolveActiveModelVariant(model);
+  const pinned = getPinnedResourceRole(variant?.sha256 ?? model.sha256);
+  const evidence = getModelRoleEvidence(model);
+  const roles = new Set<AuxiliaryRole>();
+  for (const entry of evidence) {
+    if (entry.role !== 'chat') roles.add(entry.role);
+  }
+  const file = variant?.fileName ?? model.resolvedFileName;
+  const fileHint = getResourceNameHint(file ?? '');
+  const repoHint = resourceRepositories.get(model.id?.toLowerCase())
+    ?? getResourceNameHint(model.id?.split('/').pop() ?? '')
+    ?? getResourceNameHint(model.name ?? '');
+  const declaredChat = evidence.some(entry => entry.role === 'chat' && entry.confidence === 'declared');
+  const declaredMixed = declaredChat && evidence.some(entry => entry.role !== 'chat' && entry.confidence === 'declared');
+  const fileDeclaresChat = declaredChat && (variant?.roleEvidence !== undefined
+    || evidence.some(entry => entry.role === 'chat' && entry.confidence === 'declared' && entry.fileIdentity));
+  const hint = pinned ?? fileHint ?? (fileDeclaresChat ? undefined : repoHint);
+  if (hint) roles.add(hint);
+  const eligible = variant?.artifactRole !== 'projector_companion'
+    && (!file || isSupportedGgufFileName(file))
+    && isChatModelEligibleWithEvidence(model, evidence);
+  // Keep older chat files with incomplete metadata. A specialized hint alone
+  // removes a file from discovery without invalidating existing conversations.
+  const chat = eligible && !pinned && (roles.size === 0 || declaredMixed || (declaredChat && !hint));
+  return { chat, roles };
+}
+
+export function isChatCatalogModel(model: ModelMetadata): boolean {
+  return getModelDiscovery(model).chat;
+}

@@ -40,7 +40,7 @@
 
 ## How it works
 
-1. **Search** — browse GGUF models from Hugging Face right on your phone.
+1. **Search** — browse GGUF chat models from Hugging Face right on your phone.
 2. **Download** — choose a GGUF file variant/quantization and download it to local storage.
 3. **Load** — the model runs through [`llama.rn`](https://github.com/mybigday/llama.rn) entirely on-device.
 4. **Chat** — have private conversations with zero network dependency, including switching models inside an existing conversation.
@@ -49,7 +49,9 @@
 
 ### Model Discovery
 
-- Browse and search Hugging Face GGUF models with popularity sorting
+- Browse and search GGUF chat models with popularity sorting
+- Manage search models under **Settings → Document search** and voice models and
+  decoders under **Settings → Read aloud**. Neither changes the active chat model.
 - Guided discovery mode that surfaces RAM-friendly, token-free models first
 - Choose concrete GGUF file variants/quantizations from model cards and model details
 - Variant-aware size and RAM-fit labels before download

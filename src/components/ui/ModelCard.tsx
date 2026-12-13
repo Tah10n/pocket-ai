@@ -94,9 +94,10 @@ const ModelCardComponent = ({
   const roleEvidence = getModelRoleEvidence(model);
   const canUseChat = isChatModelEligibleWithEvidence(capabilityBadgeModel, roleEvidence);
   const roles = new Set(roleEvidence.map((entry) => entry.role));
-  if (!canUseChat) roles.delete('chat');
-  // A specialized filename or tag can suppress guesses without blocking manual use.
+  // A specialized filename or tag can suppress guesses about chat capabilities.
   const showChatCapabilities = canUseChat && (roles.size === 0 || roles.has('chat'));
+  // Chat is already the scope of the catalog. Keep only additional purposes.
+  roles.delete('chat');
   const supportsReasoning = showChatCapabilities && resolveModelReasoningCapability(
     capabilityBadgeModel,
     activeVariant?.fileName,

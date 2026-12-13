@@ -51,6 +51,8 @@ export interface TtsExecutionProfile {
 
 const MiB = 1024 * 1024;
 export const DEFAULT_TTS_PROFILE_ID = 'outetts-1.0-0.6b-q4_k_m-dac-speech-f16';
+/** Registry identity for the guided install. This is not a Hugging Face repository. */
+export const RECOMMENDED_TTS_MODEL_ID = 'pocket-ai/default-tts-outetts-1.0-q4_k_m';
 export const TTS_EXECUTION_PROFILES: readonly TtsExecutionProfile[] = Object.freeze([
   Object.freeze({
     id: 'outetts-1.0-0.6b-q4_k_m-dac-speech-f16',
@@ -152,6 +154,8 @@ export const TTS_EXECUTION_PROFILES: readonly TtsExecutionProfile[] = Object.fre
     sampling: Object.freeze({ temperature: 0.9, top_k: 50, top_p: 1, penalty_repeat: 1.05 }),
   }),
 ]);
+
+export const DEFAULT_TTS_PROFILE = TTS_EXECUTION_PROFILES.find(entry => entry.id === DEFAULT_TTS_PROFILE_ID)!;
 
 export function getTtsExecutionProfile(backboneSha: unknown, codecSha: unknown): TtsExecutionProfile | null {
   const backbone = typeof backboneSha === 'string' ? normalizeSha256Digest(backboneSha) : null;

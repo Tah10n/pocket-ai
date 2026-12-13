@@ -6,6 +6,7 @@ import { isPrivateStorageWritable } from '../services/storage';
 import { selectModelProjectorLifecycleState, type ModelProjectorLifecycleState } from '../store/modelsStore';
 import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../types/models';
 import type { ModelDownloadRequestOptions } from '../types/downloads';
+import { isChatCatalogModel } from './modelDiscovery';
 import {
   getConfiguredMtpDraftArtifact,
   getSelectedMtpDraftArtifact,
@@ -15,6 +16,7 @@ type Translate = (key: string) => string;
 
 type StartModelDownloadFlowParams = {
   model: ModelMetadata;
+  chatOnly?: boolean;
   t: Translate;
   startDownload: (model: ModelMetadata, options?: ModelDownloadRequestOptions) => void;
   downloadOptions?: ModelDownloadRequestOptions;
@@ -94,6 +96,7 @@ function showModelMemoryWarning(
 
 export function startModelDownloadFlow({
   model,
+  chatOnly,
   t,
   startDownload,
   downloadOptions,
@@ -150,6 +153,12 @@ export function startModelDownloadFlow({
         : model;
 
       onResolvedModel?.(resolvedModel);
+
+      // A lazy repository probe can reveal a different purpose after the tap.
+      if (chatOnly && !isChatCatalogModel(resolvedModel)) {
+        Alert.alert(t('models.detailUnavailable'), t('models.chatCatalogHint'));
+        return;
+      }
 
       if (resolvedModel.accessState === ModelAccessState.AUTH_REQUIRED) {
         openTokenSettings();
@@ -233,6 +242,11 @@ export function startModelDownloadFlow({
     }
   };
 
+  confirmModelDownloadNetwork(t, () => { void startPreparedDownload(); });
+}
+
+/** Share the cellular policy with user-initiated model and voice installs. */
+export function confirmModelDownloadNetwork(t: Translate, proceed: () => void): void {
   const status = hardwareListenerService.getCurrentStatus();
   if (status.networkType === 'cellular') {
     if (!ensurePrivateStorageReadyForDownload(t)) {
@@ -249,11 +263,11 @@ export function startModelDownloadFlow({
       t('models.cellularWarningMessage'),
       [
         { text: t('common.cancel'), style: 'cancel' },
-        { text: t('models.downloadAnyway'), onPress: () => { void startPreparedDownload(); } },
+        { text: t('models.downloadAnyway'), onPress: proceed },
       ],
     );
     return;
   }
 
-  void startPreparedDownload();
+  proceed();
 }

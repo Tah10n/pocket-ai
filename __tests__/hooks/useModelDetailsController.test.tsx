@@ -171,11 +171,11 @@ describe('useModelDetailsController', () => {
   let openUrlSpy: jest.SpiedFunction<typeof Linking.openURL>;
   let consoleErrorSpy: jest.SpiedFunction<typeof console.error>;
 
-  function renderHookHarness(initialModelId = 'org/model', initialVariantId?: string) {
+  function renderHookHarness(initialModelId = 'org/model', initialVariantId?: string, chatOnly = false) {
     let currentValue: ReturnType<typeof useModelDetailsController> | null = null;
 
     const Harness = ({ modelId, variantId }: { modelId: string; variantId?: string }) => {
-      const value = useModelDetailsController(modelId, variantId);
+      const value = useModelDetailsController(modelId, variantId, chatOnly);
 
       useEffect(() => {
         currentValue = value;
@@ -256,6 +256,37 @@ describe('useModelDetailsController', () => {
     });
 
     expect(getCurrentValue()?.displayModel?.name).toBe('Resolved Model');
+  });
+
+  it.each([true, false])('keeps the correct variant scope after a details refresh (chat only %s)', async chatOnly => {
+    const mixed = buildModel({
+      lifecycleStatus: LifecycleStatus.AVAILABLE, downloadProgress: 0,
+      resolvedFileName: 'chat.gguf', activeVariantId: 'chat.gguf',
+      variants: [
+        { variantId: 'chat.gguf', fileName: 'chat.gguf', quantizationLabel: 'Q4_K_M', size: 4_000_000_000 },
+        { variantId: 'speech.gguf', fileName: 'alternative-tts.gguf', quantizationLabel: 'Q8_0', size: 8_000_000_000 },
+      ],
+    });
+    mockGetCachedModel.mockReturnValue(mixed);
+    mockGetModelDetails.mockResolvedValue(mixed);
+    const { getCurrentValue } = renderHookHarness('org/model', 'chat.gguf', chatOnly);
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+    expect(getCurrentValue()?.displayModel?.variants).toHaveLength(chatOnly ? 1 : 2);
+    act(() => { getCurrentValue()?.handleSelectVariant('speech.gguf'); });
+    expect(getCurrentValue()?.displayModel?.resolvedFileName).toBe(chatOnly ? 'chat.gguf' : 'alternative-tts.gguf');
+  });
+
+  it('keeps the local speech alias out of remote lookups and opens the real source page', async () => {
+    const id = 'pocket-ai/default-tts-outetts-1.0-q4_k_m';
+    const voice = buildModel({ id, lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'voice.gguf' });
+    mockRegistryGetModel.mockReturnValue(voice);
+    mockGetCachedModel.mockReturnValue(voice);
+    const { getCurrentValue } = renderHookHarness(id);
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+    expect(getCurrentValue()?.displayModel?.id).toBe(id);
+    expect(mockGetModelDetails).not.toHaveBeenCalled();
+    await getCurrentValue()?.handleOpenModelPage();
+    expect(openUrlSpy).toHaveBeenCalledWith('https://huggingface.co/OuteAI/OuteTTS-1.0-0.6B-GGUF');
   });
 
   it('preserves a user-selected variant when delayed model details resolve', async () => {

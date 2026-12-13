@@ -79,6 +79,10 @@ jest.mock('@/hooks/useLLMEngine', () => ({
 jest.mock('@/services/LocalStorageRegistry', () => ({
     registry: {
         getModels: () => mockGetModels(),
+        getDownloadedChatModelsCount: () => mockGetModels().filter((model: any) => (
+            (model?.lifecycleStatus === 'downloaded' || model?.lifecycleStatus === 'active')
+            && jest.requireActual('../src/utils/modelDiscovery').isChatCatalogModel(model)
+        )).length,
         hasAnyDownloadedModels: () => mockGetModels().some((model: any) => (
             model?.lifecycleStatus === 'downloaded' || model?.lifecycleStatus === 'active'
         )),
@@ -176,11 +180,14 @@ describe('HomeScreen', () => {
         expect(queryByLabelText('Go back')).toBeNull();
     });
 
-    it('opens the full catalog when there is no active or downloaded model', () => {
+    it.each([
+        { files: [], label: 'no files' },
+        { files: [{ id: 'org/OuteTTS-1.0', lifecycleStatus: 'downloaded' }], label: 'only a voice' },
+    ])('opens the full chat catalog with $label', ({ files }) => {
         mockEngineState = {
             activeModelId: null,
         };
-        mockGetModels.mockReturnValue([]);
+        mockGetModels.mockReturnValue(files);
 
         const { getByTestId } = render(
             <SafeAreaProvider

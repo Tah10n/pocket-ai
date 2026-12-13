@@ -30,8 +30,6 @@ import { llmEngineService } from '../../services/LLMEngineService';
 import { getErrorMessage } from '../../services/AppError';
 import { getAppStorageMetrics, type AppStorageMetrics } from '../../services/StorageManagerService';
 import { getSettings, subscribeSettings, updateSettings } from '../../services/SettingsStore';
-import { getAuxiliarySelection } from '../../services/AuxiliaryModelService';
-import { registry } from '../../services/LocalStorageRegistry';
 import { screenLayoutMetrics, semanticColorTokens, withAlpha, type ThemeTone } from '../../utils/themeTokens';
 
 function clampPercentage(value: number) {
@@ -91,6 +89,7 @@ function SettingsNavCard({
     iconTone = 'accent',
     iconClassName,
     trailingText,
+    testID,
     onPress,
 }: {
     title: string;
@@ -99,10 +98,11 @@ function SettingsNavCard({
     iconTone?: ThemeTone;
     iconClassName?: string;
     trailingText?: string;
+    testID?: string;
     onPress: () => void;
 }) {
     return (
-        <ScreenPressableCard onPress={onPress} padding="compact">
+        <ScreenPressableCard testID={testID} onPress={onPress} padding="compact">
             <Box className="flex-row items-center gap-3">
                 <ScreenIconTile iconName={iconName} tone={iconTone} iconClassName={iconClassName} />
 
@@ -258,11 +258,7 @@ const SettingsScreenContent = () => {
     const storageAccent = colors.success;
     const storageAccentSoft = isDark ? semanticColorTokens.success[300] : semanticColorTokens.success[400];
 
-    useEffect(() => {
-        const unsubscribeSettings = subscribeSettings(setSettings);
-        const unsubscribeModels = registry.subscribeModels(() => setSettings(getSettings()));
-        return () => { unsubscribeSettings(); unsubscribeModels(); };
-    }, []);
+    useEffect(() => subscribeSettings(setSettings), []);
 
     useEffect(() => {
         return huggingFaceTokenService.subscribe((state) => {
@@ -696,21 +692,21 @@ const SettingsScreenContent = () => {
                                     iconTone="success"
                                     onPress={handleStorageManagerPress}
                                 />
-                                <ScreenCard className="gap-3">
-                                    <Text colorRole="primary" className="text-lg font-semibold">{t('resources.title')}</Text>
-                                    {(['embedding', 'reranker', 'tts'] as const).map((role) => {
-                                        const binding = settings.auxiliaryModels?.[role];
-                                        const modelId = (role === 'tts' ? getAuxiliarySelection(role)?.id : undefined) ?? binding?.modelId;
-                                        return <Box key={role} className="gap-2">
-                                            <Text colorRole="primary" testID={`settings-resource-${role}`}>{t(`resources.roles.${role}`)}: {modelId ?? t('resources.modelNotSelected')}</Text>
-                                            <Button size="sm" action="secondary" testID={`settings-resource-details-${role}`} onPress={() => {
-                                                if (modelId) router.push({ pathname: '/model-details', params: { modelId } });
-                                                else router.push('/(tabs)/models');
-                                            }}><ButtonText>{t(modelId ? 'models.details' : 'home.chooseModel')}</ButtonText></Button>
-                                        </Box>;
-                                    })}
-                                    <Text colorRole="secondary">{t('resources.futureFunctions')}</Text>
-                                </ScreenCard>
+                                <SettingsNavCard
+                                    testID="settings-document-search"
+                                    title={t('chat.retrieval.title')}
+                                    description={t('featureModels.searchSettings')}
+                                    iconName="search"
+                                    iconTone="info"
+                                    onPress={() => router.push('/document-search')}
+                                />
+                                <SettingsNavCard
+                                    testID="settings-speech"
+                                    title={t('tts.title')}
+                                    description={t('featureModels.speechSettings')}
+                                    iconName="volume-up"
+                                    onPress={() => router.push('/speech')}
+                                />
                                 <SettingsNavCard
                                     title={t('settings.huggingFaceToken')}
                                     description={t('settings.huggingFaceTokenDescription')}

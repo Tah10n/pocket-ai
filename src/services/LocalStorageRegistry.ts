@@ -11,6 +11,7 @@ import { isValidLocalFileName, safeJoinModelPath } from '../utils/safeFilePath';
 import { AppError } from './AppError';
 import { GgufValidationError, validateGgufFileHeader } from '../utils/ggufValidation';
 import { normalizeSha256Digest } from '../utils/sha256';
+import { isChatCatalogModel } from '../utils/modelDiscovery';
 import type { CalibrationRecord } from '../memory/types';
 import { getModelMemoryFitInputSizeBytes } from '../utils/memoryFit';
 import {
@@ -979,6 +980,7 @@ export class LocalStorageRegistry {
   private cachedModelIds: string[] | null = null;
   private cachedModelsById: Map<string, ModelMetadata> | null = null;
   private cachedDownloadedModelsCount: number | null = null;
+  private chatModelCount?: { revision: number; value: number };
   private cachedCalibrationRecordsByKey: Map<string, CalibrationRecord> | null = null;
   private modelsRevision = 0;
   private modelsListeners: Set<() => void> = new Set();
@@ -1022,6 +1024,17 @@ export class LocalStorageRegistry {
 
   public hasAnyDownloadedModels(): boolean {
     return this.getDownloadedModelsCount() > 0;
+  }
+
+  public getDownloadedChatModelsCount(): number {
+    if (this.chatModelCount?.revision !== this.modelsRevision) {
+      let value = 0;
+      for (const model of this.getCachedModelsState().modelsById.values()) {
+        if (hasCompletedLocalModelFile(model) && isChatCatalogModel(model)) value += 1;
+      }
+      this.chatModelCount = { revision: this.modelsRevision, value };
+    }
+    return this.chatModelCount.value;
   }
 
   public getDownloadedModelsCount(): number {

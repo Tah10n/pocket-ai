@@ -115,9 +115,18 @@ function taskRole(value: string): ModelRole | undefined {
   }
 }
 
-function nameRole(value: string): ModelRole | undefined {
+/** A name is a discovery hint, never proof of file compatibility. */
+export function getResourceNameHint(name: string): Exclude<ModelRole, 'chat'> | undefined {
+  if (/(?:^|[\s/_.-])(?:rerank(?:er|ing)?|cross[-_ ]encoder)(?:$|[\s/_.-])/i.test(name)) return 'reranker';
+  if (/(?:^|[\s/_.-])(?:embed(?:dings?)?|sentence[-_ ]?transformers?|multilingual-e5)(?:$|[\s/_.-])/i.test(name)) return 'embedding';
+  if (/(?:^|[\s/_.-])(?:(?:oute|neu)?tts|text[-_ ]?to[-_ ]?speech)(?:$|[\s/_.-])/i.test(name)) return 'tts';
+  return nameRole(name);
+}
+
+// Discovery aliases such as OuteTTS must not grant automatic voice selection.
+function nameRole(value: string): Exclude<ModelRole, 'chat'> | undefined {
   return /rerank/iu.test(value) ? 'reranker'
-    : /embed|sentence[-_ ]?transformer/iu.test(value) ? 'embedding'
+    : /embed(?!ded)|sentence[-_ ]?transformer/iu.test(value) ? 'embedding'
       : /(?:^|[-_ ])tts(?:[-_ .]|$)|texttospeech/iu.test(value) ? 'tts' : undefined;
 }
 

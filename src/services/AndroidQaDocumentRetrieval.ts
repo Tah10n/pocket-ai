@@ -5,7 +5,7 @@ import { useChatStore, flushPendingChatPersistenceWrites } from '../store/chatSt
 import { useDownloadStore } from '../store/downloadStore';
 import { getAppStorage } from '../store/storage';
 import { DEFAULT_PRESET_SNAPSHOT, createChatId, type LlmChatCompletionOptions } from '../types/chat';
-import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../types/models';
+import { LifecycleStatus, type ModelMetadata } from '../types/models';
 import type { ChatDocumentAttachmentDraft } from '../types/attachments';
 import type { LocalToolRun } from '../types/localTools';
 import { DocumentRetrievalError, documentIndexFingerprint } from '../types/documentRetrieval';
@@ -22,7 +22,7 @@ import { documentIndexStore } from './DocumentIndexStore';
 import { documentSessionContextCache } from './DocumentSessionContextCache';
 import { claimVerifiedAndroidQaRetrievalOrphanCheckpoint, commitAndroidQaRetrievalToolModelSelection, runAndroidQaRetrievalCorpusOperation, waitForAndroidQaRetrievalIdle, type AndroidQaRetrievalCounters } from './AndroidQaRetrievalOperation';
 import { AppError, LOCAL_TOOL_RUN_ERROR_CODES, type AppErrorCode } from './AppError';
-import { VERIFIED_RETRIEVAL_PROFILES } from './DocumentRetrievalProfiles';
+import { getRetrievalModelMetadata, VERIFIED_RETRIEVAL_PROFILES } from './DocumentRetrievalProfiles';
 import { selectAuxiliaryModel } from './AuxiliaryModelService';
 import { llmEngineService } from './LLMEngineService';
 import { registry } from './LocalStorageRegistry';
@@ -156,12 +156,7 @@ function failCleanup(error: unknown, operation: CleanupOperation): void {
     ? { ...step, cleanupOperation: operation, cleanupErrorCode: safeOperationErrorCode(error, undefined) } : step) });
 }
 function desiredModel(profile: typeof VERIFIED_RETRIEVAL_PROFILES[number]): ModelMetadata {
-  return { id: profile.modelRepository, name: `Android QA ${profile.id}`, author: profile.modelRepository.split('/')[0],
-    hfRevision: profile.modelRevision, resolvedFileName: profile.modelFilename, size: profile.modelBytes, sha256: profile.modelSha256,
-    downloadUrl: `https://huggingface.co/${profile.modelRepository}/resolve/${profile.modelRevision}/${profile.modelFilename}?download=true`,
-    lifecycleStatus: LifecycleStatus.AVAILABLE, fitsInRam: null, downloadProgress: 0, metadataTrust: 'trusted_remote',
-    accessState: ModelAccessState.PUBLIC, isGated: false, isPrivate: false,
-    roleEvidence: [{ role: profile.role, source: 'model_card', confidence: 'declared' }] };
+  return { ...getRetrievalModelMetadata(profile), name: `Android QA ${profile.id}` };
 }
 export async function prepareAndroidQaDocumentRetrievalModels(timeoutMs: number): Promise<void> {
   for (const profile of VERIFIED_RETRIEVAL_PROFILES) {

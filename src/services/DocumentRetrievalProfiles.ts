@@ -1,4 +1,5 @@
 import { normalizeSha256Digest } from '../utils/sha256';
+import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../types/models';
 
 export type RetrievalProfileRole = 'embedding' | 'reranker';
 
@@ -109,6 +110,21 @@ export const VERIFIED_RETRIEVAL_PROFILES: readonly VerifiedRetrievalProfile[] = 
     runtimeContract: RUNTIME_CONTRACT,
   }),
 ]);
+
+/** Use the exact source consumed by the on-device search runtime. */
+export function getRetrievalModelMetadata(profile: VerifiedRetrievalProfile): ModelMetadata {
+  return {
+    id: profile.modelRepository,
+    name: profile.role === 'embedding' ? 'Multilingual E5 Small' : 'BGE Reranker v2 M3',
+    author: profile.modelRepository.split('/')[0],
+    hfRevision: profile.modelRevision, resolvedFileName: profile.modelFilename,
+    size: profile.modelBytes, sha256: profile.modelSha256,
+    downloadUrl: `https://huggingface.co/${profile.modelRepository}/resolve/${profile.modelRevision}/${profile.modelFilename}?download=true`,
+    lifecycleStatus: LifecycleStatus.AVAILABLE, fitsInRam: null, downloadProgress: 0,
+    metadataTrust: 'trusted_remote', accessState: ModelAccessState.PUBLIC, isGated: false, isPrivate: false,
+    roleEvidence: [{ role: profile.role, source: 'model_card', confidence: 'declared' }],
+  };
+}
 
 /** Filename, family, and equal dimensions never establish compatibility. */
 export function getVerifiedRetrievalProfile(

@@ -29,6 +29,21 @@ import { isValidLocalFileName } from './safeFilePath';
 import { normalizeSha256Digest } from './sha256';
 import { getSelectedMtpDraftArtifact } from './modelSpeculativeDecoding';
 
+export function hasMatchingDownloadReceipt(
+  marker: ModelFileIntegrityMarker | undefined, sha256: string | undefined, bytes: number | null,
+): boolean {
+  const expected = normalizeSha256Digest(sha256);
+  return Boolean(expected && marker?.kind === 'sha256' && marker.sizeBytes === bytes
+    && normalizeSha256Digest(marker.sha256) === expected);
+}
+
+/** Metadata-only selections may change files without replacing installed or partial bytes. */
+export function isUninstalledModelRecord(entry: ModelMetadata): boolean {
+  return entry.lifecycleStatus === LifecycleStatus.AVAILABLE
+    && !entry.localPath && !entry.resumeData && !entry.downloadProgress && !entry.downloadIntegrity
+    && !entry.downloadedAt && !entry.projectorCandidates?.some(candidate => candidate.localPath);
+}
+
 type LegacyModelArtifactInput = Pick<
   ModelMetadata,
   | 'artifacts'

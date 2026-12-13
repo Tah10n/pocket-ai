@@ -26,7 +26,7 @@ const CHAT_EMPTY_LABELS = [
   "Загрузите модель, чтобы продолжить чат",
 ];
 const MODELS_TAB_LABELS = ["Models", "Модели"];
-const MODEL_CATALOG_LABELS = ["Model Catalog", "Каталог моделей"];
+const MODEL_CATALOG_LABELS = ["Chat models", "Модели для чата", "Model Catalog", "Каталог моделей"];
 const ALL_MODELS_LABELS = ["All Models", "Все модели"];
 const THEME_MODE_LABELS = ["Theme Mode", "Тема"];
 const LANGUAGE_ROW_LABELS = ["Language", "Язык"];

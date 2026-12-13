@@ -22,7 +22,7 @@ export const ActiveModelCard = ({ disabled = false, onSwapModel }: ActiveModelCa
   const { state } = useLLMEngine();
   useModelRegistryRevision();
   const activeModel = state.activeModelId ? registry.getModel(state.activeModelId) : undefined;
-  const downloadedModelsCount = registry.getDownloadedModelsCount();
+  const downloadedModelsCount = registry.getDownloadedChatModelsCount();
   const isReady = state.status === EngineStatus.READY;
   const hasActiveModel = Boolean(activeModel);
   const hasDownloadedModels = downloadedModelsCount > 0;

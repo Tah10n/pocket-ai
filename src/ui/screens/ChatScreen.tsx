@@ -137,7 +137,7 @@ import {
     subscribeAndroidQaInferenceSmoke,
 } from '../../services/AndroidQaInferenceSmoke';
 import { isAndroidQaDocumentModelBootstrapEnabled } from '../../services/AndroidQaDocumentModelBootstrap';
-import { isChatModelEligible } from '../../utils/modelRoles';
+import { isChatCatalogModel } from '@/utils/modelDiscovery';
 import { getAndroidQaModelResourcesEvidence, subscribeAndroidQaModelResources, runAndroidQaModelResources } from '../../services/AndroidQaModelResources';
 import { getAndroidQaStage3Evidence, subscribeAndroidQaStage3, runAndroidQaStage3 } from '../../services/AndroidQaStage3';
 import { checkAndroidQaLocalToolsRecoveryAfterColdReopen, getAndroidQaLocalToolsRecoveryEvidence,
@@ -1470,7 +1470,7 @@ const ChatScreenContent = () => {
         void modelRegistryRevision;
 
         return registry.getModels()
-            .filter(isChatModelEligible)
+            .filter(isChatCatalogModel)
             .filter((model) => (
                 model.lifecycleStatus === LifecycleStatus.DOWNLOADED
                 || model.lifecycleStatus === LifecycleStatus.ACTIVE
@@ -3664,6 +3664,14 @@ const ChatScreenContent = () => {
                     documents={retrievalDocuments} actualMode={retrievalStatus.lastSearch?.actualMode}
                     fallbackReason={retrievalStatus.lastSearch?.fallbackReason}
                     cacheFailures={retrievalStatus.cacheFailures}
+                    onManageModels={() => {
+                        if (!isScreenActiveRef.current || isGenerationBusy || isModelSelectionPending
+                            || retrievalPreparationOwnerRef.current || hasActiveChatGenerationWork()) return;
+                        const chat = useChatStore.getState();
+                        if (chat.activeThreadId !== (activeThread?.id ?? null)
+                            || (!activeThread && chat.newThreadRevision !== newThreadRevision)) return;
+                        router.push('/document-search');
+                    }}
                     onChange={(next) => {
                         const chatState = useChatStore.getState();
                         try {
@@ -4090,8 +4098,9 @@ const ChatScreenContent = () => {
                 isPreviewCurrent={isSpeechPreviewCurrent} onClose={closeSpeechPreview}
                 onCleanupFailure={onSpeechCleanupFailure} onReferencePickerHandoff={beginReferencePickerHandoff}
                 onOpenModels={() => {
+                    if (!isSpeechPreviewCurrent()) return;
                     closeSpeechPreview();
-                    router.navigate('/(tabs)/models');
+                    router.push('/speech');
                 }} /> : null}
             {recordingOwner ? <AudioRecordingSheet key={recordingOwner} ownerKey={recordingOwner} purpose="chat"
                 isCurrent={() => isScreenFocused && recordingOwner === mediaAttachmentOwnerKey && audioAttachmentsEnabled}

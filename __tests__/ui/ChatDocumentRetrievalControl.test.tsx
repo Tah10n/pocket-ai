@@ -25,6 +25,7 @@ it('keeps preparation and both model operations opt-in while exposing independen
   expect(base.onPrepare).not.toHaveBeenCalled();
   expect(base.onChange).not.toHaveBeenCalled();
   expect(view.getByTestId('chat-retrieval-mode-lexical').props.accessibilityState.selected).toBe(true);
+  expect(view.queryByTestId('chat-retrieval-manage-models')).toBeNull();
   fireEvent.press(view.getByTestId('chat-retrieval-rerank'));
   expect(base.onChange).toHaveBeenLastCalledWith({ mode: 'lexical', rerank: true });
   view.rerender(<ChatDocumentRetrievalControl {...base} settings={{ mode: 'lexical', rerank: true }} />);
@@ -35,7 +36,8 @@ it('keeps preparation and both model operations opt-in while exposing independen
 });
 
 it('disables settings and preparation during native work while keeping cancellation available when collapsed', () => {
-  const view = render(<ChatDocumentRetrievalControl {...base} disabled
+  const manage = jest.fn();
+  const view = render(<ChatDocumentRetrievalControl {...base} disabled onManageModels={manage}
     settings={{ mode: 'hybrid', rerank: true }} embeddingModelName="Embedding B"
     documents={[{ attachmentId: 'd1', displayName: 'Long document', status: 'preparing', processed: 1, total: 4 }]} />);
   fireEvent.press(view.getByTestId('chat-retrieval-cancel-active'));
@@ -43,6 +45,9 @@ it('disables settings and preparation during native work while keeping cancellat
   fireEvent.press(view.getByTestId('chat-retrieval-expand'));
   fireEvent.press(view.getByTestId('chat-retrieval-mode-lexical'));
   fireEvent.press(view.getByTestId('chat-retrieval-rerank'));
+  expect(view.getByTestId('chat-retrieval-manage-models')).toBeDisabled();
+  fireEvent.press(view.getByTestId('chat-retrieval-manage-models'));
+  expect(manage).not.toHaveBeenCalled();
   expect(base.onChange).not.toHaveBeenCalled();
   expect(view.getByTestId('document-preparation-progress-d1').props.accessibilityValue.now).toBe(25);
   fireEvent.press(view.getByTestId('document-preparation-cancel-d1'));
@@ -97,12 +102,19 @@ it.each([['en', en], ['ru', ru]] as const)('shows selected model names and actua
   }
   addStrings(locale);
   translations.__setMockLanguage(language);
-  const view = render(<ChatDocumentRetrievalControl {...base} settings={{ mode: 'hybrid', rerank: true }}
+  const manage = jest.fn();
+  const view = render(<ChatDocumentRetrievalControl {...base} onManageModels={manage} settings={{ mode: 'hybrid', rerank: true }}
     embeddingModelName="Embedding B" rerankerModelName="Reranker C" actualMode="lexical" fallbackReason="profile_unverified" />);
   const actual = view.getByTestId('chat-retrieval-actual-mode').props.children.join('');
   expect(actual).toContain(locale.chat.retrieval.modes.lexical);
   expect(actual).toContain(locale.chat.retrieval.reasons.profile_unverified);
+  expect(view.queryByTestId('chat-retrieval-manage-models')).toBeNull();
   fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+  expect(view.getByText(locale.chat.retrieval.manageModels)).toBeTruthy();
+  fireEvent.press(view.getByRole('button', { name: locale.chat.retrieval.manageModels }));
+  expect(manage).toHaveBeenCalledTimes(1);
+  expect(base.onChange).not.toHaveBeenCalled();
+  expect(base.onPrepare).not.toHaveBeenCalled();
   expect(view.getByText(locale.chat.retrieval.embeddingModel.replace('{{name}}', 'Embedding B'))).toBeTruthy();
   expect(view.getByText(locale.chat.retrieval.rerankerModel.replace('{{name}}', 'Reranker C'))).toBeTruthy();
   expect(view.getByText(locale.chat.retrieval.description)).toBeTruthy();

@@ -468,6 +468,48 @@ describe('ModelsList', () => {
     setModelsStoreState();
   });
 
+  it.each(['all', 'downloaded'] as const)('keeps only chat models on the %s tab', activeTab => {
+    const local = { lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'model.gguf' };
+    const chat = createModel({ ...local, id: 'org/chat' });
+    const resource = createModel({ ...local, id: 'org/Qwen3-Embedding', tags: ['feature-extraction'] });
+    const voice = createModel({ ...local, id: 'org/OuteTTS-1.0' });
+    (registry.getModels as jest.Mock).mockReturnValue([chat, resource, voice]);
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()), hasMore: false, models: [chat, resource, voice],
+    } as any);
+    render(<ModelsList activeTab={activeTab} searchQuery="" />);
+    expect(mockLastFlashListProps.data.map((model: ModelMetadata) => model.id)).toEqual(['org/chat']);
+  });
+
+  it('offers the relevant settings on an empty search without showing a helper as a chat option', () => {
+    const open = jest.fn();
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()), hasMore: false,
+      models: [createModel({ id: 'org/Qwen3-Embedding' })],
+    } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="embedding" onOpenFeatureSettings={open} />);
+    expect(mockLastFlashListProps.data).toEqual([]);
+    expect(screen.getByText('models.chatCatalogHint')).toBeTruthy();
+    expect(screen.queryByTestId('models-settings-speech')).toBeNull();
+    fireEvent.press(screen.getByTestId('models-settings-document-search'));
+    expect(open).toHaveBeenCalledWith('/document-search');
+  });
+
+  it('reads a buffered page when the only visible results are speech models and filters are off', async () => {
+    setModelsStoreState({ fitsInRamOnly: false, noTokenRequiredOnly: false, sizeRanges: [] });
+    const more = jest.fn();
+    const open = jest.fn();
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData('catalog-buffer:0:1', more), models: [createModel({ id: 'org/NeuTTS' })],
+    } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="tts" onOpenFeatureSettings={open} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(more).toHaveBeenCalledTimes(1);
+    expect(more).toHaveBeenCalledWith('manual');
+    fireEvent.press(screen.getByTestId('models-settings-speech'));
+    expect(open).toHaveBeenCalledWith('/speech');
+  });
+
   it('refreshes Glass when a populated catalog becomes an empty search result', () => {
     const catalog = {
       ...createCatalogData(null, jest.fn()),

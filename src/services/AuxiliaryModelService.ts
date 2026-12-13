@@ -5,7 +5,7 @@ import { getThreadActiveModelId } from '../types/chat';
 import { useChatStore } from '../store/chatStore';
 import { useDownloadStore } from '../store/downloadStore';
 import { getModelFileIdentity, getModelRoleEvidence, mergeModelRoleEvidence } from '../utils/modelRoles';
-import { getSelectedManagedCompanions, isManagedCompanionArtifact, mergeModelArtifacts } from '../utils/modelArtifacts';
+import { getSelectedManagedCompanions, isManagedCompanionArtifact, isUninstalledModelRecord, mergeModelArtifacts } from '../utils/modelArtifacts';
 import { fileUriToNativePath, isValidLocalFileName, safeJoinModelPath } from '../utils/safeFilePath';
 import { validateGgufFileHeader } from '../utils/ggufValidation';
 import { normalizeSha256Digest } from '../utils/sha256';
@@ -39,10 +39,7 @@ export function resolveModelForResourceEdit(model: ModelMetadata): ModelMetadata
   const persisted = registry.getModel(model.id);
   if (!persisted) return model;
   if (getModelFileIdentity(persisted) === getModelFileIdentity(model)) return persisted;
-  const isUninstalled = (entry: ModelMetadata) => entry.lifecycleStatus === LifecycleStatus.AVAILABLE
-    && !entry.localPath && !entry.resumeData && !entry.downloadProgress && !entry.downloadIntegrity
-    && !entry.downloadedAt && !entry.projectorCandidates?.some((candidate) => candidate.localPath);
-  if (!isUninstalled(persisted) || !isUninstalled(model)) {
+  if (!isUninstalledModelRecord(persisted) || !isUninstalledModelRecord(model)) {
     throw new AuxiliaryModelError('selection_changed');
   }
   // Keep retained companion files owned by this record; their old binding stays

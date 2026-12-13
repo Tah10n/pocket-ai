@@ -10,7 +10,7 @@ import type { SemanticForegroundRole } from '../../design-system/themes/foregrou
 import { MaterialSymbols, type MaterialSymbolName } from './MaterialSymbols';
 import { Text } from './text';
 import { getSelectedMtpDraftArtifact } from '../../utils/modelSpeculativeDecoding';
-import { isChatModelEligible } from '../../utils/modelRoles';
+import { isChatCatalogModel } from '../../utils/modelDiscovery';
 
 type ModelSpeculativeDraftDownloadStatus = 'queued' | 'downloading' | 'paused' | 'verifying';
 
@@ -518,7 +518,7 @@ export function ModelLifecycleActionRow({
 
       {model.lifecycleStatus === LifecycleStatus.DOWNLOADED ? (
         <>
-          {isChatModelEligible(model) ? (
+          {isChatCatalogModel(model) ? (
           <ActionPill
             label={t('models.load')}
             tone="primary"

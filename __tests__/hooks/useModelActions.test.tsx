@@ -77,6 +77,7 @@ describe('useModelActions', () => {
       pathname: '/model-details',
       params: {
         modelId: 'org/model',
+        catalog: 'chat',
         variantId: 'model.Q8_0.gguf',
       },
     });
@@ -91,7 +92,7 @@ describe('useModelActions', () => {
 
     expect(router.push).toHaveBeenCalledWith({
       pathname: '/model-details',
-      params: { modelId: 'org/model' },
+      params: { modelId: 'org/model', catalog: 'chat' },
     });
   });
 
@@ -106,7 +107,7 @@ describe('useModelActions', () => {
 
     expect(router.push).toHaveBeenCalledWith({
       pathname: '/model-details',
-      params: { modelId: 'org/model' },
+      params: { modelId: 'org/model', catalog: 'chat' },
     });
   });
 
@@ -119,6 +120,7 @@ describe('useModelActions', () => {
     });
 
     expect(mockStartModelDownloadFlow).toHaveBeenCalledWith(expect.objectContaining({
+      chatOnly: true,
       model,
       startDownload,
       onProjectorChoiceRequired: openProjectorChoice,

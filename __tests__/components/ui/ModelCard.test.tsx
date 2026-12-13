@@ -175,12 +175,12 @@ describe('ModelCard', () => {
     expect(screen.getByText('resources.roles.embedding')).toBeTruthy();
     expect(screen.queryByText('models.text.badge')).toBeNull();
     expect(screen.queryByText('models.reasoning.badge')).toBeNull();
-    // A filename or tag alone must not block manual use of an existing model.
-    fireEvent.press(screen.getByText('models.load'));
-    expect(handlers.onLoad).toHaveBeenCalledWith(model.id);
+    // New chat actions follow the catalog filter. Existing conversations are independent.
+    expect(screen.queryByText('models.load')).toBeNull();
+    expect(handlers.onLoad).not.toHaveBeenCalled();
   });
 
-  it('updates chat badges and loading together when only the declared roles change', () => {
+  it('keeps the chat badge implicit while updating capabilities and loading when roles change', () => {
     const handlers = buildModelCardHandlers();
     const model = { ...buildModel(ModelAccessState.PUBLIC), lifecycleStatus: LifecycleStatus.DOWNLOADED };
     const card = (roleEvidence: ModelMetadata['roleEvidence']) => (
@@ -189,7 +189,7 @@ describe('ModelCard', () => {
     const chat = { role: 'chat', source: 'model_card', confidence: 'declared' } as const;
     const embedding = { role: 'embedding', source: 'pipeline_tag', confidence: 'declared' } as const;
     const screen = render(card([chat]));
-    expect(screen.getByText('resources.roles.chat')).toBeTruthy();
+    expect(screen.queryByText('resources.roles.chat')).toBeNull();
     expect(screen.getByText('models.load')).toBeTruthy();
 
     screen.rerender(card([embedding]));
@@ -200,7 +200,7 @@ describe('ModelCard', () => {
 
     screen.rerender(card([embedding, chat]));
     expect(screen.getByText('resources.roles.embedding')).toBeTruthy();
-    expect(screen.getByText('resources.roles.chat')).toBeTruthy();
+    expect(screen.queryByText('resources.roles.chat')).toBeNull();
     expect(screen.getByText('models.text.badge')).toBeTruthy();
     expect(screen.getByText('models.load')).toBeTruthy();
   });
@@ -216,7 +216,7 @@ describe('ModelCard', () => {
       roleEvidence: [{ role: 'chat', source: 'pipeline_tag', confidence: 'declared' }],
     };
     const screen = render(<ModelCard model={model} {...handlers} isActive={false} />);
-    expect(screen.getByText('resources.roles.chat')).toBeTruthy();
+    expect(screen.queryByText('resources.roles.chat')).toBeNull();
 
     const speech: ModelMetadata = {
       ...model,

@@ -1,23 +1,24 @@
 import { AppState } from 'react-native';
 import { useDownloadStore } from '../store/downloadStore';
 import { LifecycleStatus, ModelAccessState, type ModelArtifactMetadata, type ModelMetadata } from '../types/models';
-import { bindManagedCompanion, getSelectedManagedCompanions } from '../utils/modelArtifacts';
+import { bindManagedCompanion, getSelectedManagedCompanions, hasMatchingDownloadReceipt, isUninstalledModelRecord } from '../utils/modelArtifacts';
 import { getModelFileIdentity, mergeModelRoleEvidence } from '../utils/modelRoles';
 import { isValidLocalFileName } from '../utils/safeFilePath';
 import { normalizeSha256Digest } from '../utils/sha256';
-import { selectAuxiliaryModel } from './AuxiliaryModelService';
+import { resolveModelForResourceEdit, selectAuxiliaryModel } from './AuxiliaryModelService';
 import { registry } from './LocalStorageRegistry';
 import { getModelDownloadManager } from './ModelDownloadManager';
 import { getSettings, subscribeSettings } from './SettingsStore';
 import { assertPrivateStorageWritable, isPrivateStorageWritable } from './storage';
-import { DEFAULT_TTS_PROFILE_ID, TTS_EXECUTION_PROFILES, type TtsSourceIdentity } from './TtsExecutionProfiles';
+import {
+  DEFAULT_TTS_PROFILE as recommended, DEFAULT_TTS_PROFILE_ID, RECOMMENDED_TTS_MODEL_ID, TTS_EXECUTION_PROFILES,
+  type TtsExecutionProfile, type TtsSourceIdentity,
+} from './TtsExecutionProfiles';
 
-const profile = TTS_EXECUTION_PROFILES.find(entry => entry.id === DEFAULT_TTS_PROFILE_ID)!;
-const totalBytes = profile.backbone.bytes + profile.codec.bytes;
+export { RECOMMENDED_TTS_MODEL_ID };
 const SETUP_TIMEOUT_MS = 30 * 60 * 1000;
 const DRAIN_TIMEOUT_MS = 30 * 1000;
-export const RECOMMENDED_TTS_MODEL_ID = 'pocket-ai/default-tts-outetts-1.0-q4_k_m';
-export const RECOMMENDED_TTS_DOWNLOAD_MIB = Math.round(totalBytes / (1024 * 1024));
+export const RECOMMENDED_TTS_DOWNLOAD_MIB = Math.round((recommended.backbone.bytes + recommended.codec.bytes) / (1024 * 1024));
 
 export type TtsModelSetupPhase = 'idle' | 'checking' | 'downloading_model' | 'downloading_codec'
   | 'selecting' | 'ready' | 'cancelling' | 'cancelled' | 'error';
@@ -33,6 +34,7 @@ export class TtsModelSetupError extends Error {
 }
 type OwnedJob = { modelId: string; fileIdentity: string; companionArtifactId?: string; removed: boolean };
 type Request = {
+  profile: TtsExecutionProfile;
   binding: string; isCurrent: () => boolean; deadline: number; owned: OwnedJob[];
   cancelled?: 'cancelled' | 'selection_changed'; committing?: boolean; wake?: () => void;
 };
@@ -42,35 +44,45 @@ const bindingIdentity = () => JSON.stringify([getSettings().auxiliaryModels?.tts
 
 /** Pinned public weights. Merely reading this metadata never queues a download. */
 export function getRecommendedTtsModelMetadata(): ModelMetadata {
-  return { id: RECOMMENDED_TTS_MODEL_ID, name: 'OuteTTS 1.0 (0.6B)', author: 'OuteAI',
+  return getTtsSetupModelMetadata(recommended);
+}
+
+export function getTtsSetupModelMetadata(profile: TtsExecutionProfile): ModelMetadata {
+  const isDefault = profile.id === DEFAULT_TTS_PROFILE_ID;
+  const names: Record<string, string> = {
+    outetts: isDefault ? 'OuteTTS 1.0 (0.6B)' : 'OuteTTS 0.3 (500M)',
+    neutts: 'NeuTTS Nano', qwen3_tts: 'Qwen3-TTS (0.6B)', bluemagpie: 'BlueMagpie Barbet (1B)',
+  };
+  return { id: isDefault ? RECOMMENDED_TTS_MODEL_ID : profile.backbone.repository,
+    name: names[profile.family] ?? profile.backbone.filename, author: profile.backbone.repository.split('/')[0],
     size: profile.backbone.bytes, sha256: profile.backbone.sha256, downloadUrl: sourceUrl(profile.backbone),
     resolvedFileName: profile.backbone.filename, hfRevision: profile.backbone.revision,
     lifecycleStatus: LifecycleStatus.AVAILABLE, fitsInRam: null, downloadProgress: 0, metadataTrust: 'trusted_remote',
     accessState: ModelAccessState.PUBLIC, isPrivate: false, isGated: false,
-    languages: [...profile.languages], parameterSizeLabel: '0.6B', license: 'apache-2.0',
+    languages: [...profile.languages], ...(isDefault ? { parameterSizeLabel: '0.6B', license: 'apache-2.0' } : {}),
     roleEvidence: [{ role: 'tts', source: 'model_card', confidence: 'declared' }] };
 }
-function verifiedBackbone(model: ModelMetadata): boolean {
+function verifiedBackbone(model: ModelMetadata, profile: TtsExecutionProfile): boolean {
   return [LifecycleStatus.DOWNLOADED, LifecycleStatus.ACTIVE].includes(model.lifecycleStatus)
     && isValidLocalFileName(model.localPath) && model.size === profile.backbone.bytes
     && normalizeSha256Digest(model.sha256) === profile.backbone.sha256
-    && model.downloadIntegrity?.kind === 'sha256'
-    && normalizeSha256Digest(model.downloadIntegrity.sha256) === profile.backbone.sha256
-    && model.downloadIntegrity.sizeBytes === profile.backbone.bytes;
+    && hasMatchingDownloadReceipt(model.downloadIntegrity, profile.backbone.sha256, profile.backbone.bytes);
 }
-function verifiedCodec(codec: ModelArtifactMetadata | undefined): boolean {
+function verifiedCodec(codec: ModelArtifactMetadata | undefined, profile: TtsExecutionProfile): boolean {
   return codec?.kind === 'tts_codec' && codec.installState === 'installed' && isValidLocalFileName(codec.localPath)
     && codec.sizeBytes === profile.codec.bytes && normalizeSha256Digest(codec.sha256) === profile.codec.sha256
-    && codec.integrity?.kind === 'sha256' && normalizeSha256Digest(codec.integrity.sha256) === profile.codec.sha256
-    && codec.integrity.sizeBytes === profile.codec.bytes;
+    && hasMatchingDownloadReceipt(codec.integrity, profile.codec.sha256, profile.codec.bytes);
 }
-function recommendedCodec(model: ModelMetadata): ModelArtifactMetadata | undefined {
+function selectedCodec(model: ModelMetadata): ModelArtifactMetadata | undefined {
   return getSelectedManagedCompanions(model).find(artifact => artifact.kind === 'tts_codec');
 }
 /** Installed metadata lookup only; TtsService still verifies files and admits memory. */
 export function getInstalledRecommendedTtsModel(): ModelMetadata | undefined {
+  return getInstalledTtsProfileModel(recommended);
+}
+function getInstalledTtsProfileModel(profile: TtsExecutionProfile): ModelMetadata | undefined {
   if (!isPrivateStorageWritable()) return undefined;
-  return registry.getModels().filter(model => verifiedBackbone(model) && verifiedCodec(recommendedCodec(model)))
+  return registry.getModels().filter(model => verifiedBackbone(model, profile) && verifiedCodec(selectedCodec(model), profile))
     .sort((left, right) => left.id.localeCompare(right.id))[0];
 }
 function withTtsEvidence(model: ModelMetadata): ModelMetadata {
@@ -78,7 +90,7 @@ function withTtsEvidence(model: ModelMetadata): ModelMetadata {
     [{ role: 'tts', source: 'model_card', confidence: 'declared', fileIdentity: getModelFileIdentity(model) }], model.roleEvidence) };
 }
 
-/** One explicit setup owner per sheet; existing queue jobs keep their original owner. */
+/** One explicit setup owner per screen or sheet. Existing jobs retain their owner. */
 export class TtsModelSetupService {
   private state: TtsModelSetupState = { phase: 'idle', progress: 0 };
   private readonly listeners = new Set<() => void>();
@@ -93,9 +105,16 @@ export class TtsModelSetupService {
     this.state = state; this.listeners.forEach(listener => listener());
   }
   startRecommended(isCurrent: () => boolean): Promise<void> {
+    return this.startProfile(DEFAULT_TTS_PROFILE_ID, isCurrent);
+  }
+  startProfile(profileId: string, isCurrent: () => boolean): Promise<void> {
+    const profile = TTS_EXECUTION_PROFILES.find(entry => entry.id === profileId);
+    if (!profile || (this.active && this.request?.profile.id !== profileId)) {
+      return Promise.reject(new TtsModelSetupError('conflict'));
+    }
     if (this.active) return this.active;
     if (this.state.errorCode === 'cleanup_failed') return Promise.reject(new TtsModelSetupError('cleanup_failed'));
-    const request: Request = { binding: bindingIdentity(), isCurrent, deadline: Date.now() + SETUP_TIMEOUT_MS, owned: [] };
+    const request: Request = { profile, binding: bindingIdentity(), isCurrent, deadline: Date.now() + SETUP_TIMEOUT_MS, owned: [] };
     this.request = request;
     this.publish({ phase: 'checking', progress: 0 });
     const work = Promise.resolve().then(() => this.execute(request));
@@ -129,14 +148,16 @@ export class TtsModelSetupService {
     return queued;
   }
   private async waitFor(request: Request, model: ModelMetadata, companionArtifactId?: string): Promise<ModelMetadata> {
+    const { profile } = request;
+    const totalBytes = profile.backbone.bytes + profile.codec.bytes;
     while (true) {
       this.assertCurrent(request);
       const queued = this.matchingQueue(model, companionArtifactId);
       const current = registry.getModel(model.id);
       if (current && getModelFileIdentity(current) !== getModelFileIdentity(model)) throw new TtsModelSetupError('conflict');
-      const codec = current && recommendedCodec(current);
+      const codec = current && selectedCodec(current);
       if (companionArtifactId && codec?.id !== companionArtifactId) throw new TtsModelSetupError('selection_changed');
-      const ready = current && verifiedBackbone(current) && (!companionArtifactId || verifiedCodec(codec));
+      const ready = current && verifiedBackbone(current, profile) && (!companionArtifactId || verifiedCodec(codec, profile));
       if (ready && !queued) return current;
       if (!queued || [LifecycleStatus.FAILED, LifecycleStatus.PAUSED].includes(queued.lifecycleStatus)
         || (companionArtifactId && codec?.installState === 'failed')) throw new TtsModelSetupError('download_failed');
@@ -174,6 +195,7 @@ export class TtsModelSetupService {
     }
   }
   private async execute(request: Request): Promise<void> {
+    const { profile } = request;
     const removeSettings = subscribeSettings(() => {
       if (!request.committing && bindingIdentity() !== request.binding) {
         request.cancelled = 'selection_changed'; request.wake?.();
@@ -188,18 +210,22 @@ export class TtsModelSetupService {
     try {
       this.assertCurrent(request);
       const manager = getModelDownloadManager(); // Start the ordinary queue consumer before adding a backbone.
-      let model = getInstalledRecommendedTtsModel()
-        ?? registry.getModels().filter(verifiedBackbone).sort((left, right) => left.id.localeCompare(right.id))[0];
+      let model = getInstalledTtsProfileModel(profile)
+        ?? registry.getModels().filter(entry => verifiedBackbone(entry, profile)).sort((left, right) => left.id.localeCompare(right.id))[0];
       if (!model) {
-        const desired = getRecommendedTtsModelMetadata();
+        const desired = getTtsSetupModelMetadata(profile);
         const persisted = registry.getModel(desired.id);
-        if (persisted && (getModelFileIdentity(persisted) !== getModelFileIdentity(desired)
-          || ([LifecycleStatus.DOWNLOADED, LifecycleStatus.ACTIVE].includes(persisted.lifecycleStatus) && !verifiedBackbone(persisted)))) {
+        const different = persisted && getModelFileIdentity(persisted) !== getModelFileIdentity(desired);
+        if (persisted && ((different && !isUninstalledModelRecord(persisted))
+          || ([LifecycleStatus.DOWNLOADED, LifecycleStatus.ACTIVE].includes(persisted.lifecycleStatus) && !verifiedBackbone(persisted, profile)))) {
           throw new TtsModelSetupError('conflict');
         }
-        model = persisted ?? desired;
+        if (different && useDownloadStore.getState().queue.some(item => item.id === desired.id)) {
+          throw new TtsModelSetupError('conflict');
+        }
+        model = different ? resolveModelForResourceEdit(desired) : persisted ?? desired;
         if (this.claim(request, model)) {
-          if (!persisted) registry.updateModel(model);
+          if (!persisted || different) registry.updateModel(model);
           this.assertCurrent(request);
           useDownloadStore.getState().addToQueue(model);
         }
@@ -212,15 +238,15 @@ export class TtsModelSetupService {
       }
       this.assertCurrent(request);
       // Exact installed bytes remain compatible even if their resolve URL omits ?download=true.
-      const bound = verifiedCodec(recommendedCodec(model)) ? withTtsEvidence(model)
+      const bound = verifiedCodec(selectedCodec(model), profile) ? withTtsEvidence(model)
         : bindManagedCompanion(withTtsEvidence(model), { kind: 'tts_codec', downloadUrl: sourceUrl(profile.codec),
           sizeBytes: profile.codec.bytes, sha256: profile.codec.sha256 });
-      const codec = recommendedCodec(bound)!;
+      const codec = selectedCodec(bound)!;
       const previousCodec = model.artifacts?.find(item => item.id === codec.id);
-      if (previousCodec?.installState === 'installed' && !verifiedCodec(previousCodec)) throw new TtsModelSetupError('conflict');
+      if (previousCodec?.installState === 'installed' && !verifiedCodec(previousCodec, profile)) throw new TtsModelSetupError('conflict');
       const existingCodecJob = this.matchingQueue(bound, codec.id);
       this.assertCurrent(request);
-      if (!existingCodecJob && !verifiedCodec(codec)) {
+      if (!existingCodecJob && !verifiedCodec(codec, profile)) {
         // Preserve existing queue metadata while observing a job this sheet did not create.
         registry.updateModel(bound);
         if (this.claim(request, bound, codec.id)) {

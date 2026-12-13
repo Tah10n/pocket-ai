@@ -5,6 +5,7 @@ import { Pressable } from './pressable';
 import { ScrollView } from './scroll-view';
 import { Text } from './text';
 import { ProgressBar } from './ProgressBar';
+import { MaterialSymbols } from './MaterialSymbols';
 import { ScreenSegmentedControl } from './ScreenShell';
 import { Surface } from '@/design-system/materials/Surface';
 import type { DocumentIndexCacheFailure, DocumentRetrievalIssue, DocumentRetrievalSettings } from '@/types/documentRetrieval';
@@ -72,7 +73,8 @@ export function DocumentPreparationCard({ document, disabled, onPrepare, onCance
 
 /** Settings are explicit; mounting or expanding this view never prepares an index. */
 export function ChatDocumentRetrievalControl({ settings, onChange, disabled = false,
-  embeddingModelName, rerankerModelName, documents = [], onPrepare, onCancel, onExpand, toolbarExpanded, actualMode, fallbackReason, cacheFailures,
+  embeddingModelName, rerankerModelName, documents = [], onPrepare, onCancel, onExpand, onManageModels,
+  toolbarExpanded, actualMode, fallbackReason, cacheFailures,
 }: {
   settings: DocumentRetrievalSettings;
   onChange: (settings: DocumentRetrievalSettings) => void;
@@ -83,6 +85,7 @@ export function ChatDocumentRetrievalControl({ settings, onChange, disabled = fa
   onPrepare: (attachmentId: string) => void;
   onCancel: (attachmentId: string) => void;
   onExpand?: () => void;
+  onManageModels?: () => void;
   toolbarExpanded?: boolean;
   actualMode?: ActualDocumentRetrievalMode;
   fallbackReason?: DocumentRetrievalIssue;
@@ -142,6 +145,16 @@ export function ChatDocumentRetrievalControl({ settings, onChange, disabled = fa
               {t('chat.retrieval.rerank')} · {t(settings.rerank ? 'chat.tools.on' : 'chat.tools.off')}
             </Text>
           </Pressable>
+          {onManageModels ? (
+            <Pressable testID="chat-retrieval-manage-models" className="min-h-14 flex-row items-center gap-2"
+              accessibilityRole="button" accessibilityLabel={t('chat.retrieval.manageModels')}
+              accessibilityState={{ disabled }} disabled={disabled} onPress={onManageModels}>
+              <Text className="min-w-0 flex-1" colorRole={disabled ? 'tertiary' : 'accent'} textRole="action">
+                {t('chat.retrieval.manageModels')}
+              </Text>
+              <MaterialSymbols name="chevron-right" colorRole={disabled ? 'tertiary' : 'accent'} />
+            </Pressable>
+          ) : null}
           <Text colorRole="secondary" textRole="caption" testID="chat-retrieval-embedding-model">
             {t('chat.retrieval.embeddingModel', { name: embeddingModelName ?? t('chat.retrieval.modelNotSelected') })}
           </Text>

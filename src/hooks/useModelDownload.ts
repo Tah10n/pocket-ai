@@ -33,6 +33,7 @@ export function useModelDownload() {
   const startDownload = useCallback((
     model: ModelMetadata,
     downloadOptions?: ModelDownloadRequestOptions,
+    canQueue?: () => boolean,
   ) => {
     void (async () => {
       let didQueueDownload = false;
@@ -41,7 +42,7 @@ export function useModelDownload() {
           return true;
         }
 
-        if (!ensurePrivateStorageReadyForDownload()) {
+        if (!ensurePrivateStorageReadyForDownload() || (canQueue && !canQueue())) {
           return false;
         }
 

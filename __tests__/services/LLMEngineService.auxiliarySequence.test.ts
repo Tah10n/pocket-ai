@@ -261,6 +261,21 @@ it.each([false, true])('safe Stop restores exact A after actual native drain wit
   await expect(llmEngineService.chatCompletion({ messages: [] })).resolves.toMatchObject({ text: 'answer' });
 });
 
+it('identifies the restore failure when Stop interrupts admission before native init', async () => {
+  const controller = new AbortController();
+  restore.mockRejectedValueOnce(new Error('private path'));
+  const operation = jest.fn();
+  const result = llmEngineService.runWithAuxiliaryContext({
+    ...phase('b'), signal: controller.signal,
+    beforeInit: async () => { controller.abort(); throw new Error('check cancelled'); },
+  }, operation);
+  await expect(result).rejects.toMatchObject({ code: 'model_load_failed', details: { phase: 'auxiliary_restore' } });
+  expect(restore).toHaveBeenCalledTimes(1);
+  expect(operation).not.toHaveBeenCalled();
+  expect(events).not.toContain('init:b');
+  expect(llmEngineService.getState().auxiliaryRestoreError).toBeDefined();
+});
+
 it.each(['selection', 'invalidation'])('Stop never restores A after stable %s ownership loss', async loss => {
   const pending = deferred<void>();
   const abort = new AbortController();

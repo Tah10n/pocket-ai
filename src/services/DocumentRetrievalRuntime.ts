@@ -8,8 +8,7 @@ import { getModelFileIdentity } from '../utils/modelRoles';
 import { safeJoinModelPath, fileUriToNativePath } from '../utils/safeFilePath';
 import { getModelsDir } from './FileSystemSetup';
 import { registry } from './LocalStorageRegistry';
-import { getSystemMemorySnapshot } from './SystemMetricsService';
-import { resolveConservativeAvailableMemoryBudget } from '../memory/budget';
+import { validateAuxiliaryModelBeforeInit } from './AuxiliaryModelAdmission';
 import { isPrivateStorageWritable } from './storage';
 import { runWithIdleModelDownloads } from './ModelDownloadManager';
 import { llmEngineService, type AuxiliaryContextSequence, type AuxiliaryContextRequest } from './LLMEngineService';
@@ -48,32 +47,6 @@ export function estimateRetrievalWorkingBytes(profile: VerifiedRetrievalProfile)
   return profile.modelBytes * 2 + 256 * 1024 * 1024
     + profile.contextTokens * hiddenDimensions * 4 * 32
     + LIMITS.cacheBytes + 16 * 1024 * 1024;
-}
-
-async function readRetrievalMemory(assertCurrent: () => void) {
-  assertCurrent();
-  const snapshot = await getSystemMemorySnapshot().catch(() => null);
-  assertCurrent();
-  if (!snapshot) throw new DocumentRetrievalError('memory_unknown');
-  if (snapshot.lowMemory || snapshot.pressureLevel === 'critical') {
-    throw new DocumentRetrievalError('memory_insufficient');
-  }
-  const budget = resolveConservativeAvailableMemoryBudget(snapshot, { strictFreeCap: true });
-  if (budget === null) throw new DocumentRetrievalError('memory_unknown');
-  return { snapshot, budget };
-}
-
-async function confirmAndroidMemoryRecovery(required: number, assertCurrent: () => void) {
-  const { snapshot, budget } = await readRetrievalMemory(assertCurrent);
-  assertCurrent();
-  // Losing the original limiting measurement is not evidence of recovery.
-  if (snapshot.platform !== 'android' || snapshot.freeBytes === undefined
-    || !Number.isFinite(snapshot.freeBytes) || snapshot.freeBytes < 0) {
-    throw new DocumentRetrievalError('memory_unknown');
-  }
-  if (snapshot.pressureLevel !== 'normal' || budget < required) {
-    throw new DocumentRetrievalError('memory_insufficient');
-  }
 }
 
 export function resolveRetrievalRuntimeBinding(
@@ -116,30 +89,12 @@ export function resolveRetrievalRuntimeBinding(
         ctx_shift: false, use_mmap: true, use_mlock: false,
         n_parallel: 1, state_cache_budget_mb: 0, state_cache_max_checkpoints: 8,
       },
-      beforeInit: async () => {
-        assertCurrent();
-        await validateAuxiliaryFile(model);
-        const required = estimateRetrievalWorkingBytes(profile);
-        const { snapshot, budget } = await readRetrievalMemory(assertCurrent);
-        assertCurrent();
-        if (budget >= required) return;
-        // Android may still be reclaiming file cache after the chat model is
-        // detached. Only a MemFree shortfall warrants one extra observation.
-        // The uncapped figure can never authorize a load.
-        const mayRecover = snapshot.platform === 'android' && snapshot.pressureLevel === 'normal' && snapshot.freeBytes === budget;
-        const otherLimits = mayRecover
-          ? resolveConservativeAvailableMemoryBudget({ ...snapshot, freeBytes: undefined }, { strictFreeCap: true })
-          : null;
-        if (otherLimits === null || otherLimits < required) {
-          throw new DocumentRetrievalError('memory_insufficient');
-        }
-        await new Promise<void>(resolve => setTimeout(resolve, 250));
-        await confirmAndroidMemoryRecovery(required, assertCurrent);
-        assertCurrent();
-        await validateAuxiliaryFile(model);
-        await confirmAndroidMemoryRecovery(required, assertCurrent);
-        assertCurrent();
-      },
+      beforeInit: () => validateAuxiliaryModelBeforeInit({
+        requiredBytes: estimateRetrievalWorkingBytes(profile),
+        assertCurrent,
+        validateFile: () => validateAuxiliaryFile(model),
+        memoryError: code => new DocumentRetrievalError(code),
+      }),
     },
   };
 }

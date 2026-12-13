@@ -8,7 +8,7 @@ import { getAdvancedLoadProfileIdentity, type LoraProfileAdapter } from '../util
 import { compareProbabilityDistributions, firstTokenProbabilityDistribution } from '../utils/loraProbabilityProbe';
 import { ANDROID_QA_DOCUMENT_MODEL_ID, isAndroidQaDocumentModelBootstrapEnabled } from './AndroidQaDocumentModelBootstrap';
 import { getAndroidQaInferenceSmokeEvidence } from './AndroidQaInferenceSmoke';
-import { ANDROID_QA_EMBEDDING_REPO, getAndroidQaModelResourcesEvidence, prepareAndroidQaEmbeddingFixture,
+import { ANDROID_QA_EMBEDDING_REPO, getAndroidQaAuxiliaryFailureCode, getAndroidQaModelResourcesEvidence, prepareAndroidQaEmbeddingFixture,
   waitForAndroidQaModelIdle } from './AndroidQaModelResources';
 import { checkAuxiliaryModel, selectAuxiliaryModel } from './AuxiliaryModelService';
 import { llmEngineService } from './LLMEngineService';
@@ -41,7 +41,8 @@ type Step = { id: StepId; status: 'passed' | 'failed' | 'not_run';
   structuredIncomplete?: boolean; supportMatched?: boolean; nativeErrorMatched?: boolean; contextReleased?: boolean };
 export type AndroidQaStage3Evidence = {
   schemaVersion: 1; status: 'idle' | 'running' | 'passed' | 'failed'; phase: StepId | 'idle' | 'preconditions' | 'complete';
-  requiresForceStop: boolean; failureCode?: 'timeout' | 'precondition' | 'assertion' | 'download' | 'operation_failed' | 'cleanup_failed';
+  requiresForceStop: boolean;
+  failureCode?: 'timeout' | 'precondition' | 'assertion' | 'download' | 'cleanup_failed' | ReturnType<typeof getAndroidQaAuxiliaryFailureCode>;
   runtimeVersion: string; backend: 'cpu'; baseRevision: string; baseSha256: string; adapterRevision: string; adapterSha256: string;
   steps: Step[];
   notRun: { backend: 'ios' | 'gpu' | 'npu' | 'mtp'; reason: 'cpu_only_fixture' }[];
@@ -64,6 +65,12 @@ function publish(patch: Partial<AndroidQaStage3Evidence>): void {
 }
 class Stage3Failure extends Error {
   constructor(readonly code: NonNullable<AndroidQaStage3Evidence['failureCode']>, readonly requiresForceStop = false) { super(code); }
+}
+export function getAndroidQaStage3FailureCode(
+  phase: AndroidQaStage3Evidence['phase'], error: unknown,
+): NonNullable<AndroidQaStage3Evidence['failureCode']> {
+  if (error instanceof Stage3Failure) return error.code;
+  return phase === 'lora_auxiliary_restore' ? getAndroidQaAuxiliaryFailureCode(error) : 'operation_failed';
 }
 function check(value: unknown): asserts value { if (!value) throw new Stage3Failure('assertion'); }
 
@@ -486,7 +493,7 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
       || llmEngineService.hasAuxiliaryContextOperation() || llmEngineService.getState().diagnostics?.contextRecoveryStatus === 'failed';
     const completed = new Set(evidence.steps.map(step => step.id));
     const failedPhase = evidence.phase;
-    publish({ status: 'failed', failureCode: error instanceof Stage3Failure ? error.code : 'operation_failed', requiresForceStop,
+    publish({ status: 'failed', failureCode: getAndroidQaStage3FailureCode(failedPhase, error), requiresForceStop,
       steps: [...evidence.steps, ...ANDROID_QA_STAGE3_STEPS.filter(id => !completed.has(id)).map(id => ({ id,
         ...(id === failedPhase ? pendingStepReceipt : {}), status: id === failedPhase ? 'failed' as const : 'not_run' as const }))] });
     if (failedPhase === 'prepare_adapter') await getModelDownloadManager().cancelDownload(ANDROID_QA_DOCUMENT_MODEL_ID).catch(() => undefined);

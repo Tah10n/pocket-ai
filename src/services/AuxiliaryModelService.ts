@@ -9,12 +9,12 @@ import { getSelectedManagedCompanions, isManagedCompanionArtifact, isUninstalled
 import { fileUriToNativePath, isValidLocalFileName, safeJoinModelPath } from '../utils/safeFilePath';
 import { validateGgufFileHeader } from '../utils/ggufValidation';
 import { normalizeSha256Digest } from '../utils/sha256';
-import { resolveConservativeAvailableMemoryBudget } from '../memory/budget';
+import { validateAuxiliaryModelBeforeInit } from './AuxiliaryModelAdmission';
+import { AppError } from './AppError';
 import { registry } from './LocalStorageRegistry';
 import { llmEngineService } from './LLMEngineService';
 import { runWithIdleModelDownloads } from './ModelDownloadManager';
 import { getModelsDir } from './FileSystemSetup';
-import { getSystemMemorySnapshot } from './SystemMetricsService';
 import { assertPrivateStorageWritable, isPrivateStorageWritable } from './storage';
 import { DEFAULT_TTS_PROFILE_ID, TTS_EXECUTION_PROFILES } from './TtsExecutionProfiles';
 import {
@@ -195,14 +195,18 @@ export async function checkAuxiliaryModel(
         n_parallel: 1, use_mmap: true, use_mlock: false,
         state_cache_budget_mb: 0, state_cache_max_checkpoints: 8,
       },
-      beforeInit: async () => {
-        if (!isCurrent()) throw new AuxiliaryModelError('selection_changed');
-        await validateAuxiliaryFile(model);
-        const snapshot = await getSystemMemorySnapshot();
-        const budget = snapshot ? resolveConservativeAvailableMemoryBudget(snapshot, { strictFreeCap: true }) : null;
-        if (budget === null) throw new AuxiliaryModelError('memory_unknown');
-        if (snapshot?.lowMemory || budget < requiredBytes) throw new AuxiliaryModelError('memory_insufficient');
-      },
+      beforeInit: () => validateAuxiliaryModelBeforeInit({
+        requiredBytes,
+        assertCurrent: () => {
+          if (options.signal?.aborted) throw new AuxiliaryModelError('cancelled');
+          if (!isCurrent()) throw new AuxiliaryModelError('selection_changed');
+          const live = getAuxiliarySelection(role);
+          if (!live || live.id !== model.id || getModelFileIdentity(live) !== identity
+            || live.localPath !== model.localPath) throw new AuxiliaryModelError('selection_changed');
+        },
+        validateFile: () => validateAuxiliaryFile(model),
+        memoryError: code => new AuxiliaryModelError(code),
+      }),
     }, async (context) => {
       if (options.verifyEmbedding && role === 'embedding') {
         claimNativePooledEmbeddingDimension(context.model.nEmbd);
@@ -227,8 +231,11 @@ export async function checkAuxiliaryModel(
     return result;
   } catch (error) {
     if (error instanceof AuxiliaryModelError) throw error;
+    // Stop still permits restoration. Only report a restore failure from this transaction.
+    if (error instanceof AppError && error.code === 'model_load_failed' && error.details?.phase === 'auxiliary_restore') {
+      throw new AuxiliaryModelError('restore_failed');
+    }
     if (options.signal?.aborted) throw new AuxiliaryModelError('cancelled');
-    if (llmEngineService.getState().auxiliaryRestoreError) throw new AuxiliaryModelError('restore_failed');
     // Native diagnostics can contain paths or input; expose only a bounded error category.
     const code = (error as { code?: string })?.code;
     throw new AuxiliaryModelError(code === 'engine_busy' || code === 'action_failed' ? 'busy' : 'native_failed');

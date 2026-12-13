@@ -103,6 +103,26 @@ describe('Stage 3 native evidence boundary', () => {
     expect(safe.steps[0].status).toBe('failed'); expect(safe.steps[1].status).toBe('not_run');
     expect(JSON.stringify(safe)).not.toMatch(/PRIVATE|"probabilities":|Infinity/);
   });
+  it.each(['auxiliary_memory_insufficient', 'auxiliary_memory_unknown', 'auxiliary_busy', 'auxiliary_restore_failed'])(
+    'reports %s on the LoRA auxiliary step without exposing native details', async failureCode => {
+      const value = { ...fixture(), phase: 'lora_auxiliary_restore', status: 'failed', failureCode,
+        message: 'PRIVATE', path: '/PRIVATE/model' };
+      const safe = sanitizeStage3Evidence(value);
+      expect(safe.failureCode).toBe(failureCode);
+      expect(JSON.stringify(safe)).not.toContain('PRIVATE');
+      expect(sanitizeStage3Evidence({ ...value, phase: 'prepare_embedding' }).failureCode).toBeUndefined();
+      await expect(waitForStage3Evidence(async () => value))
+        .rejects.toThrow(new Error(`Stage 3 scenario failed: phase=lora_auxiliary_restore, code=${failureCode}.`));
+    },
+  );
+  it('redacts auxiliary prefixes with arbitrary suffixes and unrelated Stage 2 failures', async () => {
+    for (const failureCode of ['auxiliary_/PRIVATE', 'auxiliary_memory_insufficient: PRIVATE', 'engine_busy']) {
+      const value = { phase: 'lora_auxiliary_restore', status: 'failed', failureCode };
+      expect(sanitizeStage3Evidence(value).failureCode).toBeUndefined();
+      await expect(waitForStage3Evidence(async () => value))
+        .rejects.toThrow(new Error('Stage 3 scenario failed: phase=lora_auxiliary_restore, code=unknown.'));
+    }
+  });
   it('does not interpret pending or a timeout as acceptance', async () => {
     let time = 0;
     await expect(waitForStage3Evidence(async () => ({ status: 'running' }), {

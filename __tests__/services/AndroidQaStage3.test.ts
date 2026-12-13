@@ -1,6 +1,7 @@
 import fixture from '../../docs/validation/llama-rn-stage3/lora-fixture.json';
 import { assertAndroidQaCancelledReceipt, assertAndroidQaGeneratedReceipt, assertAndroidQaProbabilityReceipt, getAndroidQaCompletionReceipt, getAndroidQaEffectiveProfileIdentity,
-  getAndroidQaStage3Evidence, resetAndroidQaStage3ForTests, runAndroidQaStage3, runAndroidQaDisabledGrammarProbe } from '../../src/services/AndroidQaStage3';
+  getAndroidQaStage3Evidence, getAndroidQaStage3FailureCode, resetAndroidQaStage3ForTests, runAndroidQaStage3, runAndroidQaDisabledGrammarProbe } from '../../src/services/AndroidQaStage3';
+import { AuxiliaryModelError } from '../../src/services/AuxiliaryModelService';
 import type { ModelLoadParameters } from '../../src/services/SettingsStore';
 import type { LlmChatCompletionOptions } from '../../src/types/chat';
 import type { LlamaCompletionResult } from '../../src/services/LlamaRuntimeAdapter';
@@ -29,8 +30,18 @@ jest.mock('../../src/services/AndroidQaDocumentModelBootstrap', () => ({
   ANDROID_QA_DOCUMENT_MODEL_ID: 'qa-chat', isAndroidQaDocumentModelBootstrapEnabled: () => mockEnabled(),
 }));
 jest.mock('../../src/services/AndroidQaInferenceSmoke', () => ({ getAndroidQaInferenceSmokeEvidence: () => mockStage1() }));
-jest.mock('../../src/services/AndroidQaModelResources', () => ({ getAndroidQaModelResourcesEvidence: () => mockStage2() }));
-jest.mock('../../src/services/AuxiliaryModelService', () => ({}));
+jest.mock('../../src/services/AndroidQaModelResources', () => ({
+  ...jest.requireActual('../../src/services/AndroidQaModelResources'),
+  getAndroidQaModelResourcesEvidence: () => mockStage2(),
+}));
+jest.mock('../../src/services/FileSystemSetup', () => ({}));
+jest.mock('../../src/services/StorageManagerService', () => ({}));
+jest.mock('../../src/services/AuxiliaryModelService', () => ({
+  AuxiliaryModelError: class extends Error {
+    readonly code: string;
+    constructor(code: string) { super('PRIVATE path or prompt'); this.code = code; }
+  },
+}));
 jest.mock('../../src/services/ModelDownloadManager', () => ({}));
 jest.mock('../../src/store/downloadStore', () => ({}));
 jest.mock('../../src/services/LocalStorageRegistry', () => ({ registry: { getModel: () => mockGetModel() } }));
@@ -55,6 +66,19 @@ describe('Stage 3 QA lifecycle contract (unit tests are not native acceptance)',
     mockGetModel.mockReturnValue({ id: 'qa-chat', localPath: 'qa.gguf', downloadIntegrity: { sha256: fixture.base.sha256 } });
   });
   afterEach(() => jest.useRealTimers());
+  it.each(['memory_insufficient', 'memory_unknown', 'selection_missing', 'restore_failed'] as const)(
+    'reports the safe auxiliary %s code only during LoRA restoration', code => {
+      const error = new AuxiliaryModelError(code);
+      expect(getAndroidQaStage3FailureCode('lora_auxiliary_restore', error)).toBe(`auxiliary_${code}`);
+      expect(getAndroidQaStage3FailureCode('prepare_embedding', error)).toBe('operation_failed');
+    },
+  );
+  it('does not copy unknown codes, errors with a similar shape or their private messages into evidence', () => {
+    for (const error of [Object.assign(new AuxiliaryModelError('busy'), { code: '/PRIVATE/file' }),
+      Object.assign(new Error('PRIVATE'), { code: 'memory_insufficient' }), new Error('auxiliary_memory_insufficient')]) {
+      expect(getAndroidQaStage3FailureCode('lora_auxiliary_restore', error)).toBe('operation_failed');
+    }
+  });
   it('direct native disabled-backend probe is gated before any native or file work', async () => {
     mockEnabled.mockReturnValue(false);
     await expect(runAndroidQaDisabledGrammarProbe()).rejects.toThrow('precondition');

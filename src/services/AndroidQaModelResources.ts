@@ -6,7 +6,7 @@ import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../types/
 import { getThreadInferenceWindow } from '../utils/inferenceWindow';
 import { getModelFileIdentity } from '../utils/modelRoles';
 import { safeJoinModelPath } from '../utils/safeFilePath';
-import { AuxiliaryModelError, checkAuxiliaryModel, selectAuxiliaryModel } from './AuxiliaryModelService';
+import { AuxiliaryModelError, checkAuxiliaryModel, selectAuxiliaryModel, type AuxiliaryCheckCode } from './AuxiliaryModelService';
 import { ANDROID_QA_DOCUMENT_MODEL_ID, ANDROID_QA_DOCUMENT_MODEL_SHA256,
   isAndroidQaDocumentModelBootstrapEnabled } from './AndroidQaDocumentModelBootstrap';
 import { getAndroidQaInferenceSmokeEvidence } from './AndroidQaInferenceSmoke';
@@ -53,13 +53,18 @@ function publish(patch: Partial<AndroidQaModelResourcesEvidence>): void {
 class ResourceFailure extends Error {
   constructor(readonly code: string, readonly requiresForceStop = false) { super(code); }
 }
-function resourceFailureCode(error: unknown): string {
-  if (error instanceof ResourceFailure) return error.code;
-  if (error instanceof AuxiliaryModelError && [
+/** Only these typed auxiliary failures can cross the QA evidence boundary. */
+export function getAndroidQaAuxiliaryFailureCode(error: unknown): `auxiliary_${AuxiliaryCheckCode}` | 'operation_failed' {
+  if (!(error instanceof AuxiliaryModelError)) return 'operation_failed';
+  const code = error.code;
+  if ([
     'selection_missing', 'selection_changed', 'role_unknown', 'files_missing', 'integrity_failed',
     'memory_unknown', 'memory_insufficient', 'busy', 'cancelled', 'native_failed', 'restore_failed',
-  ].includes(error.code)) return `auxiliary_${error.code}`;
+  ].includes(code)) return `auxiliary_${code}`;
   return 'operation_failed';
+}
+function resourceFailureCode(error: unknown): string {
+  return error instanceof ResourceFailure ? error.code : getAndroidQaAuxiliaryFailureCode(error);
 }
 function check(value: unknown, code: string): asserts value {
   if (!value) throw new ResourceFailure(code);

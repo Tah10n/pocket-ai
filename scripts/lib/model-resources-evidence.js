@@ -1,13 +1,15 @@
 const STEP_IDS = ["cpu_load", "generate_before", "prepare_embedding", "embedding_check", "restore_chat", "generate_after",
   "offload_unused_embedding", "generate_after_offload", "confirm_context_retained"];
-const FAILURE_CODES = ["timeout", "baseline_not_passed", "engine_busy", "verified_chat_missing",
-  "chat_model_identity", "runtime_policy", "new_chat_blocked", "no_real_generation", "fixture_identity_conflict",
-  "download_failed", "download_paused", "download_timeout", "embedding_invalid", "release_incomplete",
-  "chat_changed", "settings_changed", "context_not_replaced", "operation_failed",
+const AUXILIARY_FAILURE_CODES = Object.freeze([
   "auxiliary_selection_missing", "auxiliary_selection_changed", "auxiliary_role_unknown",
   "auxiliary_files_missing", "auxiliary_integrity_failed", "auxiliary_memory_unknown",
   "auxiliary_memory_insufficient", "auxiliary_busy", "auxiliary_cancelled", "auxiliary_native_failed",
   "auxiliary_restore_failed",
+]);
+const FAILURE_CODES = ["timeout", "baseline_not_passed", "engine_busy", "verified_chat_missing",
+  "chat_model_identity", "runtime_policy", "new_chat_blocked", "no_real_generation", "fixture_identity_conflict",
+  "download_failed", "download_paused", "download_timeout", "embedding_invalid", "release_incomplete",
+  "chat_changed", "settings_changed", "context_not_replaced", "operation_failed", ...AUXILIARY_FAILURE_CODES,
   "fixture_file_missing", "fixture_not_removed", "context_changed_on_offload"];
 const IDENTITIES = {
   chatModelSha256: "bc64cce8e1c11e4ed870633b557e04af718249c817c4cf8a6784116144ec3e28",
@@ -71,4 +73,4 @@ async function waitForModelResourcesEvidence(readEvidence, options = {}) {
   }
   throw new Error("Model resource lifecycle timed out without complete evidence.");
 }
-module.exports = { STEP_IDS, IDENTITIES, sanitizeModelResourcesEvidence, validateModelResourcesEvidence, waitForModelResourcesEvidence };
+module.exports = { STEP_IDS, IDENTITIES, AUXILIARY_FAILURE_CODES, sanitizeModelResourcesEvidence, validateModelResourcesEvidence, waitForModelResourcesEvidence };

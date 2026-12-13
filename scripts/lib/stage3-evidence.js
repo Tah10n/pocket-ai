@@ -1,4 +1,5 @@
 const fixture = require('../../docs/validation/llama-rn-stage3/lora-fixture.json');
+const { AUXILIARY_FAILURE_CODES } = require('./model-resources-evidence');
 const STEP_IDS = ['cpu_load', 'text', 'stop', 'json_object', 'json_schema', 'gbnf', 'template_prefill',
   'token_diagnostics', 'invalid_schema', 'invalid_grammar', 'unsupported_grammar', 'ordinary_after_unsupported', 'gbnf_literal', 'truncated_json', 'structured_cancel', 'ordinary_after_failure',
   'prepare_adapter', 'probability_baseline', 'logit_bias', 'ignore_eos', 'invalid_logit_bias', 'sampling_reset',
@@ -14,11 +15,13 @@ const NUMERIC_FIELDS = ['callbacks', 'tokensPredicted', 'tokensEvaluated', 'outp
 const BOOLEAN_FIELDS = ['nativeErrorMatched', 'contextReleased', 'probabilitiesValidated', 'structuredIncomplete', 'supportMatched', 'valid', 'stopped', 'historyUnchanged', 'profileRestored', 'loadedListConfirmed', 'deletionRejected', 'finite',
   'hasContent', 'hasReasoning', 'stoppedLimit', 'stoppedEos', 'stoppedWord', 'interrupted', 'truncated', 'contextFull', 'completionDrained', 'exactConstraintMatch', 'eosConfirmed', 'resetEosConfirmed'];
 function sanitizeStage3Evidence(input) {
+  const failureCode = input?.failureCode;
+  const auxiliaryFailure = input?.phase === 'lora_auxiliary_restore' && AUXILIARY_FAILURE_CODES.includes(failureCode);
   return {
     schemaVersion: input?.schemaVersion === 1 ? 1 : null,
     status: ['idle', 'running', 'passed', 'failed'].includes(input?.status) ? input.status : 'unknown',
     phase: [...STEP_IDS, 'idle', 'preconditions', 'complete'].includes(input?.phase) ? input.phase : 'unknown',
-    failureCode: FAILURE_CODES.includes(input?.failureCode) ? input.failureCode : undefined,
+    failureCode: FAILURE_CODES.includes(failureCode) || auxiliaryFailure ? failureCode : undefined,
     requiresForceStop: typeof input?.requiresForceStop === 'boolean' ? input.requiresForceStop : null,
     ...Object.fromEntries(Object.entries(IDENTITIES).map(([key, value]) => [key, input?.[key] === value ? value : null])),
     steps: Array.isArray(input?.steps) ? input.steps.slice(0, STEP_IDS.length + 1).map(step => ({

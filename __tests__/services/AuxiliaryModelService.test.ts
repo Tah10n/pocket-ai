@@ -3,6 +3,7 @@ import * as RNFS from 'react-native-fs';
 import { checkAuxiliaryModel, selectAuxiliaryModel, getAuxiliarySelection, estimateAuxiliaryCheckBytes, resolveModelForResourceEdit } from '../../src/services/AuxiliaryModelService';
 import { getSettings, updateSettings, resetSettings, clearAuxiliaryBindingsForModel, invalidateSettingsStorageForPrivateReset, storage, SETTINGS_KEY } from '../../src/services/SettingsStore';
 import { llmEngineService } from '../../src/services/LLMEngineService';
+import { AppError } from '../../src/services/AppError';
 import { registry } from '../../src/services/LocalStorageRegistry';
 import { getSystemMemorySnapshot } from '../../src/services/SystemMetricsService';
 import { LifecycleStatus, ModelAccessState, type ModelArtifactMetadata, type ModelMetadata } from '../../src/types/models';
@@ -143,6 +144,102 @@ it.each([null, { availableBytes: 32, freeBytes: 32, thresholdBytes: 0, lowMemory
   await expect(checkAuxiliaryModel('embedding')).rejects.toMatchObject({ code: snapshot ? 'memory_insufficient' : 'memory_unknown' });
   expect(context.embedding).not.toHaveBeenCalled();
   expect(registry.getModel('embed/b')?.roleValidation).toBeUndefined();
+});
+
+it.each([
+  [{ pressureLevel: 'critical' }, 'memory_insufficient'],
+  [{ lowMemory: true }, 'memory_insufficient'],
+  [{ pressureLevel: 'warning', freeBytes: 1 }, 'memory_insufficient'],
+  [{ freeBytes: 1, processAvailableBytes: 2 }, 'memory_insufficient'],
+  [{ platform: 'ios', freeBytes: 1 }, 'memory_insufficient'],
+  [null, 'memory_unknown'],
+] as const)('rejects an unsafe or unreadable snapshot without waiting for recovery (%j)', async (overrides, code) => {
+  selectAuxiliaryModel('embedding', model());
+  const read = jest.mocked(getSystemMemorySnapshot);
+  if (overrides) {
+    read.mockResolvedValue({ platform: 'android', pressureLevel: 'normal', availableBytes: 2 ** 30,
+      freeBytes: 2 ** 30, lowMemory: false, ...overrides } as never);
+  } else {
+    read.mockRejectedValueOnce(new Error('private diagnostics'));
+  }
+  await expect(checkAuxiliaryModel('embedding', { verifyEmbedding: true })).rejects.toMatchObject({ code });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(context.embedding).not.toHaveBeenCalled();
+  expect(registry.getModel('embed/b')?.roleValidation).toBeUndefined();
+});
+
+it.each([
+  ['recovers', undefined, 3, 3],
+  ['still short', 'memory_insufficient', 2, 2],
+  ['measurement lost', 'memory_unknown', 2, 2],
+  ['drops after verification', 'memory_insufficient', 3, 3],
+  ['file changed', 'integrity_failed', 2, 3],
+  ['cancelled', 'cancelled', 1, 2],
+  ['selection changed', 'selection_changed', 1, 2],
+] as const)('rechecks Android free memory once after detaching chat when the check is %s', async (scenario, code, reads, hashes) => {
+  jest.useFakeTimers();
+  try {
+    selectAuxiliaryModel('embedding', model());
+    const controller = new AbortController();
+    const freeBytes = estimateAuxiliaryCheckBytes(model(), 'embedding')!;
+    const normal = { platform: 'android', pressureLevel: 'normal', lowMemory: false, availableBytes: 2 ** 30, freeBytes };
+    const short = { ...normal, freeBytes: freeBytes - 1 };
+    const read = jest.mocked(getSystemMemorySnapshot);
+    read.mockResolvedValueOnce(short as never).mockResolvedValue(normal as never);
+    const result = checkAuxiliaryModel('embedding', { signal: controller.signal, verifyEmbedding: true }).catch(error => error);
+    await jest.advanceTimersByTimeAsync(10);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(context.embedding).not.toHaveBeenCalled();
+    if (scenario === 'still short') read.mockResolvedValue(short as never);
+    if (scenario === 'measurement lost') read.mockResolvedValue({ ...normal, freeBytes: undefined } as never);
+    if (scenario === 'drops after verification') read.mockResolvedValueOnce(normal as never).mockResolvedValue(short as never);
+    if (scenario === 'file changed') jest.mocked(RNFS.hash).mockResolvedValue('b'.repeat(64));
+    if (scenario === 'cancelled') controller.abort();
+    if (scenario === 'selection changed') clearAuxiliaryBindingsForModel('embed/b');
+    await jest.advanceTimersByTimeAsync(250);
+    if (code) {
+      await expect(result).resolves.toMatchObject({ code });
+      expect(context.embedding).not.toHaveBeenCalled();
+      expect(registry.getModel('embed/b')?.roleValidation).toBeUndefined();
+    } else {
+      await expect(result).resolves.toMatchObject({ operation: 'embedding', dimensions: 3 });
+      expect(context.embedding).toHaveBeenCalledTimes(1);
+    }
+    expect(read).toHaveBeenCalledTimes(reads);
+    expect(RNFS.hash).toHaveBeenCalledTimes(hashes);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('surfaces a failed chat restore after cancelling an Android memory recheck', async () => {
+  jest.useFakeTimers();
+  try {
+    selectAuxiliaryModel('embedding', model());
+    const controller = new AbortController();
+    jest.mocked(getSystemMemorySnapshot).mockResolvedValue({ platform: 'android', pressureLevel: 'normal',
+      availableBytes: 2 ** 30, freeBytes: 1, lowMemory: false } as never);
+    engine.runWithAuxiliaryContext.mockImplementationOnce(async request => {
+      await expect(request.beforeInit!()).rejects.toMatchObject({ code: 'cancelled' });
+      expect(request.isCurrent()).toBe(true);
+      throw new AppError('model_load_failed', 'private diagnostics', { details: { phase: 'auxiliary_restore' } });
+    });
+    const result = checkAuxiliaryModel('embedding', { signal: controller.signal }).catch(error => error);
+    await jest.advanceTimersByTimeAsync(10);
+    controller.abort();
+    await jest.advanceTimersByTimeAsync(250);
+    await expect(result).resolves.toMatchObject({ code: 'restore_failed', message: 'restore_failed' });
+    expect(registry.getModel('embed/b')?.roleValidation).toBeUndefined();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('does not attribute a previous restore error to a new busy check', async () => {
+  selectAuxiliaryModel('embedding', model());
+  engine.getState.mockReturnValue({ ...engine.getState(), auxiliaryRestoreError: 'old failure' });
+  engine.runWithAuxiliaryContext.mockRejectedValueOnce(new AppError('engine_busy'));
+  await expect(checkAuxiliaryModel('embedding')).rejects.toMatchObject({ code: 'busy' });
 });
 
 it('keeps TTS memory unknown instead of reusing chat estimates', () => {

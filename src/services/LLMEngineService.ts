@@ -4160,7 +4160,7 @@ class LLMEngineService {
             if (this.orphanedContextReleaseError) throw error;
             this.auxiliaryRestoreError = 'The auxiliary check ended, but the previous chat model could not be restored.';
             this.updateState({ ...this.state, status: EngineStatus.ERROR, lastError: this.auxiliaryRestoreError });
-            throw new AppError('model_load_failed', this.auxiliaryRestoreError);
+            throw new AppError('model_load_failed', this.auxiliaryRestoreError, { details: { phase: 'auxiliary_restore' } });
           } finally { observeTiming('restore', 'settled'); }
         }
         if (restorationReceipt && isCurrent()) request.onRestored?.(restorationReceipt);

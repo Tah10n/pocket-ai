@@ -37,6 +37,7 @@ import {
   getModelVisionCapabilityBadgePresentation,
 } from '@/utils/modelCapabilities';
 import { getVariantMemoryBadgePresentation } from '@/utils/modelMemoryBadgePresentation';
+import { isChatCatalogModel } from '@/utils/modelDiscovery';
 import {
   formatModelFileSize,
   formatModelSizeBreakdown,
@@ -130,6 +131,7 @@ export function ModelDetailsScreen() {
     className: 'max-w-full',
   })) ?? [];
   const activeVariant = displayModel ? getActiveModelVariant(displayModel) : undefined;
+  const canChat = Boolean(displayModel && isChatCatalogModel(displayModel));
   const detailsProjectorCandidates = displayModel
     ? getModelDisplayProjectorCandidates(displayModel)
     : undefined;
@@ -147,7 +149,7 @@ export function ModelDetailsScreen() {
         selectedProjectorId: detailsSelectedProjectorId,
       }
     : null;
-  const detailsMemoryBadge = displayModel
+  const detailsMemoryBadge = displayModel && canChat
     ? getVariantMemoryBadgePresentation(displayModel, activeVariant, { useModelFallback: true })
     : null;
   const detailsMemoryDecision = activeVariant?.ramFit ?? displayModel?.memoryFitDecision;
@@ -176,9 +178,11 @@ export function ModelDetailsScreen() {
   const shouldShowStandaloneDetailsMemoryBadge = !variantSelectorValue && shouldShowDetailsMemoryBadge;
   const detailsVisionBadge = detailsPresentationModel ? getModelVisionCapabilityBadgePresentation(detailsPresentationModel) : null;
   const detailsAudioBadge = detailsPresentationModel ? getModelAudioCapabilityBadgePresentation(detailsPresentationModel) : null;
-  const detailsProjectorLifecycle = detailsPresentationModel ? selectModelProjectorLifecycleState(detailsPresentationModel) : null;
+  const detailsProjectorLifecycle = detailsPresentationModel && canChat
+    ? selectModelProjectorLifecycleState(detailsPresentationModel)
+    : null;
   const shouldShowProjectorStatus = detailsProjectorLifecycle !== null && detailsProjectorLifecycle.status !== 'text_only';
-  const speculativeDecoding = displayModel
+  const speculativeDecoding = displayModel && canChat
     ? resolveEffectiveSpeculativeDecoding(displayModel)
     : undefined;
   const speculativeDraftArtifact = displayModel
@@ -361,10 +365,11 @@ export function ModelDetailsScreen() {
                       testID={`model-details-variant-selector-${displayModel.id}`}
                     />
                   ) : undefined}
-                  openOnHuggingFaceButton={!(
-                    displayModel.lifecycleStatus === LifecycleStatus.AVAILABLE
-                    && displayModel.accessState === ModelAccessState.ACCESS_DENIED
-                  ) ? (openOnHuggingFaceButton ?? undefined) : undefined}
+                  openOnHuggingFaceButton={
+                    (displayModel.lifecycleStatus === LifecycleStatus.AVAILABLE && displayModel.accessState === ModelAccessState.ACCESS_DENIED)
+                    || (displayModel.lifecycleStatus === LifecycleStatus.DOWNLOADED && !canChat)
+                      ? undefined : (openOnHuggingFaceButton ?? undefined)
+                  }
                 />
 
                 <ModelResourcesSection model={displayModel} />

@@ -135,12 +135,83 @@ it.each(['embedding', 'reranker'] as const)('retains the native load check for %
   const model = preparedModel(role);
   select(model, role);
   const view = render(<ModelResourcesSection model={model} />);
+  expect(view.queryByText('resources.companions')).toBeNull();
+  expect(view.queryByText('resources.futureFunctions')).toBeNull();
+  expect(view.queryByText('resources.bindDescription')).toBeNull();
+  expect(view.queryByText(/resources.sources.pipeline_tag/)).toBeNull();
+  expect(view.getByText('resources.checkLoadHint')).toBeTruthy();
   expect(view.queryByTestId('resource-check-tts-files')).toBeNull();
   expect(view.getByTestId(`resource-check-${role}`)).toBeEnabled();
   fireEvent.press(view.getByTestId(`resource-check-${role}`));
   await waitFor(() => expect(view.getByText('resources.checkPassed')).toBeTruthy());
   expect(checkAuxiliaryModel).toHaveBeenCalledWith(role, { signal: expect.any(AbortSignal) });
   expect(ttsService.checkFiles).not.toHaveBeenCalled();
+});
+
+it.each(['file', 'role'] as const)('clears the manual binding draft on a %s change', change => {
+  const model: ModelMetadata = { ...preparedModel('tts'), id: 'org/generic', name: 'Generic',
+    artifacts: [], downloadUrl: 'https://example.test/chat.gguf', resolvedFileName: 'chat.gguf',
+    roleEvidence: [{ role: 'chat', source: 'model_card', confidence: 'declared' }] };
+  const view = render(<ModelResourcesSection model={model} />);
+  fireEvent.changeText(view.getByLabelText('resources.url'), 'https://example.test/adapter.gguf');
+  fireEvent.changeText(view.getByLabelText('resources.size'), '1000');
+  fireEvent.changeText(view.getByLabelText('resources.sha'), 'e'.repeat(64));
+  expect(view.getByText('resources.bindLora')).toBeEnabled();
+  view.rerender(<ModelResourcesSection model={{ ...model, downloadProgress: 0.8 }} />);
+  expect(view.getByText('resources.bindLora')).toBeEnabled();
+  const next: ModelMetadata = change === 'file'
+    ? { ...model, resolvedFileName: 'other.gguf', sha256: 'c'.repeat(64) }
+    : { ...model, roleEvidence: [{ role: 'tts', source: 'model_card', confidence: 'declared' }] };
+  view.rerender(<ModelResourcesSection model={next} />);
+  expect(view.getByText(change === 'file' ? 'resources.bindLora' : 'resources.bindCodec')).toBeDisabled();
+  for (const label of ['resources.url', 'resources.size', 'resources.sha']) {
+    expect(view.getByLabelText(label).props.value).toBe('');
+  }
+});
+
+it('retains both bindings for a declared mixed chat and speech model', () => {
+  const model = preparedModel('tts');
+  model.roleEvidence = [...model.roleEvidence!, { role: 'chat', source: 'model_card', confidence: 'declared' }];
+  const view = render(<ModelResourcesSection model={model} />);
+  expect(view.getByText('resources.bindCodec')).toBeTruthy();
+  expect(view.getByText('resources.bindLora')).toBeTruthy();
+  expect(view.getByText('resources.prepareRetry')).toBeEnabled();
+  expect(view.getByTestId('resource-check-tts-files')).toBeTruthy();
+});
+
+it.each(['lora_adapter', 'speculative_draft', 'tts_codec'] as const)('only allows cleanup of an incompatible %s after a role or file change', async kind => {
+  const model = bindManagedCompanion(preparedModel('embedding'), {
+    kind, downloadUrl: 'https://example.test/prior.gguf', sizeBytes: 100, sha256: 'b'.repeat(64),
+  });
+  select(model, 'embedding');
+  const removeCompanion = jest.fn().mockResolvedValue(undefined);
+  jest.mocked(getModelDownloadManager).mockReturnValue({ removeCompanion } as never);
+  const view = render(<ModelResourcesSection model={model} />);
+  expect(view.queryByText('resources.bindLora')).toBeNull();
+  expect(view.getByText('resources.companions')).toBeTruthy();
+  expect(view.queryByText('resources.prepareRetry')).toBeNull();
+  expect(view.queryByText('resources.downloadBytes')).toBeNull();
+  const changedFile = { ...model, sha256: 'c'.repeat(64), resolvedFileName: 'other.gguf' };
+  select(changedFile, 'embedding');
+  view.rerender(<ModelResourcesSection model={changedFile} />);
+  expect(view.queryByText('resources.select')).toBeNull();
+  expect(view.queryByText('resources.prepareRetry')).toBeNull();
+  await act(async () => { fireEvent.press(view.getByText('common.delete')); });
+  expect(removeCompanion).toHaveBeenCalledWith(model.id, model.artifacts![0].id);
+});
+
+it('keeps cancellation available when the queued companion no longer fits the model role', async () => {
+  const model = bindManagedCompanion(preparedModel('reranker'), {
+    kind: 'lora_adapter', downloadUrl: 'https://example.test/prior.gguf', sizeBytes: 100,
+  });
+  mockQueue = [{ ...model, lifecycleStatus: LifecycleStatus.PAUSED,
+    artifacts: model.artifacts!.map(file => ({ ...file, installState: 'paused' })) }];
+  const cancelDownload = jest.fn().mockResolvedValue(undefined);
+  jest.mocked(getModelDownloadManager).mockReturnValue({ cancelDownload } as never);
+  const view = render(<ModelResourcesSection model={model} />);
+  expect(view.queryByText('resources.prepareRetry')).toBeNull();
+  await act(async () => { fireEvent.press(view.getByText('models.cancel')); });
+  expect(cancelDownload).toHaveBeenCalledWith(model.id);
 });
 
 it('shows the resolved automatic TTS model as selected and allows explicit unselect', async () => {

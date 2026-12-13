@@ -149,12 +149,14 @@ describe('ModelCard', () => {
       ...buildModel(ModelAccessState.PUBLIC),
       tags: ['text-generation', 'reasoning'],
       modelType: 'deepseek-r1',
+      memoryFitDecision: 'fits_high_confidence',
       roleEvidence: [{ role, source: 'pipeline_tag', confidence: 'declared' }],
     };
     const screen = render(<ModelCard model={model} {...handlers} isActive={false} />);
 
     expect(screen.getByText(`resources.roles.${role}`)).toBeTruthy();
     expect(screen.queryByText('resources.roles.chat')).toBeNull();
+    expect(screen.queryByText('models.ramFitYes')).toBeNull();
     expect(screen.queryByText('models.text.badge')).toBeNull();
     expect(screen.queryByText('models.reasoning.badge')).toBeNull();
     fireEvent.press(screen.getByText('models.download'));

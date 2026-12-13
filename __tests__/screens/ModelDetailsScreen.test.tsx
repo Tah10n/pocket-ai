@@ -522,8 +522,9 @@ describe('ModelDetailsScreen', () => {
     expect(lastErrorReportSheetProps?.androidContentBlurTargetRef).toBe(blurTarget);
   });
 
-  it('offers a separate auxiliary selection and hides ordinary chat load for a declared embedding model', async () => {
+  it.each([true, false])('keeps a downloaded embedding file independent of chat settings and memory estimates (GGUF label %s)', async quantized => {
     const specialized: ModelMetadata = { ...mockDetailModel, localPath: 'embedding.gguf',
+      fitsInRam: true, memoryFitDecision: 'fits_high_confidence', gguf: quantized ? { sizeLabel: 'Q8_0' } : undefined,
       lifecycleStatus: LifecycleStatus.DOWNLOADED, tags: [], architectures: [], modelType: undefined,
       roleEvidence: [{ role: 'embedding', source: 'pipeline_tag', confidence: 'declared' }] };
     const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
@@ -534,8 +535,15 @@ describe('ModelDetailsScreen', () => {
     expect(screen.getByText('resources.select')).toBeTruthy();
     expect(screen.getByTestId('resource-check-embedding')).toBeTruthy();
     expect(screen.queryByText('models.load')).toBeNull();
+    expect(screen.queryByTestId('settings-org/model')).toBeNull();
+    expect(screen.queryByText('models.ramFitYes')).toBeNull();
+    expect(screen.queryByText('models.ramFitUnknown')).toBeNull();
+    expect(screen.queryByText('resources.bindLora')).toBeNull();
+    expect(screen.queryByText('resources.bindCodec')).toBeNull();
+    expect(screen.queryByText('resources.futureFunctions')).toBeNull();
+    expect(screen.getByText('resources.checkLoadHint')).toBeTruthy();
+    if (quantized) expect(screen.getByTestId('model-details-variant-selector-org/model')).toBeTruthy();
     expect(mockLoadModel).not.toHaveBeenCalled();
-    expect(screen.getByText('resources.futureFunctions')).toBeTruthy();
   });
 
   it('does not call a TTS profile complete merely because its base GGUF is installed', async () => {
@@ -549,6 +557,11 @@ describe('ModelDetailsScreen', () => {
     await act(async () => { await Promise.resolve(); });
     expect(screen.getByText('resources.profileMissing')).toBeTruthy();
     expect(screen.queryByText('resources.profileReady')).toBeNull();
+    expect(screen.getByText('resources.bindCodec')).toBeTruthy();
+    expect(screen.getByText('resources.futureFunctions')).toBeTruthy();
+    expect(screen.queryByText('resources.bindLora')).toBeNull();
+    expect(screen.queryByTestId('settings-org/model')).toBeNull();
+    expect(screen.queryByText('models.ramFitYes')).toBeNull();
   });
 
   it('uses the shared compact rhythm for the details content', async () => {

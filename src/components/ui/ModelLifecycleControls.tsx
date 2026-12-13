@@ -455,7 +455,10 @@ export function ModelLifecycleActionRow({
   pillClassName,
 }: ModelLifecycleActionRowProps) {
   const { t } = useTranslation();
-  const projectorDownloadAction = getProjectorDownloadAction(model);
+  const canChat = isChatCatalogModel(model);
+  const active = model.lifecycleStatus === LifecycleStatus.ACTIVE;
+  const installed = active || model.lifecycleStatus === LifecycleStatus.DOWNLOADED;
+  const projectorDownloadAction = canChat ? getProjectorDownloadAction(model) : null;
 
   return (
     <Box className={className ?? 'flex-row items-center gap-2'}>
@@ -516,61 +519,48 @@ export function ModelLifecycleActionRow({
         />
       ) : null}
 
-      {model.lifecycleStatus === LifecycleStatus.DOWNLOADED ? (
+      {installed && canChat ? (
         <>
-          {isChatCatalogModel(model) ? (
           <ActionPill
-            label={t('models.load')}
+            label={t(active ? 'models.chat' : 'models.load')}
             tone="primary"
-            onPress={() => onLoad(model.id)}
+            onPress={active ? onChat : () => onLoad(model.id)}
             className={pillClassName}
           />
-          ) : null}
           <ActionPill
             testID={`settings-${model.id}`}
             label={t('models.settings')}
             onPress={() => onOpenSettings(model.id)}
             className={pillClassName}
-          />
-          <ScreenIconButton
-            onPress={() => onDelete(model.id)}
-            accessibilityLabel={t('common.delete')}
-            iconName="delete-outline"
-            size="compact"
-            tone="danger"
-            className="shrink-0 border-0"
           />
         </>
       ) : null}
 
-      {model.lifecycleStatus === LifecycleStatus.ACTIVE ? (
-        <>
-          <ActionPill
-            label={t('models.chat')}
-            tone="primary"
-            onPress={onChat}
-            className={pillClassName}
-          />
-          <ActionPill
-            testID={`settings-${model.id}`}
-            label={t('models.settings')}
-            onPress={() => onOpenSettings(model.id)}
-            className={pillClassName}
-          />
-          <ActionPill
-            label={t('models.unload')}
-            onPress={onUnload}
-            className={pillClassName}
-          />
-          <ScreenIconButton
-            onPress={() => onDelete(model.id)}
-            accessibilityLabel={t('common.delete')}
-            iconName="delete-outline"
-            size="compact"
-            tone="danger"
-            className="shrink-0 border-0"
-          />
-        </>
+      {model.lifecycleStatus === LifecycleStatus.DOWNLOADED && !canChat ? (
+        <ActionPill
+          label={t('models.openOnHuggingFace')}
+          onPress={() => onOpenModelPage(model.id)}
+          className={pillClassName}
+        />
+      ) : null}
+
+      {active ? (
+        <ActionPill
+          label={t('models.unload')}
+          onPress={onUnload}
+          className={pillClassName}
+        />
+      ) : null}
+
+      {installed ? (
+        <ScreenIconButton
+          onPress={() => onDelete(model.id)}
+          accessibilityLabel={t('common.delete')}
+          iconName="delete-outline"
+          size="compact"
+          tone="danger"
+          className="shrink-0 border-0"
+        />
       ) : null}
     </Box>
   );

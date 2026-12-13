@@ -6,7 +6,7 @@ import { ScreenBadge, ScreenCard, ScreenIconButton } from './ScreenShell';
 import { Text, composeTextRole } from './text';
 import { ValueSelectorRow } from './ValueSelectorRow';
 import { ModelAccessState, type ModelMetadata } from '../../types/models';
-import { getModelRoleEvidence, isChatModelEligibleWithEvidence } from '../../utils/modelRoles';
+import { getModelDiscovery } from '../../utils/modelDiscovery';
 import type { ProjectorArtifact } from '../../types/multimodal';
 import {
   getModelAudioCapabilityBadgePresentation,
@@ -89,15 +89,9 @@ const ModelCardComponent = ({
         selectedProjectorId: displaySelectedProjectorId,
       }
     : model;
+  const { chat: showChatCapabilities, roles } = getModelDiscovery(capabilityBadgeModel);
   const visionBadge = getModelVisionCapabilityBadgePresentation(capabilityBadgeModel);
   const audioBadge = getModelAudioCapabilityBadgePresentation(capabilityBadgeModel);
-  const roleEvidence = getModelRoleEvidence(model);
-  const canUseChat = isChatModelEligibleWithEvidence(capabilityBadgeModel, roleEvidence);
-  const roles = new Set(roleEvidence.map((entry) => entry.role));
-  // A specialized filename or tag can suppress guesses about chat capabilities.
-  const showChatCapabilities = canUseChat && (roles.size === 0 || roles.has('chat'));
-  // Chat is already the scope of the catalog. Keep only additional purposes.
-  roles.delete('chat');
   const supportsReasoning = showChatCapabilities && resolveModelReasoningCapability(
     capabilityBadgeModel,
     activeVariant?.fileName,
@@ -193,7 +187,7 @@ const ModelCardComponent = ({
             {t('models.reasoning.badge')}
           </ScreenBadge>
         ) : null}
-        {shouldShowStandaloneMemoryBadge ? (
+        {showChatCapabilities && shouldShowStandaloneMemoryBadge ? (
           <ScreenBadge tone={memoryBadge.tone} size="micro" iconName={memoryBadge.iconName}>
             {t(memoryBadge.labelKey)}
           </ScreenBadge>
@@ -217,11 +211,11 @@ const ModelCardComponent = ({
         <ValueSelectorRow
           value={quantizationAndSize}
           supportingText={combinedLabel ? t('models.sizeWithCompanions', { size: combinedLabel }) : undefined}
-          badges={(
+          badges={showChatCapabilities ? (
             <ScreenBadge tone={memoryBadge.tone} size="micro" iconName={memoryBadge.iconName}>
               {t(memoryBadge.labelKey)}
             </ScreenBadge>
-          )}
+          ) : undefined}
           onPress={canOpenVariantSelector ? () => onOpenVariantSelector(model.id) : undefined}
           showChevron={canOpenVariantSelector}
           accessibilityLabel={t('models.variantSelectorAccessibilityLabel', {

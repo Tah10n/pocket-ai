@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ModelMetadata } from '../../types/models';
 import type { AndroidBlurTargetRef } from '../../utils/androidBlur';
 import { getVariantMemoryBadgePresentation } from '../../utils/modelMemoryBadgePresentation';
+import { getChatCatalogModel } from '../../utils/chatCatalog';
 import { formatModelFileSize, getModelDisplayFileSizeBytes } from '../../utils/modelSize';
 import { getActiveModelVariant, getSelectableModelVariants } from '../../utils/modelVariants';
 import { ListPickerSheet, type ListPickerSheetItem } from './ListPickerSheet';
@@ -29,6 +30,7 @@ export function ModelVariantPickerSheet({
       return [];
     }
 
+    const chatFiles = new Set(getChatCatalogModel(model)?.variants?.map(variant => variant.variantId));
     return getSelectableModelVariants(model).map((variant) => {
       const selected = variant.variantId === activeVariant?.variantId;
       const fileSize = selected ? getModelDisplayFileSizeBytes(model, variant) : variant.size;
@@ -43,13 +45,13 @@ export function ModelVariantPickerSheet({
         key: variant.variantId,
         title,
         description: variant.fileName,
-        badges: [{
+        badges: chatFiles.has(variant.variantId) ? [{
           key: 'memory-fit',
           label: t(memoryBadge.labelKey),
           tone: memoryBadge.tone,
           iconName: memoryBadge.iconName,
           testID: `model-variant-${model.id}-${variant.variantId}-memory-fit`,
-        }],
+        }] : undefined,
         selected,
         accessibilityLabel: t('models.variantPickerItemAccessibilityLabel', {
           modelName: model.name,

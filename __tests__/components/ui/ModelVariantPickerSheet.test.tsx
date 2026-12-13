@@ -61,6 +61,16 @@ describe('ModelVariantPickerSheet', () => {
     mockT.mockClear();
   });
 
+  it('shows chat memory estimates only for chat files in a mixed repository', () => {
+    const model = buildModel();
+    model.variants![1].roleEvidence = [{ role: 'embedding', source: 'model_card', confidence: 'declared' }];
+    render(<ModelVariantPickerSheet visible model={model} onSelectVariant={jest.fn()} onClose={jest.fn()} />);
+    const [chat, search] = mockLastListPickerProps.items;
+    expect(chat.badges).toEqual([expect.objectContaining({ label: 'models.ramFitYes' })]);
+    expect(search.description).toBe('model.Q8_0.gguf');
+    expect(search.badges ?? []).toHaveLength(0);
+  });
+
   it('keeps the selected variant focusable and closes on reselection', () => {
     const onSelectVariant = jest.fn();
     const onClose = jest.fn();

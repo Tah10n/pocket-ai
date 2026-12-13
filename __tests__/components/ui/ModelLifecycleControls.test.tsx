@@ -268,6 +268,24 @@ describe('ModelLifecycleActionRow projector actions', () => {
     };
   }
 
+  it.each([LifecycleStatus.DOWNLOADED, LifecycleStatus.ACTIVE])('keeps cleanup actions on a legacy %s search model', status => {
+    const model = buildModel({ lifecycleStatus: status,
+      roleEvidence: [{ role: 'reranker', source: 'model_card', confidence: 'declared' }] });
+    const view = renderActionRow(model);
+    expect(view.queryByText('models.load')).toBeNull();
+    expect(view.queryByText('models.chat')).toBeNull();
+    expect(view.queryByTestId('settings-org/model')).toBeNull();
+    if (status === LifecycleStatus.ACTIVE) {
+      fireEvent.press(view.getByText('models.unload'));
+      expect(view.props.onUnload).toHaveBeenCalledTimes(1);
+    } else {
+      fireEvent.press(view.getByText('models.openOnHuggingFace'));
+      expect(view.props.onOpenModelPage).toHaveBeenCalledWith(model.id);
+    }
+    fireEvent.press(view.getByLabelText('common.delete'));
+    expect(view.props.onDelete).toHaveBeenCalledWith(model.id);
+  });
+
   it.each([
     ['available', 'models.multimodal.downloadProjector', 'model-projector-download-org/model'],
     ['failed', 'models.multimodal.retryProjectorDownload', 'model-projector-retry-org/model'],

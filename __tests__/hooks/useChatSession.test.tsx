@@ -2289,6 +2289,38 @@ describe('useChatSession', () => {
     }
   });
 
+  function getGenerationTokenCountCallCount() {
+    return (llmEngineService.countPromptTokens as jest.Mock).mock.calls
+      .filter(([call]) => call.chatBlocking !== false).length;
+  }
+
+  it('reuses exact prompt counts within a template second and recounts when it advances', async () => {
+    const getSession = renderHookHarness();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_998);
+    try {
+      await act(async () => {
+        await getSession()?.appendUserMessage('Template clock probe');
+      });
+      const firstCount = getGenerationTokenCountCallCount();
+      expect(firstCount).toBeGreaterThan(0);
+
+      clock.mockReturnValue(1_700_000_000_999);
+      await act(async () => {
+        await getSession()?.regenerateLastResponse();
+      });
+      expect(getGenerationTokenCountCallCount()).toBe(firstCount);
+
+      clock.mockReturnValue(1_700_000_001_000);
+      await act(async () => {
+        await getSession()?.regenerateLastResponse();
+      });
+      expect(getGenerationTokenCountCallCount()).toBeGreaterThan(firstCount);
+      expect(llmEngineService.chatCompletion).toHaveBeenCalledTimes(3);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('reuses exact prompt counts for identical regeneration and misses after context recreation', async () => {
     registry.saveModels([{
       id: 'author/model-q4',
@@ -2316,13 +2348,10 @@ describe('useChatSession', () => {
       topP: 0.9,
       maxTokens: modelId ? 1024 : 512,
       reasoningEffort: 'off',
+      template: { now: 1_700_000_000 },
     }));
     const getSession = renderHookHarness();
     (llmEngineService.countPromptTokens as jest.Mock).mockClear();
-    const getGenerationTokenCountCallCount = () => (
-      (llmEngineService.countPromptTokens as jest.Mock).mock.calls
-        .filter(([call]) => call.chatBlocking !== false).length
-    );
 
     await act(async () => {
       await getSession()?.appendUserMessage('Cache this exact prompt');
@@ -2408,6 +2437,7 @@ describe('useChatSession', () => {
       topP: 0.9,
       maxTokens: 1024,
       reasoningEffort: 'medium',
+      template: { now: 1_700_000_000 },
     });
     act(() => {
       useChatStore.getState().updateThreadParamsSnapshot(threadWithSummary!.id, {
@@ -2473,6 +2503,7 @@ describe('useChatSession', () => {
       topP: 0.9,
       maxTokens: 512,
       reasoningEffort: 'off',
+      template: { now: 1_700_000_000 },
     });
     (llmEngineService.getContextSize as jest.Mock).mockReturnValue(1600);
     (llmEngineService.countPromptTokens as jest.Mock).mockImplementation(
@@ -2481,10 +2512,6 @@ describe('useChatSession', () => {
       ),
     );
     const getSession = renderHookHarness();
-    const getGenerationTokenCountCallCount = () => (
-      (llmEngineService.countPromptTokens as jest.Mock).mock.calls
-        .filter(([call]) => call.chatBlocking !== false).length
-    );
 
     await act(async () => {
       await getSession()?.appendUserMessage('Describe this image', {

@@ -186,10 +186,16 @@ export function getModelRoleEvidence(model: ModelMetadata): ModelRoleEvidence[] 
   ) ?? [];
 }
 
-export function isChatModelEligible(model: ModelMetadata): boolean {
+export function isChatModelEligibleWithEvidence(
+  model: ModelMetadata,
+  evidence: readonly ModelRoleEvidence[],
+): boolean {
   if (model.artifactRole === 'projector_companion') return false;
   if (model.resolvedFileName && isManagedCompanionFileName(model.resolvedFileName)) return false;
-  const evidence = getModelRoleEvidence(model);
   if (evidence.some((entry) => entry.role === 'chat' && entry.confidence === 'declared')) return true;
   return !evidence.some((entry) => entry.role !== 'chat' && entry.confidence === 'declared');
+}
+
+export function isChatModelEligible(model: ModelMetadata): boolean {
+  return isChatModelEligibleWithEvidence(model, getModelRoleEvidence(model));
 }

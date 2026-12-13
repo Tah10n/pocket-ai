@@ -143,6 +143,103 @@ describe('ModelCard', () => {
       .toBe('models.reasoning.capabilityLabel');
   });
 
+  it.each(['embedding', 'reranker', 'tts'] as const)('keeps downloads but omits chat claims for a declared %s model', (role) => {
+    const handlers = buildModelCardHandlers();
+    const model: ModelMetadata = {
+      ...buildModel(ModelAccessState.PUBLIC),
+      tags: ['text-generation', 'reasoning'],
+      modelType: 'deepseek-r1',
+      roleEvidence: [{ role, source: 'pipeline_tag', confidence: 'declared' }],
+    };
+    const screen = render(<ModelCard model={model} {...handlers} isActive={false} />);
+
+    expect(screen.getByText(`resources.roles.${role}`)).toBeTruthy();
+    expect(screen.queryByText('resources.roles.chat')).toBeNull();
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+    expect(screen.queryByText('models.reasoning.badge')).toBeNull();
+    fireEvent.press(screen.getByText('models.download'));
+    expect(handlers.onDownload).toHaveBeenCalledWith(model);
+  });
+
+  it('does not promise chat or reasoning from the family name of a likely embedding model', () => {
+    const handlers = buildModelCardHandlers();
+    const model: ModelMetadata = {
+      ...buildModel(ModelAccessState.PUBLIC),
+      name: 'Qwen3-Embedding-0.6B-GGUF',
+      resolvedFileName: 'Qwen3-Embedding-0.6B-Q8_0.gguf',
+      tags: ['feature-extraction'],
+      lifecycleStatus: LifecycleStatus.DOWNLOADED,
+    };
+    const screen = render(<ModelCard model={model} {...handlers} isActive={false} />);
+
+    expect(screen.getByText('resources.roles.embedding')).toBeTruthy();
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+    expect(screen.queryByText('models.reasoning.badge')).toBeNull();
+    // A filename or tag alone must not block manual use of an existing model.
+    fireEvent.press(screen.getByText('models.load'));
+    expect(handlers.onLoad).toHaveBeenCalledWith(model.id);
+  });
+
+  it('updates chat badges and loading together when only the declared roles change', () => {
+    const handlers = buildModelCardHandlers();
+    const model = { ...buildModel(ModelAccessState.PUBLIC), lifecycleStatus: LifecycleStatus.DOWNLOADED };
+    const card = (roleEvidence: ModelMetadata['roleEvidence']) => (
+      <ModelCard model={{ ...model, roleEvidence }} {...handlers} isActive={false} />
+    );
+    const chat = { role: 'chat', source: 'model_card', confidence: 'declared' } as const;
+    const embedding = { role: 'embedding', source: 'pipeline_tag', confidence: 'declared' } as const;
+    const screen = render(card([chat]));
+    expect(screen.getByText('resources.roles.chat')).toBeTruthy();
+    expect(screen.getByText('models.load')).toBeTruthy();
+
+    screen.rerender(card([embedding]));
+    expect(screen.getByText('resources.roles.embedding')).toBeTruthy();
+    expect(screen.queryByText('resources.roles.chat')).toBeNull();
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+    expect(screen.queryByText('models.load')).toBeNull();
+
+    screen.rerender(card([embedding, chat]));
+    expect(screen.getByText('resources.roles.embedding')).toBeTruthy();
+    expect(screen.getByText('resources.roles.chat')).toBeTruthy();
+    expect(screen.getByText('models.text.badge')).toBeTruthy();
+    expect(screen.getByText('models.load')).toBeTruthy();
+  });
+
+  it('honors a role change for the same file even when the repository declares chat', () => {
+    const handlers = buildModelCardHandlers();
+    const variant = { variantId: 'q4', fileName: 'model.gguf', quantizationLabel: 'Q4', size: 1024 };
+    const model: ModelMetadata = {
+      ...buildModel(ModelAccessState.PUBLIC),
+      activeVariantId: variant.variantId,
+      resolvedFileName: variant.fileName,
+      variants: [variant],
+      roleEvidence: [{ role: 'chat', source: 'pipeline_tag', confidence: 'declared' }],
+    };
+    const screen = render(<ModelCard model={model} {...handlers} isActive={false} />);
+    expect(screen.getByText('resources.roles.chat')).toBeTruthy();
+
+    const speech: ModelMetadata = {
+      ...model,
+      variants: [{ ...variant, roleEvidence: [{ role: 'tts', source: 'model_card', confidence: 'declared' }] }],
+    };
+    screen.rerender(<ModelCard model={speech} {...handlers} isActive={false} />);
+    expect(screen.getByText('resources.roles.tts')).toBeTruthy();
+    expect(screen.queryByText('resources.roles.chat')).toBeNull();
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+  });
+
+  it('rechecks chat eligibility when a GGUF probe only adds a pooling head', () => {
+    const handlers = buildModelCardHandlers();
+    const model = { ...buildModel(ModelAccessState.PUBLIC), gguf: { architecture: 'bert' } };
+    const screen = render(<ModelCard model={model} {...handlers} isActive={false} />);
+    expect(screen.getByText('models.text.badge')).toBeTruthy();
+
+    const probed = { ...model, gguf: { ...model.gguf, 'bert.pooling_type': 4 } };
+    screen.rerender(<ModelCard model={probed} {...handlers} isActive={false} />);
+    expect(screen.getByText('resources.roles.reranker')).toBeTruthy();
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+  });
+
   it('rerenders when probe metadata discovers reasoning capability', () => {
     const handlers = buildModelCardHandlers();
     const createModel = (supportsThinking: boolean): ModelMetadata => ({
@@ -415,7 +512,7 @@ describe('ModelCard', () => {
     expect(screen.queryByText('models.vision.badge')).toBeNull();
   });
 
-  it('renders vision and audio badges together for a dual-capability model', () => {
+  it.each(['chat', 'embedding'] as const)('labels vision and audio inputs for the %s role', (role) => {
     const dualProjector = {
       id: 'dual-projector',
       ownerModelId: 'org/model',
@@ -432,6 +529,7 @@ describe('ModelCard', () => {
           ...buildModel(ModelAccessState.PUBLIC),
           chatModalities: ['text', 'vision', 'audio'],
           artifactRole: 'primary_chat_model',
+          roleEvidence: [{ role, source: 'pipeline_tag', confidence: 'declared' }],
           projectorCandidates: [dualProjector],
           artifacts: [{
             id: dualProjector.id,
@@ -450,8 +548,9 @@ describe('ModelCard', () => {
 
     const visionBadge = screen.getByText('models.vision.badge');
     const audioBadge = screen.getByText('models.audio.badge');
-    expect(visionBadge).toBeTruthy();
-    expect(audioBadge).toBeTruthy();
+    const labelKey = role === 'chat' ? 'capabilityLabel' : 'badge';
+    expect(visionBadge.props.accessibilityLabel).toBe(`models.vision.${labelKey}`);
+    expect(audioBadge.props.accessibilityLabel).toBe(`models.audio.${labelKey}`);
   });
 
   it('rerenders when discovered audio capability changes the model card badge', () => {

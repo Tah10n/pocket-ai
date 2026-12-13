@@ -6,7 +6,7 @@ import { ScreenBadge, ScreenCard, ScreenIconButton } from './ScreenShell';
 import { Text, composeTextRole } from './text';
 import { ValueSelectorRow } from './ValueSelectorRow';
 import { ModelAccessState, type ModelMetadata } from '../../types/models';
-import { getModelRoleEvidence } from '../../utils/modelRoles';
+import { getModelRoleEvidence, isChatModelEligibleWithEvidence } from '../../utils/modelRoles';
 import type { ProjectorArtifact } from '../../types/multimodal';
 import {
   getModelAudioCapabilityBadgePresentation,
@@ -91,11 +91,16 @@ const ModelCardComponent = ({
     : model;
   const visionBadge = getModelVisionCapabilityBadgePresentation(capabilityBadgeModel);
   const audioBadge = getModelAudioCapabilityBadgePresentation(capabilityBadgeModel);
-  const isPrimaryChatModel = capabilityBadgeModel.artifactRole !== 'projector_companion';
-  const reasoningCapability = resolveModelReasoningCapability(
+  const roleEvidence = getModelRoleEvidence(model);
+  const canUseChat = isChatModelEligibleWithEvidence(capabilityBadgeModel, roleEvidence);
+  const roles = new Set(roleEvidence.map((entry) => entry.role));
+  if (!canUseChat) roles.delete('chat');
+  // A specialized filename or tag can suppress guesses without blocking manual use.
+  const showChatCapabilities = canUseChat && (roles.size === 0 || roles.has('chat'));
+  const supportsReasoning = showChatCapabilities && resolveModelReasoningCapability(
     capabilityBadgeModel,
     activeVariant?.fileName,
-  );
+  ).supportsReasoning;
   const accessBadge = model.accessState === ModelAccessState.AUTH_REQUIRED
     ? {
         text: t('models.requiresToken'),
@@ -139,7 +144,7 @@ const ModelCardComponent = ({
       </Box>
 
       <Box className="mt-2 flex-row flex-wrap gap-1.5">
-        {[...new Set(getModelRoleEvidence(model).map((entry) => entry.role))].map((role) => (
+        {[...roles].map((role) => (
           <ScreenBadge key={role} tone="neutral" size="micro">{t(`resources.roles.${role}`)}</ScreenBadge>
         ))}
         {accessBadge ? (
@@ -147,7 +152,7 @@ const ModelCardComponent = ({
             {accessBadge.text}
           </ScreenBadge>
         ) : null}
-        {isPrimaryChatModel ? (
+        {showChatCapabilities ? (
           <ScreenBadge
             tone="neutral"
             size="micro"
@@ -162,7 +167,7 @@ const ModelCardComponent = ({
             tone={visionBadge.tone}
             size="micro"
             iconName={visionBadge.iconName}
-            accessibilityLabel={t('models.vision.capabilityLabel')}
+            accessibilityLabel={t(showChatCapabilities ? 'models.vision.capabilityLabel' : visionBadge.labelKey)}
           >
             {t(visionBadge.labelKey)}
           </ScreenBadge>
@@ -172,12 +177,12 @@ const ModelCardComponent = ({
             tone={audioBadge.tone}
             size="micro"
             iconName={audioBadge.iconName}
-            accessibilityLabel={t('models.audio.capabilityLabel')}
+            accessibilityLabel={t(showChatCapabilities ? 'models.audio.capabilityLabel' : audioBadge.labelKey)}
           >
             {t(audioBadge.labelKey)}
           </ScreenBadge>
         ) : null}
-        {isPrimaryChatModel && reasoningCapability.supportsReasoning ? (
+        {supportsReasoning ? (
           <ScreenBadge
             tone="accent"
             size="micro"
@@ -320,6 +325,7 @@ function modelVariantsEqual(prevModel: ModelMetadata, nextModel: ModelMetadata):
   return arrayFieldEqual(prevModel.variants, nextModel.variants, (prevVariant, nextVariant) => (
     prevVariant.variantId === nextVariant.variantId &&
     prevVariant.fileName === nextVariant.fileName &&
+    prevVariant.roleEvidence === nextVariant.roleEvidence &&
     nullableFieldEqual(prevVariant.quantizationLabel, nextVariant.quantizationLabel) &&
     unknownSizeFieldEqual(prevVariant.size, nextVariant.size) &&
     nullableFieldEqual(prevVariant.sha256, nextVariant.sha256) &&
@@ -462,8 +468,8 @@ export const ModelCard = memo(ModelCardComponent, (prevProps, nextProps) => {
            prevProps.model.fitsInRam === nextProps.model.fitsInRam &&
            prevProps.model.memoryFitDecision === nextProps.model.memoryFitDecision &&
            prevProps.model.memoryFitConfidence === nextProps.model.memoryFitConfidence &&
-           prevProps.model.gguf?.sizeLabel === nextProps.model.gguf?.sizeLabel &&
-           prevProps.model.gguf?.totalBytes === nextProps.model.gguf?.totalBytes &&
+           prevProps.model.roleEvidence === nextProps.model.roleEvidence &&
+           prevProps.model.gguf === nextProps.model.gguf &&
            prevProps.model.size === nextProps.model.size &&
            prevProps.model.sizeResolutionState === nextProps.model.sizeResolutionState &&
            modelVariantsEqual(prevProps.model, nextProps.model) &&

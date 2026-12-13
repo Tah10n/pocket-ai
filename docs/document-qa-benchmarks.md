@@ -1,6 +1,6 @@
 # Document QA and Benchmarks
 
-Last updated: 2026-08-10
+Last updated: 2026-12-13
 
 Pocket AI's document QA uses only checked-in synthetic fixtures. The Android success corpus
 covers every supported extension: TXT, MD, MARKDOWN, JSON, TSV, CSV, DOC, DOCX, DOCM, ODT,
@@ -87,6 +87,12 @@ a chat, the runner checks its ID against the initial list and matches the marker
 delete action and confirmation dialog. If it cannot establish ownership, it leaves the chat
 in place.
 
+The initial success check requires a new generation, its document attachments and all
+expected sentinels in one visible app snapshot. During generation each UI dump can take
+up to 15 seconds. A failed dump gets one fresh attempt. An unreadable screen cannot
+confirm that cancellation succeeded. Compare timings only across runs that use the same
+probe policy and prompt format.
+
 Formats without a distinct checked-in corpus sample (`.pot`, `.pps`,
 `.pptm`, `.ppsx`, and `.ppsm`) use the corresponding pinned legacy or OOXML presentation
 bytes under the target extension, matching the native corpus alias contract.
@@ -103,9 +109,10 @@ They do not persist document text, prompts, display names, file paths, UI dumps,
 screenshots, logcat, command output, or raw failure messages. Failures and skips use only
 allowlisted stage/code pairs.
 
-The stop, thread-switch, and model-switch races continue checking for stale sentinels for
-35 seconds after invalidation: the native 30-second wall deadline plus a five-second
-delivery margin.
+The stop, thread-switch, and model-switch races check for stale sentinels for 35 seconds
+after invalidation. This covers the 30-second native deadline and five seconds for event
+delivery. Each observation must show the chat QA panel. Leaving the chat or hiding the
+panel fails the check.
 
 ## Android release benchmark
 

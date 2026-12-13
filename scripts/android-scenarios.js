@@ -696,6 +696,8 @@ const DOCUMENT_QA_HOST_CHECKPOINTS = new Set([
   "prompt-injected",
   "keyboard-dismissed",
   "send-tapped",
+  "turn-confirmed",
+  "stop-check",
   "stop-tapped",
   "cancel-settled",
   "thread-switch-tapped",
@@ -4497,7 +4499,11 @@ async function attachStagedDocumentFixture(ctx, staged, index) {
   if (!sendAction?.bounds) {
     throw new Error("Document QA attachment-ready snapshot has no send action bounds.");
   }
-  return { inputBounds: promptInput.bounds, sendBounds: sendAction.bounds };
+  return {
+    inputBounds: promptInput.bounds,
+    sendBounds: sendAction.bounds,
+    previousGenerationIds: visiblePreparedGenerationIds(readySnapshot),
+  };
 }
 
 async function selectDocumentPickerFile(adbPath, serial, remoteName, directoryName) {
@@ -4683,30 +4689,29 @@ async function restoreDocumentQaAppForCleanup(ctx, options = {}) {
 }
 
 async function runDocumentSuccessIteration(ctx, session, { promptSentinel }) {
+  const adbPath = resolveAdbPath();
   const expectedSentinelIds = [...new Set(
     session.fixtures.flatMap((entry) => entry.fixture.sentinelIds)
   )].sort();
+  const expected = {
+    previousGenerationIds: session.promptControls.previousGenerationIds,
+    attachmentCount: session.fixtures.length,
+    sentinelIds: expectedSentinelIds,
+  };
   const measured = await measureAndroidDocumentOperation(ctx, async () => {
     await sendDocumentPromptImmediately(
       ctx,
       buildDocumentQaRetrievalPrompt(promptSentinel, expectedSentinelIds),
       session.promptControls
     );
-    for (const sentinelId of expectedSentinelIds) {
-      await waitForResourceId(
-        resolveAdbPath(),
-        ctx.serial,
-        `chat-prepared-document-sentinel-${sentinelId}`,
-        { timeoutMs: 30_000, visibleOnly: true }
-      );
-    }
-    if (session.fixtures.length === 4) {
-      await waitForPreparedDocumentAttachmentCount(resolveAdbPath(), ctx.serial, 4, {
-        timeoutMs: 10_000,
-      });
-    }
+    const { match } = await waitForSnapshotMatch(
+      adbPath, ctx.serial, { timeoutMs: 30_000, createSnapshot: createDocumentUiSnapshot },
+      (snapshot) => matchesPreparedDocumentTurn(snapshot, expected)
+    );
+    if (!match) throw new Error("The new document turn did not expose complete preparation evidence.");
     return { sentinelIds: expectedSentinelIds };
   });
+  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "turn-confirmed");
   await stopDocumentGenerationIfActive(ctx);
   return {
     outcome: "success",
@@ -4789,10 +4794,10 @@ async function waitForPocketAnydocSessionReuseEvidence(
   return summary;
 }
 
-function readVisiblePreparedGenerationIds(adbPath, serial) {
+function visiblePreparedGenerationIds(snapshot) {
   return new Set(
     findResourcePrefixNodesInSnapshot(
-      createUiSnapshot(adbPath, serial),
+      snapshot,
       CHAT_PREPARED_GENERATION_PREFIX,
       { visibleOnly: true }
     ).map((node) => normalizeAndroidResourceId(node.resourceId))
@@ -4883,7 +4888,7 @@ async function runDocumentSessionFollowUpIteration(ctx, session, { promptSentine
   const logcatStartEpoch = readAndroidLogcatStartEpoch(adbPath, ctx.serial);
   const sentinelIds = [...new Set(session.fixtures[0].fixture.sentinelIds)].sort();
   const initial = await runDocumentSuccessIteration(ctx, session, { promptSentinel });
-  const previousGenerationIds = readVisiblePreparedGenerationIds(adbPath, ctx.serial);
+  const previousGenerationIds = visiblePreparedGenerationIds(createDocumentUiSnapshot(adbPath, ctx.serial));
   if (previousGenerationIds.size === 0) {
     throw new Error("The initial document turn did not expose prepared-generation evidence.");
   }
@@ -4900,7 +4905,7 @@ async function runDocumentSessionFollowUpIteration(ctx, session, { promptSentine
       adbPath,
       ctx.serial,
       previousGenerationIds,
-      { timeoutMs: 30_000 }
+      { timeoutMs: 30_000, createSnapshot: createDocumentUiSnapshot }
     );
     return null;
   });
@@ -4941,6 +4946,7 @@ async function runDocumentErrorIteration(ctx, session, { promptSentinel }) {
     await sendDocumentPromptImmediately(ctx, promptSentinel, session.promptControls);
     await waitForAnyNode(resolveAdbPath(), ctx.serial, expectedLabels, {
       timeoutMs: 30_000,
+      createSnapshot: createDocumentUiSnapshot,
       visibleOnly: true,
       matchMode: "fragment",
     });
@@ -5094,23 +5100,25 @@ async function sendDocumentPromptImmediately(ctx, promptSentinel, capturedContro
 
 async function stopDocumentGenerationIfActive(ctx) {
   const adbPath = resolveAdbPath();
-  const stopButton = findResourceIdInSnapshot(
-    createUiSnapshot(adbPath, ctx.serial),
-    CHAT_PRIMARY_STOP_RESOURCE_ID,
-    { visibleOnly: true }
+  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "stop-check");
+  const { match } = await waitForSnapshotMatch(
+    adbPath, ctx.serial, { timeoutMs: 10_000, createSnapshot: createDocumentUiSnapshot },
+    (snapshot) => findResourceIdInSnapshot(snapshot, CHAT_PRIMARY_STOP_RESOURCE_ID, { visibleOnly: true })
+      ?? findSettledDocumentCancellationSendAction(snapshot)
   );
-  if (!stopButton) {
-    return;
-  }
-  tapRequiredNode(adbPath, ctx.serial, stopButton, "post-evidence generation stop action");
+  if (!match) throw new Error("Document QA could not confirm the generation controls.");
+  if (isResourceId(match, CHAT_PRIMARY_SEND_RESOURCE_ID)) return;
+  tapRequiredNode(adbPath, ctx.serial, match, "post-evidence generation stop action");
+  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "stop-tapped");
   await waitForDocumentCancellationSettlement(adbPath, ctx.serial);
+  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "cancel-settled");
 }
 
 async function waitForDocumentCancellationSettlement(adbPath, serial) {
   const { match, snapshot } = await waitForSnapshotMatch(
     adbPath,
     serial,
-    { timeoutMs: 30_000 },
+    { timeoutMs: 30_000, createSnapshot: createDocumentUiSnapshot },
     findSettledDocumentCancellationSendAction
   );
   if (!match) {
@@ -5158,33 +5166,30 @@ async function resolveModelSelectorTapPoint(ctx) {
   return selector.bounds;
 }
 
-async function waitForPreparedDocumentAttachmentCount(adbPath, serial, expectedCount, options = {}) {
-  const { match, snapshot } = await waitForSnapshotMatch(
-    adbPath,
-    serial,
-    options,
-    (candidate) => {
-      const documentMarkers = candidate.nodes.filter((node) => {
-        const resourceId = normalizeAndroidResourceId(node.resourceId);
-        return resourceId.startsWith("chat-prepared-attachment-")
-          && resourceId.includes("-document-");
-      });
-      return documentMarkers.length === expectedCount ? { count: documentMarkers.length } : null;
-    }
-  );
-  if (!match) {
-    throw new Error(withUiSnapshotSummary(
-      snapshot,
-      `Expected ${expectedCount} prepared document attachment markers.`
-    ));
-  }
+function matchesPreparedDocumentTurn(snapshot, { previousGenerationIds, attachmentCount, sentinelIds }) {
+  // Adjacent fixtures can share sentinels. Require one new generation and
+  // all its attachment markers in the same observation.
+  const visible = { visibleOnly: true };
+  const nodes = findResourcePrefixNodesInSnapshot(snapshot, "chat-prepared-", visible)
+    .filter((node) => node.packageName === appPackageName);
+  const ids = nodes.map((node) => normalizeAndroidResourceId(node.resourceId));
+  const generations = ids.filter((id) => id.startsWith(CHAT_PREPARED_GENERATION_PREFIX));
+  if (generations.length !== 1 || previousGenerationIds.has(generations[0])) return false;
+  const documents = ids.filter((id) => id.startsWith(CHAT_PREPARED_ATTACHMENT_PREFIX)
+    && id.includes("-document-"));
+  return documents.length === attachmentCount && new Set(documents).size === attachmentCount
+    && documents.every((id) => {
+      const assistantId = id.slice(CHAT_PREPARED_ATTACHMENT_PREFIX.length, id.indexOf("-document-"));
+      return assistantId && generations[0].endsWith(`-${assistantId}`);
+    })
+    && sentinelIds.every((id) => ids.includes(`chat-prepared-document-sentinel-${id}`));
 }
 
 async function assertDocumentSentinelsStayAbsent(adbPath, serial, sentinelIds, options = {}) {
   const durationMs = options.durationMs ?? DOCUMENT_RACE_POST_CANCEL_HORIZON_MS;
   const pollIntervalMs = options.pollIntervalMs ?? DOCUMENT_RACE_SENTINEL_POLL_INTERVAL_MS;
   const now = options.now ?? Date.now;
-  const createSnapshot = options.createSnapshot ?? createUiSnapshot;
+  const createSnapshot = options.createSnapshot ?? createDocumentUiSnapshot;
   const wait = options.delayFn ?? delay;
   const reportFailure = options.reportFailure ?? ((reason) => {
     log(`Document QA stale-window failure: ${reason}.`);
@@ -5207,6 +5212,14 @@ async function assertDocumentSentinelsStayAbsent(adbPath, serial, sentinelIds, o
         reportFailure('stale_sentinel_detected');
         throw new Error("A stale document prompt sentinel reached a replacement chat context.");
       }
+    }
+    const panelVisible = findResourcePrefixNodesInSnapshot(
+      snapshot, "chat-qa-document-draft-count-", { visibleOnly: true }
+    ).some((node) => node.packageName === appPackageName
+      && /^chat-qa-document-draft-count-\d+$/.test(normalizeAndroidResourceId(node.resourceId)));
+    if (!panelVisible) {
+      reportFailure("evidence_surface_unavailable");
+      throw new Error("Document QA panel is no longer visible.");
     }
     const elapsedMs = Math.max(0, now() - startedAt);
     if (elapsedMs >= durationMs) {
@@ -5266,7 +5279,7 @@ function startAndroidDocumentSampler(adbPath, serial) {
       peakRssBytes = Math.max(peakRssBytes, rssBytes || 0);
       const probeStartedAt = Date.now();
       try {
-        const snapshot = createUiSnapshot(adbPath, serial);
+        const snapshot = createDocumentUiSnapshot(adbPath, serial);
         if (snapshot.nodes.length > 0) {
           uiProbeCount += 1;
           uiProbeMaxLatencyMs = Math.max(uiProbeMaxLatencyMs, Date.now() - probeStartedAt);
@@ -9455,6 +9468,24 @@ function dumpRetrievalUiHierarchy(adbPath, serial, options = {}) {
   return dumpUiHierarchy(adbPath, serial, { ...options, retrievalPoll: true });
 }
 
+function dumpDocumentUiHierarchy(adbPath, serial, options = {}) {
+  // During streaming the device can still own UiAutomation after a short
+  // host-side timeout. Let its idle wait finish before starting a new dump.
+  return dumpUiHierarchy(adbPath, serial, {
+    ...options, documentProbe: true, retrievalPoll: false, maxAttempts: 2,
+  });
+}
+
+function createDocumentUiSnapshot(adbPath, serial, options = {}) {
+  const snapshot = createUiSnapshot(adbPath, serial, {
+    ...options, dumpUiHierarchy: options.dumpUiHierarchy ?? dumpDocumentUiHierarchy,
+  });
+  if (!snapshot.nodes.some((node) => node.packageName === appPackageName && hasPositiveBounds(node.bounds))) {
+    throw new Error("Document QA could not observe the app.");
+  }
+  return snapshot;
+}
+
 function dumpUiHierarchy(adbPath, serial, options = {}) {
   const maxAttempts = options.maxAttempts ?? SCREENSHOT_CAPTURE_MAX_ATTEMPTS;
   const retryDelayMs = options.retryDelayMs ?? SCREENSHOT_CAPTURE_RETRY_DELAY_MS;
@@ -9465,7 +9496,7 @@ function dumpUiHierarchy(adbPath, serial, options = {}) {
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     // Native ranking can keep Android busy longer than a normal UI probe.
-    const commandTimeoutMs = options.retrievalPoll && timeouts > 0
+    const commandTimeoutMs = options.documentProbe || (options.retrievalPoll && timeouts > 0)
       ? ADB_COMMAND_TIMEOUT_MS : UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS;
     const { result, xml } = captureAndroidUiHierarchy(adbPath, serial, {
       spawnSync: runSpawnSync, commandTimeoutMs,
@@ -11907,6 +11938,7 @@ module.exports = {
   configureScenarioBuildEnvironment,
   collectCurrentQaBuildProvenance,
   buildDocumentFailureFields,
+  createDocumentUiSnapshot,
   createUiSnapshot,
   createBranchRegenerationBaseline,
   captureAndroidScreenshot,
@@ -11918,7 +11950,9 @@ module.exports = {
   clearFocusedTextInput,
   CLEAR_TEXT_INPUT_FALLBACK_TOTAL_TIMEOUT_MS,
   DEFAULT_CLEAR_TEXT_INPUT_MAX_DELETE_COUNT,
+  dumpDocumentUiHierarchy,
   dumpRetrievalUiHierarchy,
+  matchesPreparedDocumentTurn,
   dumpUiHierarchy,
   enterDocumentQaPickerDirectory,
   describeDocumentScenarioConsoleError,

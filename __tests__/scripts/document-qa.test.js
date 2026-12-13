@@ -20,8 +20,11 @@ const {
   assertDocumentSentinelsStayAbsent,
   buildDocumentFailureFields,
   buildScenarios,
+  createDocumentUiSnapshot,
   describeDocumentScenarioConsoleError,
+  dumpDocumentUiHierarchy,
   enterDocumentQaPickerDirectory,
+  matchesPreparedDocumentTurn,
   parseUiSnapshot,
   parseCliOptions,
   readAndroidProcessRssBytes,
@@ -147,6 +150,85 @@ describe('document Android scenario packs', () => {
     expect(allIds).not.toEqual(expect.arrayContaining(DOCUMENT_BENCHMARK_SCENARIOS));
   });
 
+  it('lets a busy document dump finish and retries a failed automation connection with a fresh stream', () => {
+    const xml = '<hierarchy><node resource-id="complete" /></hierarchy>';
+    const spawnSync = jest.fn()
+      .mockReturnValueOnce({ status: 1, stderr: 'java.lang.IllegalStateException: UiAutomation' })
+      .mockReturnValueOnce({ status: 0, stdout: xml });
+    const sleepSync = jest.fn();
+    expect(dumpDocumentUiHierarchy('adb', 'device-1', { spawnSync, sleepSync })).toBe(xml);
+    expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([
+      ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'],
+      ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'],
+    ]);
+    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([15_000, 15_000]);
+    expect(sleepSync).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { status: 0, stdout: '<hierarchy><node resource-id="stale" />' },
+    { status: 0, stdout: 'ERROR: could not get idle state.' },
+    { error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }), stdout: '<hierarchy></hierarchy>' },
+  ])('does not turn an unavailable document snapshot into a negative assertion %#', failure => {
+    const spawnSync = jest.fn(() => failure);
+    expect(() => dumpDocumentUiHierarchy('adb', 'device-1', { spawnSync, sleepSync: jest.fn() }))
+      .toThrow(/Failed to dump Android UI hierarchy/);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['', '<node package="other" bounds="[0,0][100,100]" />',
+    '<node package="com.github.tah10n.pocketai" bounds="[0,0][0,0]" />',
+  ])('rejects a snapshot without a visible application surface %#', node => {
+    expect(() => createDocumentUiSnapshot('adb', 'device-1', {
+      dumpUiHierarchy: () => `<hierarchy>${node}</hierarchy>`,
+    })).toThrow('Document QA could not observe the app.');
+  });
+
+  it('requires a fresh prepared generation, its own attachments and all sentinels in one snapshot', () => {
+    const generation = 'chat-prepared-generation-user1-assistant1';
+    const markers = [
+      generation, 'chat-prepared-attachment-assistant1-document-file1',
+      'chat-prepared-attachment-assistant1-document-file2',
+      'chat-prepared-document-sentinel-orchid-742', 'chat-prepared-document-sentinel-zebra-end-991',
+    ];
+    const read = ids => parseUiSnapshot(`<hierarchy>
+      <node package="com.github.tah10n.pocketai" bounds="[0,0][1080,2400]" />
+      ${ids.map(id => `<node package="com.github.tah10n.pocketai" resource-id="${id}" bounds="[0,0][1,1]" />`).join('')}
+    </hierarchy>`);
+    const expected = {
+      previousGenerationIds: new Set(['chat-prepared-generation-old-older']),
+      attachmentCount: 2, sentinelIds: ['orchid-742', 'zebra-end-991'],
+    };
+    expect(matchesPreparedDocumentTurn(read(markers), expected)).toBe(true);
+    expect(matchesPreparedDocumentTurn(read(markers.slice(0, -1)), expected)).toBe(false);
+    expect(matchesPreparedDocumentTurn(read(markers.filter((_, i) => i !== 3)), expected)).toBe(false);
+    expect(matchesPreparedDocumentTurn(read(markers.map(id => id.replace('assistant1-document-file2', 'other-document-file2'))), expected)).toBe(false);
+    expect(matchesPreparedDocumentTurn(read(markers.map(id => id.replace('file2', 'file1'))), expected)).toBe(false);
+    expect(matchesPreparedDocumentTurn(read([...markers, 'chat-prepared-generation-user2-assistant2']), expected)).toBe(false);
+    expected.previousGenerationIds.add(generation);
+    expect(matchesPreparedDocumentTurn(read(markers), expected)).toBe(false);
+  });
+
+  it.each(['bottom-tab-home', 'chat-message-input', 'chat-qa-document-draft-count-invalid'])(
+    'rejects a missing QA panel during the post-cancel window even with %s visible',
+    async id => {
+      const screen = resource => parseUiSnapshot(`<hierarchy>
+        <node package="com.github.tah10n.pocketai" bounds="[0,0][1080,2400]" />
+        <node package="com.github.tah10n.pocketai" resource-id="${resource}" bounds="[10,10][80,80]" />
+      </hierarchy>`);
+      const createSnapshot = jest.fn().mockReturnValueOnce(screen('chat-qa-document-draft-count-4'))
+        .mockReturnValue(screen(id));
+      const reportFailure = jest.fn();
+      let elapsed = 0;
+      await expect(assertDocumentSentinelsStayAbsent('adb', 'device-1', ['orchid-742'], {
+        createSnapshot, reportFailure, now: () => elapsed,
+        durationMs: 500, delayFn: async ms => { elapsed += ms; },
+      })).rejects.toThrow('Document QA panel is no longer visible.');
+      expect(createSnapshot).toHaveBeenCalledTimes(2);
+      expect(reportFailure).toHaveBeenCalledWith('evidence_surface_unavailable');
+    },
+  );
+
   it('rejects a stale document sentinel that arrives after the old five-second window', async () => {
     let elapsedMs = 0;
     const lateSentinelAtMs = 6_000;
@@ -154,6 +236,7 @@ describe('document Android scenario packs', () => {
     const createSnapshot = jest.fn(() => parseUiSnapshot(`
       <hierarchy>
         <node resource-id="" bounds="[0,0][1080,2400]" />
+        <node package="com.github.tah10n.pocketai" resource-id="chat-qa-document-draft-count-0" bounds="[1,1][2,2]" />
         ${elapsedMs >= lateSentinelAtMs
     ? `<node resource-id="chat-prepared-document-sentinel-${sentinelId}" bounds="[0,0][1,1]" />`
     : ''}

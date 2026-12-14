@@ -2358,6 +2358,38 @@ export class ModelCatalogService {
     return this.lastMemoryFitContext;
   }
 
+  // A manual companion change invalidates the old estimates for the whole picker.
+  // Resolve the new selection before a pending download can pass its RAM warning.
+  public reestimateSelection(model: ModelMetadata): ModelMetadata {
+    let context = this.getRememberedMemoryFitContext();
+    if (!context?.totalMemoryBytes) {
+      // A cached card can be actionable before the first catalog request completes.
+      try {
+        const totalMemoryBytes = DeviceInfo.getTotalMemorySync();
+        if (!Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0) return model;
+        context = { totalMemoryBytes, systemMemorySnapshot: null };
+      } catch {
+        return model;
+      }
+    }
+
+    if (!model.variants?.length) return this.withResolvedMemoryFit(model, context);
+    const enabledOverride = getModelLoadParametersForModel(model.id).mtpEnabled;
+    const forVariant = (variant: ModelVariant) => ({
+      ...model,
+      activeVariantId: variant.variantId,
+      resolvedFileName: variant.fileName,
+      speculativeDecoding: variant.speculativeDecoding,
+    });
+    const variants = attachMemoryFitToVariants(model.variants, context, {
+      resolveProjectorSizeBytes: variant => this.resolveActiveVariantProjectorMemoryFitSizeBytes(forVariant(variant)),
+      resolveSpeculativeDraftSizeBytes: variant => getSpeculativeDraftMemoryFitSizeBytes(forVariant(variant), {
+        enabledOverride,
+      }),
+    });
+    return this.withResolvedMemoryFit({ ...model, variants }, context);
+  }
+
   private resolveVariantProjectorMemoryFitSizeBytes(
     entries: HuggingFaceTreeEntry[],
     repoId: string,

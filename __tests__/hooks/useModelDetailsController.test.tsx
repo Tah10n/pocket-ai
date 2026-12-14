@@ -24,6 +24,7 @@ const mockOpenErrorReport = jest.fn();
 const mockOpenModelParameters = jest.fn();
 const mockCloseModelParameters = jest.fn();
 const mockGetCachedModel = jest.fn();
+const mockReestimateSelection = jest.fn((model: ModelMetadata) => model);
 const mockGetModelDetails = jest.fn();
 const mockGetModelCatalogErrorMessage = jest.fn((_: unknown) => 'catalog-error');
 const mockRegistryGetModel = jest.fn();
@@ -91,6 +92,7 @@ jest.mock('@/services/ModelCatalogService', () => ({
   getModelCatalogErrorMessage: (error: unknown) => mockGetModelCatalogErrorMessage(error),
   modelCatalogService: {
     getCachedModel: (modelId: string) => mockGetCachedModel(modelId),
+    reestimateSelection: (model: ModelMetadata) => mockReestimateSelection(model),
     getModelDetails: (modelId: string) => mockGetModelDetails(modelId),
   },
 }));
@@ -684,6 +686,9 @@ describe('useModelDetailsController', () => {
   });
 
   it('lets the user revise a projector choice before starting a download', async () => {
+    mockReestimateSelection
+      .mockImplementationOnce(model => ({ ...model, fitsInRam: false, memoryFitDecision: 'likely_oom' }))
+      .mockImplementationOnce(model => ({ ...model, fitsInRam: true, memoryFitDecision: 'fits_low_confidence' }));
     const model = buildModel({
       lifecycleStatus: LifecycleStatus.AVAILABLE,
       downloadProgress: 0,
@@ -712,8 +717,50 @@ describe('useModelDetailsController', () => {
       act(() => getCurrentValue()?.handleSelectProjector(id));
       expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(false);
       expect(getCurrentValue()?.displayModel?.selectedProjectorId).toBe(id);
+      expect(mockReestimateSelection).toHaveBeenLastCalledWith(expect.objectContaining({
+        selectedProjectorId: id, fitsInRam: null, memoryFitDecision: undefined,
+      }));
+      expect(getCurrentValue()?.displayModel?.memoryFitDecision).toBe(
+        fileName === 'mmproj-a.gguf' ? 'likely_oom' : 'fits_low_confidence',
+      );
       expect(jest.requireMock('../../src/utils/modelDownloadFlow').startModelDownloadFlow).not.toHaveBeenCalled();
     }
+  });
+
+  it.each(['same', 'removed', 'failed'] as const)('keeps a compatible manual choice on a late details response (%s)', async state => {
+    const delayed = createDeferred<ModelMetadata>();
+    const model = buildModel({
+      lifecycleStatus: LifecycleStatus.AVAILABLE, downloadProgress: 0, chatModalities: ['text', 'vision'],
+      projectorCandidates: ['mmproj-a.gguf', 'mmproj-b.gguf'].map(fileName => ({
+        id: getCanonicalProjectorId(fileName), fileName, ownerModelId: 'org/model', repoId: 'org/model',
+        downloadUrl: `https://huggingface.co/org/model/resolve/main/${fileName}`,
+        size: 200_000_000, lifecycleStatus: 'available', matchStatus: 'ambiguous',
+      })),
+    });
+    mockGetCachedModel.mockReturnValue(model);
+    mockGetModelDetails.mockReturnValue(delayed.promise);
+    const { getCurrentValue } = renderHookHarness();
+    const id = getCanonicalProjectorId('mmproj-b.gguf');
+    act(() => getCurrentValue()?.openProjectorChoice());
+    act(() => getCurrentValue()?.handleSelectProjector(id));
+    expect(getCurrentValue()?.displayModel?.selectedProjectorId).toBe(id);
+    await act(async () => {
+      if (state === 'failed') delayed.reject(new Error('offline'));
+      else delayed.resolve({
+        ...model, description: 'Fresh metadata',
+        projectorCandidates: state === 'removed' ? [] : model.projectorCandidates?.map(file => ({
+          ...file, size: 900_000_000,
+        })),
+      });
+    });
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+    const refreshed = getCurrentValue()?.displayModel;
+    if (state !== 'failed') expect(refreshed?.description).toBe('Fresh metadata');
+    if (state === 'same') {
+      expect(refreshed?.projectorCandidates?.find(file => file.id === id)?.size).toBe(900_000_000);
+    }
+    expect(refreshed?.selectedProjectorId).toBe(state === 'removed' ? undefined : id);
+    expect(jest.requireMock('../../src/utils/modelDownloadFlow').startModelDownloadFlow).not.toHaveBeenCalled();
   });
 
   it.each(['close', 'replace', 'navigate', 'unmount', 'repeat'])(
@@ -761,6 +808,9 @@ describe('useModelDetailsController', () => {
   );
 
   it('continues a pending download after choosing a projector from the details choice sheet', async () => {
+    mockReestimateSelection.mockImplementationOnce(model => ({
+      ...model, fitsInRam: false, memoryFitDecision: 'likely_oom',
+    }));
     const selectedProjectorId = getCanonicalProjectorId('mmproj-b.gguf');
     const ambiguousVisionModel = buildModel({
       lifecycleStatus: LifecycleStatus.AVAILABLE,
@@ -817,10 +867,13 @@ describe('useModelDetailsController', () => {
     });
 
     expect(startModelDownloadFlow).toHaveBeenCalledTimes(2);
+    expect(getCurrentValue()?.displayModel?.memoryFitDecision).toBe('likely_oom');
     expect(startModelDownloadFlow).toHaveBeenLastCalledWith(expect.objectContaining({
       model: expect.objectContaining({
         id: 'org/model',
         selectedProjectorId,
+        fitsInRam: false,
+        memoryFitDecision: 'likely_oom',
         projectorCandidates: expect.arrayContaining([
           expect.objectContaining({
             id: selectedProjectorId,

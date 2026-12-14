@@ -10,6 +10,7 @@ import { buildProjectorArtifactId } from '../../src/utils/modelProjectors';
 import { registry } from '../../src/services/LocalStorageRegistry';
 
 let mockLastFlashListProps: any = null;
+const mockReestimateSelection = jest.fn((model: ModelMetadata) => model);
 let mockNativeScrollOffset = 0;
 let mockListHeaderHeight = 0;
 const mockScrollToOffset = jest.fn();
@@ -291,6 +292,12 @@ jest.mock('@/hooks/useModelActions', () => ({
 
 jest.mock('@/hooks/useModelsCatalogData', () => ({
   useModelsCatalogData: jest.fn(),
+}));
+
+jest.mock('@/services/ModelCatalogService', () => ({
+  modelCatalogService: {
+    reestimateSelection: (model: ModelMetadata) => mockReestimateSelection(model),
+  },
 }));
 
 jest.mock('@/services/LocalStorageRegistry', () => ({
@@ -1222,6 +1229,9 @@ describe('ModelsList', () => {
   });
 
   it('opens projector choice from the list download flow and resumes download after selection', async () => {
+    mockReestimateSelection.mockImplementationOnce(model => ({
+      ...model, fitsInRam: false, memoryFitDecision: 'likely_oom',
+    }));
     const handleLoadMore = jest.fn();
     const firstProjector = createProjectorCandidate('projector-a', 'mmproj-a.gguf');
     const secondProjector = createProjectorCandidate('projector-b', 'mmproj-b.gguf');
@@ -1263,10 +1273,15 @@ describe('ModelsList', () => {
       choose(firstProjector.id);
     });
     expect(mockHandleDownload).toHaveBeenCalledTimes(1);
+    expect(mockReestimateSelection).toHaveBeenCalledWith(expect.objectContaining({
+      selectedProjectorId: secondProjectorId, fitsInRam: null, memoryFitDecision: undefined,
+    }));
 
     expect(mockHandleDownload).toHaveBeenCalledWith(expect.objectContaining({
       id: model.id,
       selectedProjectorId: secondProjectorId,
+      fitsInRam: false,
+      memoryFitDecision: 'likely_oom',
       projectorCandidates: [
         expect.objectContaining({ id: firstProjectorId }),
         expect.objectContaining({
@@ -1279,7 +1294,39 @@ describe('ModelsList', () => {
     expect(mockLastProjectorChoiceSheetProps.visible).toBe(false);
   });
 
+  it('keeps the fresh size for a known projector and local file state when resuming from the catalog', () => {
+    const small = createProjectorCandidate('small', 'mmproj-small.gguf');
+    const large = { ...createProjectorCandidate('large', 'mmproj-large.gguf'), size: 9_000_000_000 };
+    const model = createModel({ chatModalities: ['text', 'vision'], projectorCandidates: [small, large] });
+    mockRegistryModel = {
+      ...model,
+      lifecycleStatus: LifecycleStatus.DOWNLOADED,
+      localPath: 'models/model.Q4_K_M.gguf',
+      projectorCandidates: [small, { ...large, size: null }],
+    };
+    mockUseModelsCatalogData.mockReturnValue({ ...createCatalogData(null, jest.fn()), models: [model] } as any);
+    render(<ModelsList activeTab="all" searchQuery="vision" />);
+    act(() => { mockUseModelActionsInput.openProjectorChoice(model); });
+    const selectedProjectorId = getCanonicalProjectorId(large);
+    act(() => { mockLastProjectorChoiceSheetProps.onSelectProjector(selectedProjectorId); });
+
+    const expected = expect.objectContaining({
+      selectedProjectorId,
+      localPath: mockRegistryModel.localPath,
+      projectorCandidates: expect.arrayContaining([
+        expect.objectContaining({ id: selectedProjectorId, size: large.size }),
+      ]),
+    });
+    expect(mockReestimateSelection).toHaveBeenCalledWith(expected);
+    expect(mockRegistryUpdateModel).toHaveBeenCalledTimes(1);
+    expect(mockRegistryUpdateModel).toHaveBeenCalledWith(expected);
+    expect(mockHandleDownload).toHaveBeenCalledWith(expected);
+  });
+
   it('uses the selected projector from the sheet when the registry has stale projector metadata', async () => {
+    mockReestimateSelection.mockImplementationOnce(model => ({
+      ...model, fitsInRam: false, memoryFitDecision: 'likely_oom',
+    }));
     const handleLoadMore = jest.fn();
     const firstProjector = createProjectorCandidate('projector-a', 'mmproj-a.gguf');
     const secondProjector = createProjectorCandidate('projector-b', 'mmproj-b.gguf');
@@ -1313,6 +1360,8 @@ describe('ModelsList', () => {
       lifecycleStatus: LifecycleStatus.DOWNLOADED,
       localPath: 'models/model.Q4_K_M.gguf',
       selectedProjectorId: secondProjectorId,
+      fitsInRam: false,
+      memoryFitDecision: 'likely_oom',
       projectorCandidates: [
         expect.objectContaining({ id: firstProjectorId }),
         expect.objectContaining({ id: secondProjectorId, matchStatus: 'user_selected' }),
@@ -1321,6 +1370,7 @@ describe('ModelsList', () => {
     expect(mockHandleDownload).toHaveBeenCalledWith(expect.objectContaining({
       lifecycleStatus: LifecycleStatus.DOWNLOADED,
       selectedProjectorId: secondProjectorId,
+      memoryFitDecision: 'likely_oom',
     }));
   });
 

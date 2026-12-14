@@ -81,7 +81,7 @@ import { type ModelsCatalogTab } from '@/store/modelsCatalogTabs';
 import { useTranslation } from 'react-i18next';
 import { useModelsCatalogData } from '@/hooks/useModelsCatalogData';
 import { useModelActions } from '@/hooks/useModelActions';
-import { useProjectorChoice } from '@/hooks/useProjectorChoice';
+import { commitProjectorChoice, useProjectorChoice } from '@/hooks/useProjectorChoice';
 import type { AndroidBlurTargetRef } from '@/utils/androidBlur';
 import {
   MODEL_CATALOG_FILTER_TOP_OFFSET,
@@ -897,29 +897,34 @@ export const ModelsList = ({
 
     closeProjectorChoice();
     const persistedModel = registry.getModel(projectorChoiceModel.id);
-    let nextModel = selection.model;
+    let selectedModel = selection.model;
     if (persistedModel) {
-      const persistedSelection = projectorArtifactService.selectProjector(projectorChoiceModel.id, projectorId);
-      const persistedAfterSelection = registry.getModel(projectorChoiceModel.id);
+      const persistedSelection = projectorArtifactService.selectProjectorForModel(persistedModel, projectorId);
+      const persistedAfterSelection = persistedSelection.model;
       const persistedAfterCandidates = persistedAfterSelection
         ? getEffectiveActiveVariantProjectorCandidates(persistedAfterSelection)
         : [];
       if (
-        persistedSelection.status !== 'failed'
+        persistedSelection.resolution.status !== 'failed'
         && persistedAfterSelection
         && getEffectiveActiveVariantSelectedProjectorId(
           persistedAfterSelection,
           persistedAfterCandidates,
         ) === projectorId
       ) {
-        nextModel = persistedAfterSelection;
+        // A local candidate may still have an unknown size even with the same
+        // canonical ID. Merge its download state into the fresh catalog files.
+        selectedModel = mergeModelWithRuntimeState(selection.model, {
+          activeModelId: engineState.activeModelId,
+          localModel: persistedAfterSelection,
+        });
       } else {
         const selectionCandidates = getEffectiveActiveVariantProjectorCandidates(selection.model);
         const selectionProjectorId = getEffectiveActiveVariantSelectedProjectorId(
           selection.model,
           selectionCandidates,
         );
-        const mergedPersistedModel = applyEffectiveProjectorState({
+        selectedModel = applyEffectiveProjectorState({
           ...selection.model,
           ...persistedModel,
           activeVariantId: selection.model.activeVariantId ?? persistedModel.activeVariantId,
@@ -934,17 +939,16 @@ export const ModelsList = ({
           projectorCandidates: selectionCandidates,
           selectedProjectorId: selectionProjectorId,
         });
-        registry.updateModel(mergedPersistedModel);
-        nextModel = registry.getModel(projectorChoiceModel.id) ?? mergedPersistedModel;
       }
     }
 
+    const nextModel = commitProjectorChoice(projectorChoiceModel, selectedModel, persistedModel);
     setProjectorSelectionOverrides((current) => ({
       ...current,
       [projectorChoiceModel.id]: nextModel,
     }));
     handleDownload(nextModel);
-  }, [closeProjectorChoice, handleDownload, isCurrentProjectorChoice, projectorChoiceModel, t]);
+  }, [closeProjectorChoice, engineState.activeModelId, handleDownload, isCurrentProjectorChoice, projectorChoiceModel, t]);
 
   useEffect(() => {
     if (activeTab !== 'all') {

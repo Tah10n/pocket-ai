@@ -1,6 +1,9 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { registry } from '../services/LocalStorageRegistry';
+import { modelCatalogService } from '../services/ModelCatalogService';
 import type { ModelDownloadRequestOptions } from '../types/downloads';
 import type { ModelMetadata } from '../types/models';
+import { clearProjectorScopedMemoryFit, shouldClearProjectorScopedMemoryFit } from '../utils/projectorMemoryFitInvalidation';
 
 type PendingDownload = { downloadOptions?: ModelDownloadRequestOptions };
 type ProjectorChoice = {
@@ -8,6 +11,22 @@ type ProjectorChoice = {
   model: ModelMetadata;
   pendingDownload?: PendingDownload;
 };
+
+// Merge local file state first. Persist and resume with the very same estimate
+// shown on the card, without exposing an intermediate stale selection.
+export function commitProjectorChoice(
+  source: ModelMetadata,
+  selected: ModelMetadata,
+  persisted: ModelMetadata | undefined,
+): ModelMetadata {
+  const changed = shouldClearProjectorScopedMemoryFit(source, selected)
+    || (persisted && shouldClearProjectorScopedMemoryFit(persisted, selected));
+  const next = changed
+    ? modelCatalogService.reestimateSelection(clearProjectorScopedMemoryFit(selected))
+    : selected;
+  if (persisted) registry.updateModel(next);
+  return next;
+}
 
 export function useProjectorChoice(screen: string, variant?: string | null) {
   const scope = useMemo(() => ({ screen, variant }), [screen, variant]);

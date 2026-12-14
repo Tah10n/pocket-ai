@@ -336,6 +336,7 @@ jest.mock('../../src/services/ModelCatalogService', () => ({
   getModelCatalogErrorMessage: jest.fn(() => 'Could not load'),
   modelCatalogService: {
     getCachedModel: jest.fn(() => mockDetailModel),
+    reestimateSelection: jest.fn((model: ModelMetadata) => model),
     getModelDetails: jest.fn().mockResolvedValue(mockDetailModel),
     refreshModelMetadata: jest.fn().mockResolvedValue(mockDetailModel),
   },
@@ -1566,7 +1567,7 @@ describe('ModelDetailsScreen', () => {
     expect(screen.getByText('Meta')).toBeTruthy();
   });
 
-  it('continues the details download after choosing a projector for an ambiguous vision model', async () => {
+  it.each([true, false])('checks the new RAM estimate before continuing a projector download (fits %s)', async fits => {
     const selectedProjectorId = buildProjectorArtifactId({
       repoId: 'org/model',
       hfRevision: 'main',
@@ -1600,6 +1601,9 @@ describe('ModelDetailsScreen', () => {
     const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
     modelCatalogService.getCachedModel.mockReturnValue(ambiguousVisionModel);
     modelCatalogService.getModelDetails.mockResolvedValue(ambiguousVisionModel);
+    modelCatalogService.reestimateSelection.mockImplementationOnce((model: ModelMetadata) => ({
+      ...model, fitsInRam: fits, memoryFitDecision: fits ? 'fits_low_confidence' : 'likely_oom',
+    }));
 
     const screen = render(<ModelDetailsScreen />);
 
@@ -1623,8 +1627,23 @@ describe('ModelDetailsScreen', () => {
       await Promise.resolve();
     });
 
+    expect(modelCatalogService.reestimateSelection).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedProjectorId, fitsInRam: null }),
+    );
+    if (!fits) {
+      expect(mockStartDownload).not.toHaveBeenCalled();
+      expect(alertSpy).toHaveBeenCalledWith(
+        'models.memoryWarningTitle',
+        'models.downloadMemoryWarningMessage',
+        expect.arrayContaining([expect.objectContaining({ text: 'models.downloadAnyway' })]),
+      );
+      const buttons = alertSpy.mock.calls.at(-1)?.[2];
+      await act(async () => { buttons?.[1]?.onPress?.(); });
+    }
+    expect(mockStartDownload).toHaveBeenCalledTimes(1);
     expect(mockStartDownload).toHaveBeenCalledWith(expect.objectContaining({
       id: 'org/model',
+      fitsInRam: fits,
       selectedProjectorId,
       projectorCandidates: expect.arrayContaining([
         expect.objectContaining({

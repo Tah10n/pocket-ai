@@ -43,6 +43,7 @@ jest.mock('expo-file-system/legacy', () => ({
 
 jest.mock('react-native-device-info', () => ({
   getTotalMemory: jest.fn(),
+  getTotalMemorySync: jest.fn(),
   getFreeDiskStorage: jest.fn(),
 }));
 
@@ -221,6 +222,7 @@ describe('ModelCatalogService', () => {
     mockedRegistry.getModel.mockReturnValue(undefined);
     (hardwareListenerService.getCurrentStatus as jest.Mock).mockReturnValue({ isConnected: true });
     (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8 * 1024 * 1024 * 1024);
+    (DeviceInfo.getTotalMemorySync as jest.Mock).mockReset().mockReturnValue(-1);
     (DeviceInfo.getFreeDiskStorage as jest.Mock).mockResolvedValue(50 * 1024 * 1024 * 1024);
     (getSystemMemorySnapshot as jest.Mock).mockResolvedValue(null);
   });
@@ -1245,6 +1247,66 @@ describe('ModelCatalogService', () => {
     expect(model.sha256).toBe(localModel.sha256);
 
     service.dispose();
+  });
+
+  it('recomputes each file after a projector choice without losing the active RAM warning', () => {
+    const service = new ModelCatalogService();
+    try {
+      const id = 'org/vision';
+      const fileName = 'mmproj-F16.gguf';
+      const model: ModelMetadata = {
+        ...makeLocalModel(id),
+        size: 38_576_714_432,
+        localPath: undefined,
+        lifecycleStatus: LifecycleStatus.AVAILABLE,
+        downloadProgress: 0,
+        fitsInRam: null,
+        chatModalities: ['text', 'vision'],
+        activeVariantId: 'large.gguf',
+        resolvedFileName: 'large.gguf',
+        variants: [
+          { variantId: 'large.gguf', fileName: 'large.gguf', quantizationLabel: 'Q4_K_M', size: 38_576_714_432 },
+          { variantId: 'small.gguf', fileName: 'small.gguf', quantizationLabel: 'Q2_K', size: 1_000_000_000 },
+        ],
+        selectedProjectorId: 'f16',
+        projectorCandidates: [{
+          id: 'f16', repoId: id, ownerModelId: id, fileName,
+          size: 899_000_000, matchStatus: 'user_selected', lifecycleStatus: 'available',
+          downloadUrl: 'https://huggingface.co/org/vision/resolve/main/mmproj-F16.gguf',
+        }],
+      };
+      expect(service.reestimateSelection(model)).toBe(model);
+      (DeviceInfo.getTotalMemorySync as jest.Mock).mockReturnValue(8_000_000_000);
+      const result = service.reestimateSelection(model);
+      expect(result).toMatchObject({ fitsInRam: false, memoryFitDecision: 'likely_oom' });
+      expect(result.variants?.[0].ramFit).toBe('likely_oom');
+      expect(result.variants?.[1].ramFit).toMatch(/^fits_/);
+      const smaller = { ...model, activeVariantId: 'small.gguf', resolvedFileName: 'small.gguf', size: 1_000_000_000 };
+      expect(service.reestimateSelection(smaller).fitsInRam).toBe(true);
+      const withLargerProjector = service.reestimateSelection({
+        ...smaller,
+        projectorCandidates: model.projectorCandidates?.map(file => ({ ...file, size: 9_000_000_000 })),
+      });
+      expect(withLargerProjector.memoryFitDecision).toBe('likely_oom');
+      expect(withLargerProjector.variants?.[1].ramFit).toBe('likely_oom');
+      expect(model.memoryFitDecision).toBeUndefined();
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('uses known device memory to assess a new selection without another native call', async () => {
+    const service = new ModelCatalogService();
+    try {
+      (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8_000_000_000);
+      await service.getLocalModels();
+      expect(service.reestimateSelection({
+        ...makeLocalModel('org/vision'), size: 38_576_714_432, fitsInRam: null,
+      }).memoryFitDecision).toBe('likely_oom');
+      expect(DeviceInfo.getTotalMemorySync).not.toHaveBeenCalled();
+    } finally {
+      service.dispose();
+    }
   });
 
   it('does not preemptively warn on borderline GGUF models when only summary metadata is available', async () => {
@@ -4609,7 +4671,7 @@ describe('ModelCatalogService', () => {
     };
     const makeTreePage = (
       nextCursor: string | null,
-      entries: Array<Record<string, unknown>>,
+      entries: Record<string, unknown>[],
     ) => Promise.resolve({
       ok: true,
       status: 200,
@@ -4713,7 +4775,7 @@ describe('ModelCatalogService', () => {
     };
     const makeTreePage = (
       nextCursor: string | null,
-      entries: Array<Record<string, unknown>>,
+      entries: Record<string, unknown>[],
     ) => Promise.resolve({
       ok: true,
       status: 200,
@@ -5150,7 +5212,7 @@ describe('ModelCatalogService', () => {
   it('keeps full-tree probes paginating past lookahead fallback limits', async () => {
     global.fetch = jest.fn((input: RequestInfo | URL) => {
       const url = String(input);
-      const makePage = (cursor: string | null, entries: Array<{ path: string; size?: number }>) => Promise.resolve({
+      const makePage = (cursor: string | null, entries: { path: string; size?: number }[]) => Promise.resolve({
         ok: true,
         status: 200,
         headers: {
@@ -5222,7 +5284,7 @@ describe('ModelCatalogService', () => {
     const cachedModelSpy = jest.spyOn(modelCatalogService, 'getCachedModel').mockImplementation((requestedModelId) => (
       requestedModelId === modelId ? cachedModel : null
     ));
-    const makePage = (cursor: string | null, entries: Array<{ path: string; size?: number }>) => Promise.resolve({
+    const makePage = (cursor: string | null, entries: { path: string; size?: number }[]) => Promise.resolve({
       ok: true,
       status: 200,
       headers: {

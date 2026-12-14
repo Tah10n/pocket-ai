@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { useLLMEngine } from '@/hooks/useLLMEngine';
 import { useModelParametersSheetController } from '@/hooks/useModelParametersSheetController';
 import { useModelDownload } from '@/hooks/useModelDownload';
-import { useProjectorChoice } from '@/hooks/useProjectorChoice';
+import { commitProjectorChoice, useProjectorChoice } from '@/hooks/useProjectorChoice';
 import { useModelRegistryRevision } from '@/hooks/useModelRegistryRevision';
 import { useErrorReportSheetController, type ErrorReportContext } from '@/hooks/useErrorReportSheetController';
 import { useDownloadStore } from '@/store/downloadStore';
@@ -34,7 +34,6 @@ import { handleModelLoadMemoryPolicyError, promptModelLoadMemoryPolicyIfNeeded }
 import { startModelDownloadFlow } from '../utils/modelDownloadFlow';
 import { shouldDownloadProjectorOnSelection } from '../utils/modelProjectors';
 import { mergeModelWithRuntimeState } from '../utils/modelRuntimeState';
-import { clearProjectorScopedMemoryFit, shouldClearProjectorScopedMemoryFit } from '../utils/projectorMemoryFitInvalidation';
 import { applyModelVariantSelection, canSelectModelVariant } from '../utils/modelVariants';
 import { getChatCatalogModel } from '../utils/chatCatalog';
 import { clearModelProjectorLocalState, selectModelProjectorLifecycleState } from '../store/modelsStore';
@@ -175,6 +174,18 @@ function getSelectedProjector(model: ModelMetadata) {
   return candidates.find((projector) => projector.id === selectedProjectorId);
 }
 
+function retainChoiceOnRefresh(fresh: ModelMetadata, current: ModelMetadata | null) {
+  if (current?.id !== fresh.id || current.resolvedFileName !== fresh.resolvedFileName) return fresh;
+  const chosen = getSelectedProjector(current);
+  if (chosen?.matchStatus !== 'user_selected' || getSelectedProjector(fresh)?.matchStatus === 'user_selected') {
+    return fresh;
+  }
+  // A choice made on the cached card must still be valid in the new file
+  // inventory. Reapply its ID, never the cached size or download URL.
+  const { model } = projectorArtifactService.selectProjectorForModel(fresh, chosen.id);
+  return model ? modelCatalogService.reestimateSelection(model) : fresh;
+}
+
 function isDownloadedProjector(projector: ReturnType<typeof getSelectedProjector>): boolean {
   return projector?.lifecycleStatus === 'downloaded' || projector?.lifecycleStatus === 'active';
 }
@@ -296,7 +307,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
         setModel((current) => {
           const selectedVariantId = selectedVariantIdRef.current;
           if (!selectedVariantId || current?.id !== resolvedModel.id) {
-            return resolvedModel;
+            return retainChoiceOnRefresh(resolvedModel, current);
           }
 
           const variantsById = new Map((resolvedModel.variants ?? []).map((variant) => [variant.variantId, variant]));
@@ -308,13 +319,14 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
           const variants = Array.from(variantsById.values());
 
           if (!variants.some((variant) => variant.variantId === selectedVariantId)) {
-            return resolvedModel;
+            return retainChoiceOnRefresh(resolvedModel, current);
           }
 
-          return applyVariantSelectionIfAllowed({
+          const refreshed = applyVariantSelectionIfAllowed({
             ...resolvedModel,
             variants,
           }, selectedVariantId);
+          return retainChoiceOnRefresh(refreshed, current);
         });
       })
       .catch((error) => {
@@ -323,7 +335,9 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
         }
 
         setErrorMessage(getModelCatalogErrorMessage(error));
-        setModel(modelCatalogService.getCachedModel(modelId));
+        setModel(current => current?.id === modelId && getSelectedProjector(current)?.matchStatus === 'user_selected'
+          ? current
+          : modelCatalogService.getCachedModel(modelId));
       })
       .finally(() => {
         if (!cancelled) {
@@ -612,9 +626,9 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
     const persistedModelBeforeSelection = registry.getModel(sourceModel.id);
     let persistedModelAfterSelection: ModelMetadata | undefined;
     if (persistedModelBeforeSelection) {
-      const persistedSelection = projectorArtifactService.selectProjector(sourceModel.id, projectorId);
-      const selectedPersistedModel = registry.getModel(sourceModel.id);
-      persistedModelAfterSelection = persistedSelection.status === 'user_selected'
+      const persistedSelection = projectorArtifactService.selectProjectorForModel(persistedModelBeforeSelection, projectorId);
+      const selectedPersistedModel = persistedSelection.model;
+      persistedModelAfterSelection = persistedSelection.resolution.status === 'user_selected'
         && selectedPersistedModel?.selectedProjectorId === projectorId
         ? selectedPersistedModel
         : persistedModelBeforeSelection;
@@ -634,16 +648,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
         : selection.model,
       selection.model,
     ));
-    const selectedProjectorChangedForMemoryFit = shouldClearProjectorScopedMemoryFit(sourceModel, nextModelWithRuntimeState)
-      || (persistedModelBeforeSelection
-        ? shouldClearProjectorScopedMemoryFit(persistedModelBeforeSelection, nextModelWithRuntimeState)
-        : false);
-    const nextModel = selectedProjectorChangedForMemoryFit
-      ? clearProjectorScopedMemoryFit(nextModelWithRuntimeState)
-      : nextModelWithRuntimeState;
-    if (persistedModelBeforeSelection) {
-      registry.updateModel(nextModel);
-    }
+    const nextModel = commitProjectorChoice(sourceModel, nextModelWithRuntimeState, persistedModelBeforeSelection);
 
     setModel((current) => (current?.id === sourceModel.id ? { ...current, ...nextModel } : current));
     setRuntimeRevision((current) => current + 1);

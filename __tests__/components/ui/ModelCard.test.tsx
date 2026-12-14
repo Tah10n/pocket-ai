@@ -276,6 +276,20 @@ describe('ModelCard', () => {
     expect(screen.getByText('models.reasoning.badge')).toBeTruthy();
   });
 
+  it.each([
+    [LifecycleStatus.DOWNLOADED, ModelAccessState.AUTH_REQUIRED, 'models.load'],
+    [LifecycleStatus.ACTIVE, ModelAccessState.ACCESS_DENIED, 'models.chat'],
+  ] as const)('keeps remote access warnings off local model cards (%s)', (lifecycleStatus, accessState, action) => {
+    const screen = render(
+      <ModelCard {...buildModelCardHandlers()} isActive={lifecycleStatus === LifecycleStatus.ACTIVE}
+        model={{ ...buildModel(accessState), lifecycleStatus, localPath: 'base.gguf', downloadProgress: 1 }} />,
+    );
+    expect(screen.getByText(action)).toBeTruthy();
+    expect(screen.queryByText('models.requiresToken')).toBeNull();
+    expect(screen.queryByText('models.accessDenied')).toBeNull();
+    expect(screen.queryByText('models.setToken')).toBeNull();
+  });
+
   it('renders a token CTA for auth-required models', () => {
     const onConfigureToken = jest.fn();
     const onOpenDetails = jest.fn();

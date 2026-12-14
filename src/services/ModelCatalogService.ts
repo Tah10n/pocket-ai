@@ -4557,6 +4557,23 @@ export class ModelCatalogService {
       return this.withResolvedMemoryFit(sanitized, memoryFitContext);
     }
 
+    // Anonymous snapshots of restricted repositories have no file metadata.
+    // Their placeholder URL must never replace a downloaded file's identity:
+    // doing so detaches its adapters and invalidates native receipts on restart.
+    const redacted = remoteModel.accessState === ModelAccessState.AUTH_REQUIRED
+      && !remoteModel.resolvedFileName && !remoteModel.hfRevision && !remoteModel.activeVariantId
+      && !remoteModel.sha256 && remoteModel.size === null && !remoteModel.variants?.length
+      && remoteModel.downloadUrl === buildHuggingFaceResolveUrl(remoteModel.id, 'model.gguf', undefined);
+    if (redacted && localModel.localPath
+      && (localModel.lifecycleStatus === LifecycleStatus.DOWNLOADED
+        || localModel.lifecycleStatus === LifecycleStatus.ACTIVE)) {
+      return this.withResolvedMemoryFit({
+        ...localModel,
+        accessState: remoteModel.accessState,
+        isGated: remoteModel.isGated || localModel.isGated,
+      }, memoryFitContext);
+    }
+
     remoteModel = applyModelVariantSelectionIfAvailable(remoteModel, localModel, {
       // Catalog merges must remain conservative: if a fresh catalog payload selects a
       // same-size different file and the previous local record has no explicit

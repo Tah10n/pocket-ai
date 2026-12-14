@@ -227,6 +227,69 @@ describe('ModelCatalogService', () => {
     (getSystemMemorySnapshot as jest.Mock).mockResolvedValue(null);
   });
 
+  it.each([
+    { status: 401, alias: false }, { status: 403, alias: false },
+    { status: 401, alias: true }, { status: 403, alias: true },
+  ])('keeps the installed adapter bound across repeated redacted details ($status, alias $alias)', async ({ status, alias }) => {
+    const id = `org/limited-${status}`;
+    const fileName = 'base-Q8_0.gguf';
+    // Cover both a normal download and an aliased local fixture with a pinned upstream URL.
+    const base = normalizePersistedModelMetadata({
+      ...makeLocalModel(id),
+      resolvedFileName: fileName,
+      activeVariantId: alias ? undefined : fileName,
+      downloadUrl: `https://huggingface.co/${alias ? 'org/upstream' : id}/resolve/pinned/${fileName}?download=true`,
+      hfRevision: alias ? undefined : 'pinned',
+      sha256: LOCAL_SHA256,
+      metadataTrust: 'verified_local',
+      downloadIntegrity: { kind: 'sha256', sha256: LOCAL_SHA256, sizeBytes: 1024, checkedAt: 1 },
+    });
+    const withAdapter = bindManagedCompanion(base, {
+      kind: 'lora_adapter', downloadUrl: 'https://example.test/adapter.gguf', sizeBytes: 100,
+    });
+    let persisted = normalizePersistedModelMetadata({
+      ...withAdapter,
+      artifacts: withAdapter.artifacts?.map(artifact => artifact.kind === 'lora_adapter' ? {
+        ...artifact, localPath: 'adapter.gguf', installState: 'installed' as const,
+      } : artifact),
+    });
+    const original = getCompanionBindingIdentity(persisted);
+    mockedRegistry.getModel.mockImplementation(modelId => modelId === id ? persisted : undefined);
+    mockedRegistry.getModels.mockImplementation(() => [persisted]);
+    mockedRegistry.updateModel.mockImplementation(updated => { persisted = normalizePersistedModelMetadata(updated); });
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => ({
+      ok: false, status: String(url).endsWith('README.md') ? 404 : status,
+      text: async () => '', json: async () => ({}),
+    })) as jest.Mock;
+    try {
+      for (let launch = 0; launch < 2; launch += 1) {
+        const service = new ModelCatalogService();
+        try {
+          await service.getLocalModels();
+          const details = await service.getModelDetails(id);
+          expect(details.accessState).toBe(ModelAccessState.AUTH_REQUIRED);
+          const runtime = mergeModelWithRuntimeState(details, { localModel: persisted, activeModelId: id });
+          for (const entry of [persisted, details, runtime, service.getCachedModel(id)!]) {
+            expect(getCompanionBindingIdentity(entry)).toBe(original);
+            expect(entry.downloadIntegrity).toEqual(base.downloadIntegrity);
+            expect(getSelectedManagedCompanions(entry)).toMatchObject([
+              { kind: 'lora_adapter', localPath: 'adapter.gguf', installState: 'installed' },
+            ]);
+          }
+          const snapshot = new ModelCatalogCacheStore().getModelSnapshot(id, 'anon', Number.POSITIVE_INFINITY);
+          expect(snapshot?.accessState).toBe(ModelAccessState.AUTH_REQUIRED);
+          expect(snapshot?.resolvedFileName).toBeUndefined();
+          expect(JSON.stringify(snapshot)).not.toContain('adapter.gguf');
+          expect(JSON.stringify(snapshot)).not.toContain('pinned');
+        } finally {
+          service.dispose();
+        }
+      }
+    } finally {
+      mockedRegistry.updateModel.mockReset();
+    }
+  });
+
   it('keeps the installed QA companion binding through missing remote details and cached hydration', async () => {
     const id = 'pocket-ai/android-qa-smollm2-135m-instruct-q8';
     const base = normalizePersistedModelMetadata({ ...makeLocalModel(id),

@@ -638,6 +638,28 @@ describe('ModelDetailsScreen', () => {
     expect(Linking.openURL).toHaveBeenCalledWith('https://huggingface.co/org/model');
   });
 
+  it.each([false, true])('limits remote access information to the HF metric for installed models (active %s)', async active => {
+    const model = createModel({
+      accessState: ModelAccessState.AUTH_REQUIRED, isGated: true,
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'base.gguf', downloadProgress: 1,
+    });
+    if (active) {
+      mockEngineState.status = EngineStatus.READY;
+      mockEngineState.activeModelId = model.id;
+    }
+    mockRegistryGetModel.mockReturnValue(model);
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(model);
+    modelCatalogService.getModelDetails.mockResolvedValue(model);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText(active ? 'common.active' : 'models.statusDownloaded')).toBeTruthy();
+    expect(screen.getByText(active ? 'models.chat' : 'models.load')).toBeTruthy();
+    expect(screen.getByText('models.accessLabel')).toBeTruthy();
+    expect(screen.getAllByText('models.requiresToken')).toHaveLength(1);
+    expect(screen.queryByText('models.setToken')).toBeNull();
+  });
+
   it('offers token setup from the details flow for auth-required models', async () => {
     const authRequiredModel: ModelMetadata = {
       ...mockDetailModel,

@@ -1458,7 +1458,7 @@
     "fileSizeLabel": "File size",
     "totalSizeLabel": "Total size",
     "sizeWithCompanions": "{{size}} including companion files",
-    "accessLabel": "Access",
+    "accessLabel": "HF access",
     "ramFitLabel": "RAM fit",
     "downloadsLabel": "Downloads",
     "likesLabel": "Likes",

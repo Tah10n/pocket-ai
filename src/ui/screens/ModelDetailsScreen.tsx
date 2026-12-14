@@ -212,11 +212,12 @@ export function ModelDetailsScreen() {
     || speculativeDraftArtifact?.installState === 'downloading'
     || speculativeDraftArtifact?.installState === 'verifying';
   const isSpeculativeDraftReady = speculativeDraftArtifact?.installState === 'installed';
+  const isActive = displayModel?.lifecycleStatus === LifecycleStatus.ACTIVE;
+  const installed = isActive || displayModel?.lifecycleStatus === LifecycleStatus.DOWNLOADED;
   const canDownloadSpeculativeDraft = speculativeDecoding?.mode === 'draft_model'
     && !isSpeculativeDraftReady
     && !isSpeculativeDraftBusy
-    && (displayModel?.lifecycleStatus === LifecycleStatus.DOWNLOADED
-      || displayModel?.lifecycleStatus === LifecycleStatus.ACTIVE);
+    && installed;
   const shouldShowDownloadProgress = Boolean(displayModel && (
     isModelDownloading(displayModel)
     || displayModel.lifecycleStatus === LifecycleStatus.PAUSED
@@ -307,14 +308,15 @@ export function ModelDetailsScreen() {
                 <ModelDetailsHeroCard
                   badges={(
                     <>
-                      <ScreenBadge tone={accessBadge.tone} size="micro" iconName={accessBadge.iconName}>
-                        {accessBadge.label}
-                      </ScreenBadge>
-                      {displayModel.lifecycleStatus === LifecycleStatus.ACTIVE ? (
+                      {installed ? (
                         <ScreenBadge tone="success" size="micro">
-                          {t('common.active')}
+                          {t(isActive ? 'common.active' : 'models.statusDownloaded')}
                         </ScreenBadge>
-                      ) : null}
+                      ) : (
+                        <ScreenBadge tone={accessBadge.tone} size="micro" iconName={accessBadge.iconName}>
+                          {accessBadge.label}
+                        </ScreenBadge>
+                      )}
                       {detailsVisionBadge ? (
                         <ScreenBadge tone={detailsVisionBadge.tone} size="micro" iconName={detailsVisionBadge.iconName}>
                           {t(detailsVisionBadge.labelKey)}

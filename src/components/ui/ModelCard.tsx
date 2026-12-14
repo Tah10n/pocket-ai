@@ -5,7 +5,7 @@ import { ModelDownloadProgress, ModelLifecycleActionRow } from './ModelLifecycle
 import { ScreenBadge, ScreenCard, ScreenIconButton } from './ScreenShell';
 import { Text, composeTextRole } from './text';
 import { ValueSelectorRow } from './ValueSelectorRow';
-import { ModelAccessState, type ModelMetadata } from '../../types/models';
+import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../types/models';
 import { getModelDiscovery } from '../../utils/modelDiscovery';
 import { getModelDisplayTitle } from '../../utils/modelLabel';
 import type { ProjectorArtifact } from '../../types/multimodal';
@@ -99,12 +99,15 @@ const ModelCardComponent = ({
     capabilityBadgeModel,
     activeVariant?.fileName,
   ).supportsReasoning;
-  const accessBadge = model.accessState === ModelAccessState.AUTH_REQUIRED
+  const installed = isActive || model.lifecycleStatus === LifecycleStatus.ACTIVE
+    || model.lifecycleStatus === LifecycleStatus.DOWNLOADED;
+  const remoteAccess = installed ? undefined : model.accessState;
+  const accessBadge = remoteAccess === ModelAccessState.AUTH_REQUIRED
     ? {
         text: t('models.requiresToken'),
         tone: 'accent' as const,
       }
-    : model.accessState === ModelAccessState.ACCESS_DENIED
+    : remoteAccess === ModelAccessState.ACCESS_DENIED
       ? {
           text: t('models.accessDenied'),
           tone: 'error' as const,

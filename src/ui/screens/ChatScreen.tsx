@@ -2296,8 +2296,9 @@ const ChatScreenContent = () => {
             ? getThreadActiveModelId(selectionThread)
             : null;
 
+        // A memory warning at startup can leave a saved selection without a live model.
         if (nextModelId === expectedThreadModelId || (
-            selectionThreadId === null && nextModelId === currentChatActiveModelId
+            selectionThreadId === null && nextModelId === currentChatActiveModelId && isCurrentChatModelReady
         )) {
             modelSelectionRequestIdRef.current += 1;
             autoModelLoadTargetKeyRef.current = null;
@@ -2351,6 +2352,7 @@ const ChatScreenContent = () => {
     }, [
         currentChatActiveModelId,
         executeThreadModelLoad,
+        isCurrentChatModelReady,
         isGenerationBusy,
         showAlertForError,
         t,

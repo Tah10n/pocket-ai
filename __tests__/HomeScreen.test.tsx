@@ -196,7 +196,10 @@ describe('HomeScreen', () => {
         expect(view.queryByText('home.activeModelEngineLoaded')).toBeNull();
         expect(view.queryByText('home.activeModelTitle')).toBeNull();
         fireEvent.press(view.getByLabelText('home.swapModel'));
-        expect(mockNavigate).toHaveBeenCalledWith('/(tabs)/models');
+        expect(mockNavigate).toHaveBeenCalledWith({
+            pathname: '/(tabs)/models',
+            params: { initialTab: 'all', pickerRequest: expect.any(String) },
+        });
     });
 
     it('keeps the model identity visible during loading with missing registry metadata', () => {

@@ -6164,6 +6164,22 @@ describe('ChatScreen', () => {
     });
   });
 
+  it('keeps an already running model when it is reselected in a new chat', async () => {
+    const id = 'author/model-q4';
+    updateSettings({ activeModelId: id });
+    useChatStore.setState({ threads: {}, activeThreadId: null });
+    mockEngineState = { activeModelId: id, status: 'ready' };
+    registry.saveModels([{
+      id, name: 'Model Q4', author: 'Test', size: 1024, localPath: 'model-q4.gguf', lifecycleStatus: 'downloaded',
+    }]);
+    const view = render(React.createElement(ChatScreen));
+    fireEvent.press(view.getByTestId('model-selector-button'));
+    await act(async () => { fireEvent.press(view.getByTestId('model-option-author/model-q4')); });
+    expect(view.queryByTestId('chat-model-selector-sheet')).toBeNull();
+    expect(mockLoadModel).not.toHaveBeenCalled();
+    expect(useChatStore.getState().activeThreadId).toBeNull();
+  });
+
   it('does not create a switch event when selecting the current model', async () => {
     registry.saveModels([
       {
@@ -7015,14 +7031,16 @@ describe('ChatScreen', () => {
     });
   });
 
-  it.each(['new', 'restored'])('chooses and loads a downloaded model inside a %s chat', async (chatState) => {
-    if (chatState === 'new') {
-      updateSettings({ activeModelId: null });
+  it.each(['new', 'restore-blocked', 'restored'])('chooses and loads a downloaded model inside a %s chat', async (chatState) => {
+    const blockedId = chatState === 'restore-blocked' ? 'downloaded-model' : undefined;
+    if (chatState !== 'restored') {
+      updateSettings({ activeModelId: blockedId ?? null });
       useChatStore.setState({ threads: {}, activeThreadId: null });
     }
     mockEngineState = {
       activeModelId: null,
       status: 'idle',
+      blockedLoadModelId: blockedId,
     };
     registry.saveModels([
       {
@@ -7037,12 +7055,13 @@ describe('ChatScreen', () => {
 
     const { getByText, getByTestId, queryByTestId } = render(React.createElement(ChatScreen));
     const beforeThread = useChatStore.getState().activeThreadId;
-    expect(getByText(chatState === 'new'
+    expect(getByText(chatState !== 'restored'
       ? 'chat.chooseDownloadedDescription'
       : 'chat.threadModelUnavailableDescription')).toBeTruthy();
     await act(async () => { fireEvent.press(getByText('chat.loadModel')); });
     expect(getByTestId('chat-model-selector-sheet')).toBeTruthy();
     expect(mockRouterNavigate).not.toHaveBeenCalled();
+    expect(mockLoadModel).not.toHaveBeenCalled();
     await act(async () => { fireEvent.press(getByTestId('model-option-downloaded-model')); });
     expect(mockLoadModel).toHaveBeenCalledTimes(1);
     expect(mockLoadModel).toHaveBeenCalledWith('downloaded-model', undefined);

@@ -319,6 +319,7 @@ part of the production app surface.
 - Open `Models`.
 - Search the Hugging Face catalog while online.
 - Confirm `All Models` and `Downloaded` share one segmented control and list chat models without a redundant chat badge.
+- Leave a search with no results, unload the model, then choose a model from Home twice. Each visit should open `Downloaded` with a clear search field. In a new chat, select a downloaded model directly and send a message without leaving the chat.
 - Open `Settings` and confirm that `Document search` and `Read aloud` each offer their own model setup.
 - On first catalog open with no Hugging Face token configured, confirm guided discovery defaults to RAM-friendly public models and offers `Clear filters`.
 - Search for a public GGUF model whose list metadata does not expose a reliable size and confirm the card shows `Loading size…` while metadata is resolving, then a resolved size or `Unknown`, never `0.00 GB`.
@@ -437,7 +438,9 @@ part of the production app surface.
 
 - Switch theme between `light`, `system`, and `dark`.
 - Switch language between English and Russian.
-- Open `Settings` and confirm the `Memory (RAM)` card refreshes while the screen stays open, the Android `App` memory value responds when loading or unloading a model, the RAM card shows conservative available memory instead of a misleading raw free-memory figure, and the RAM plus storage cards do not repeat the same free or available value in multiple places.
+- With a model running, open `Settings` and check that memory and storage come first. Scroll down and tap the tab again to return to the readings.
+- Verify that Android's available RAM and the live `App` reading refresh on screen. When comparable samples exist, the estimated increase during model loading appears separately from the active file size. Unload or switch models and check that both model readings clear or update.
+- Open the storage manager from the storage card. Check decimal units in English and Russian, including with large text. An unavailable free-space reading should display a dash. A full disk should show zero free space.
 - Open `Privacy` from `Settings`. Check that offline chat, attachments and voices, network activity, local storage and data controls are clear in both languages.
 - Open the Hugging Face token screen from `Settings`, verify save and clear both work, confirm the token field remains masked, and verify the education copy plus `Get token` external-link CTA.
 - Open `Instruction templates` and confirm preset creation, editing, activation, and deletion still work.

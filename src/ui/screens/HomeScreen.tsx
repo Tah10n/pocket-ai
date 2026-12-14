@@ -51,13 +51,8 @@ const HomeScreenContent = () => {
   }, []);
 
   const handleOpenModelPicker = () => {
-    if (!engineState.activeModelId) {
-      const hasDownloadedModels = registry.getDownloadedChatModelsCount() > 0;
-      router.navigate(createModelsCatalogRoute(hasDownloadedModels ? 'downloaded' : 'all'));
-      return;
-    }
-
-    router.navigate('/(tabs)/models');
+    const showDownloads = !engineState.activeModelId && registry.getDownloadedChatModelsCount() > 0;
+    router.navigate(createModelsCatalogRoute(showDownloads ? 'downloaded' : 'all'));
   };
 
   const handleOpenConversation = (conversation: ConversationIndexItem) => {

@@ -98,6 +98,28 @@ describe('modelDetailsPresentation', () => {
     ].join('\n'))).toBe('Optimized for local chat.');
   });
 
+  it('hides truncated HTML from older saved summaries and retains preceding prose', () => {
+    expect(formatModelDetailsDescription(
+      'An efficient local assistant. <img width="600" alt="demo" src="https://example.org/abc...',
+    )).toBe('An efficient local assistant.');
+    expect(formatModelDetailsDescription(
+      'An example of the desktop interface: <img src="https://example.org/abc...',
+    )).toBeUndefined();
+  });
+
+  it.each(['<img data src="https://example.org/abc...', '<img src...', '<IMG...'])(
+    'hides cached image tags cut before a complete attribute (case %#)',
+    (fragment) => {
+      expect(formatModelDetailsDescription('Local assistant. ' + fragment)).toBe('Local assistant.');
+    },
+  );
+
+  it('handles quoted angle brackets and attributes in plain-text model details', () => {
+    expect(formatModelDetailsDescription(
+      'Try <a href="https://example.org" title="A > B">Model-2.1</a> on phones. <img alt="1 > 0" src="image.png">',
+    )).toBe('Try Model-2.1 on phones.');
+  });
+
   it('returns no description for blank remote metadata', () => {
     expect(formatModelDetailsDescription('   ')).toBeUndefined();
   });

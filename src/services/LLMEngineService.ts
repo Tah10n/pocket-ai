@@ -114,6 +114,7 @@ import {
   areThinkingCapabilitySnapshotsEqual,
   getErrorMessageText,
   getModelInfoString,
+  getModelLoadRamIncrease,
   isConversationAlternationError,
   isProbableMemoryFailure,
   readNumericMetadata,
@@ -6001,6 +6002,18 @@ class LLMEngineService {
 
   public getState(): EngineState {
     return this.state;
+  }
+
+  /** Read existing load measurements without probing the device or exposing the model path. */
+  public getActiveModelUsage(modelId: string) {
+    if (!modelId || this.state.activeModelId !== modelId || this.state.status !== EngineStatus.READY
+      || !this.context || this.isUnloading || this.autotuneReserved || this.auxiliaryOperation) return null;
+    const session = this.activeCalibrationSession ?? this.speculativeMemorySession;
+    // Mapped weights may first become resident on the first decode.
+    const ramIncreaseBytes = session?.modelId === modelId
+      ? getModelLoadRamIncrease(session.beforeLoadSnapshot, session.afterModelInitSnapshot, session.afterFirstTokenSnapshot)
+      : null;
+    return { ramIncreaseBytes, fileBytes: this.loadedArtifactIdentity?.sizeBytes ?? null };
   }
 
   /**

@@ -12,15 +12,15 @@ import { motionTokens } from '../utils/themeTokens';
 export interface DeviceMetrics {
   storage: {
     totalBytes: number;
-    usedBytes: number;
-    freeBytes: number;
+    usedBytes: number | null;
+    freeBytes: number | null;
     downloadedModelsBytes: number;
     totalGB: number;
-    usedGB: number;
-    freeGB: number;
+    usedGB: number | null;
+    freeGB: number | null;
     downloadedModelsGB: number;
     downloadedModelsCount: number;
-    usedPercentage: number;
+    usedPercentage: number | null;
   };
   ram: {
     totalBytes: number;
@@ -97,13 +97,13 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
       const [
         totalMemoryBytes,
         usedMemoryBytes,
-        totalDiskBytes,
-        freeDiskBytes,
+        reportedTotalDiskBytes,
+        reportedFreeDiskBytes,
       ] = await Promise.all([
         DeviceInfo.getTotalMemory().catch(() => Device.totalMemory ?? 0),
         DeviceInfo.getUsedMemory().catch(() => 0),
         DeviceInfo.getTotalDiskCapacity().catch(() => 0),
-        DeviceInfo.getFreeDiskStorage().catch(() => 0),
+        DeviceInfo.getFreeDiskStorage().catch(() => null),
       ]);
 
       const isSystemMemoryAvailable = systemMemorySnapshot !== null;
@@ -123,9 +123,13 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
       const usedMemoryGB = resolvedUsedMemoryBytes === null ? null : bytesToGb(resolvedUsedMemoryBytes);
       const freeMemoryGB = resolvedFreeMemoryBytes === null ? null : bytesToGb(resolvedFreeMemoryBytes);
       const appUsedMemoryGB = bytesToGb(appUsedMemoryBytes);
-      const totalStorageGB = bytesToGb(totalDiskBytes);
-      const freeStorageGB = bytesToGb(freeDiskBytes);
-      const usedStorageGB = Math.max(totalStorageGB - freeStorageGB, 0);
+      const totalDiskBytes = Number.isFinite(reportedTotalDiskBytes) && reportedTotalDiskBytes > 0
+        ? reportedTotalDiskBytes : 0;
+      // An unavailable reading (including DeviceInfo's -1 sentinel) cannot imply a full disk.
+      const freeDiskBytes = totalDiskBytes > 0 && typeof reportedFreeDiskBytes === 'number'
+        && reportedFreeDiskBytes >= 0 && reportedFreeDiskBytes <= totalDiskBytes
+        ? reportedFreeDiskBytes : null;
+      const usedDiskBytes = freeDiskBytes === null ? null : totalDiskBytes - freeDiskBytes;
       const downloadedModels = registry.getModels().filter((model) => (
         model.lifecycleStatus === LifecycleStatus.DOWNLOADED
         || model.lifecycleStatus === LifecycleStatus.ACTIVE
@@ -141,15 +145,15 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
       setMetrics({
         storage: {
           totalBytes: totalDiskBytes,
-          usedBytes: Math.max(totalDiskBytes - freeDiskBytes, 0),
+          usedBytes: usedDiskBytes,
           freeBytes: freeDiskBytes,
           downloadedModelsBytes,
-          totalGB: totalStorageGB,
-          usedGB: usedStorageGB,
-          freeGB: freeStorageGB,
+          totalGB: bytesToGb(totalDiskBytes),
+          usedGB: usedDiskBytes === null ? null : bytesToGb(usedDiskBytes),
+          freeGB: freeDiskBytes === null ? null : bytesToGb(freeDiskBytes),
           downloadedModelsGB: bytesToGb(downloadedModelsBytes),
           downloadedModelsCount: downloadedModels.length,
-          usedPercentage: totalStorageGB > 0 ? (usedStorageGB / totalStorageGB) * 100 : 0,
+          usedPercentage: usedDiskBytes === null ? null : (usedDiskBytes / totalDiskBytes) * 100,
         },
         ram: {
           totalBytes: resolvedTotalMemoryBytes,
@@ -178,15 +182,15 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
       setMetrics({
         storage: {
           totalBytes: 0,
-          usedBytes: 0,
-          freeBytes: 0,
+          usedBytes: null,
+          freeBytes: null,
           downloadedModelsBytes: 0,
           totalGB: 0,
-          usedGB: 0,
-          freeGB: 0,
+          usedGB: null,
+          freeGB: null,
           downloadedModelsGB: 0,
           downloadedModelsCount: 0,
-          usedPercentage: 0,
+          usedPercentage: null,
         },
         ram: {
           totalBytes: 0,

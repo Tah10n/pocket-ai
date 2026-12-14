@@ -111,6 +111,26 @@ describe('useDeviceMetrics', () => {
     expect(getCurrentValue()?.metrics?.storage.freeBytes).toBe(25 * GB);
   });
 
+  it.each([-1, NaN, Infinity, 101 * GB, null])('preserves unknown storage usage for an invalid free disk reading %s', async (free) => {
+    (getFreshMemorySnapshot as jest.Mock).mockResolvedValue(null);
+    const disk = DeviceInfo.getFreeDiskStorage as jest.Mock;
+    if (free === null) disk.mockRejectedValueOnce(new Error('disk unavailable'));
+    else disk.mockResolvedValueOnce(free);
+    const { getCurrentValue } = renderHookHarness();
+    await waitFor(() => expect(getCurrentValue()?.metrics?.storage).toMatchObject({
+      totalBytes: 100 * GB, freeBytes: null, freeGB: null, usedBytes: null, usedGB: null, usedPercentage: null,
+    }));
+  });
+
+  it('reports a confirmed full disk', async () => {
+    (getFreshMemorySnapshot as jest.Mock).mockResolvedValue(null);
+    (DeviceInfo.getFreeDiskStorage as jest.Mock).mockResolvedValueOnce(0);
+    const { getCurrentValue } = renderHookHarness();
+    await waitFor(() => expect(getCurrentValue()?.metrics?.storage).toMatchObject({
+      totalBytes: 100 * GB, freeBytes: 0, freeGB: 0, usedBytes: 100 * GB, usedGB: 100, usedPercentage: 100,
+    }));
+  });
+
   it('does not load metrics when disabled', async () => {
     const { getCurrentValue } = renderHookHarness({ enabled: false, refreshIntervalMs: 50 });
 

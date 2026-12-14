@@ -1042,6 +1042,8 @@
     "privacyDisclosuresDescription": "See what stays on this device, when the app goes online and what you can control.",
     "resources": "Memory and storage",
     "memoryTitle": "Memory (RAM)",
+    "modelMemoryIncrease": "Increase on model load",
+    "activeModelFile": "Active model file",
     "memoryDescription": "Available memory includes cache that Android can free up.",
     "memoryDescriptionFallback": "Only the app’s memory use is available.",
     "memoryInUseOf": "In use out of {{total}}",
@@ -1066,7 +1068,7 @@
     "load": "Load",
     "modelsUsage": "Models x{{count}}",
     "appFilesUsage": "App files",
-    "forceUnloadModel": "Force Unload Model",
+    "forceUnloadModel": "Unload model",
     "performance": "Performance",
     "performanceDescription": "View and export recent app performance data."
   },

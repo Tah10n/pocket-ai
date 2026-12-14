@@ -15,6 +15,8 @@ jest.mock('../../src/store/chatStore', () => ({
   useChatStore: { getState: () => ({ activeThreadId: null, newThreadRevision: 0 }) },
 }));
 
+const mockScrollTo = jest.fn();
+const mockTabNavigation = { addListener: jest.fn(() => jest.fn()) };
 const mockBack = jest.fn();
 const mockReplace = jest.fn();
 const mockPush = jest.fn();
@@ -107,18 +109,30 @@ function flattenStyle(style: any) {
   return style ?? {};
 }
 
+jest.mock('../../src/components/ui/scroll-view', () => {
+  const R = jest.requireActual<typeof import('react')>('react');
+  const { ScrollView } = jest.requireActual<typeof import('react-native')>('react-native');
+  return {
+    ScrollView: R.forwardRef(function MockSettingsScroll(props: import('react-native').ScrollViewProps, ref) {
+      R.useImperativeHandle(ref, () => ({ scrollTo: mockScrollTo }), []);
+      return R.createElement(ScrollView, props);
+    }),
+  };
+});
+
 jest.mock('@react-navigation/bottom-tabs', () => ({
   useBottomTabBarHeight: () => 0,
 }));
 
 jest.mock('@react-navigation/native', () => {
-  const mockReact = require('react');
+  const mockReact = jest.requireActual<typeof import('react')>('react');
 
   return {
     DefaultTheme: { dark: false, colors: {} },
     DarkTheme: { dark: true, colors: {} },
     useFocusEffect: (effect: any) => mockReact.useEffect(() => effect(), [effect]),
     useIsFocused: () => true,
+    useNavigation: () => mockTabNavigation,
   };
 });
 
@@ -157,6 +171,7 @@ jest.mock('../../src/hooks/useLLMEngine', () => ({
 jest.mock('../../src/services/LLMEngineService', () => ({
   llmEngineService: {
     ensurePersistedCapabilitySnapshot: jest.fn().mockReturnValue(null),
+    getActiveModelUsage: jest.fn(),
     unload: jest.fn(),
   },
 }));
@@ -172,8 +187,8 @@ jest.mock('../../src/services/SettingsStore', () => ({
 }));
 
 jest.mock('../../src/components/ui/MaterialSymbols', () => {
-  const mockReact = require('react');
-  const { Text } = require('react-native');
+  const mockReact = jest.requireActual<typeof import('react')>('react');
+  const { Text } = jest.requireActual<typeof import('react-native')>('react-native');
 
   return {
     MaterialSymbols: ({ name }: any) => mockReact.createElement(Text, null, name),
@@ -182,6 +197,9 @@ jest.mock('../../src/components/ui/MaterialSymbols', () => {
 
 describe('SettingsScreen', () => {
   beforeEach(() => {
+    mockScrollTo.mockClear();
+    mockTabNavigation.addListener.mockClear();
+    (llmEngineService.getActiveModelUsage as jest.Mock).mockReset().mockReturnValue(null);
     mockBack.mockReset();
     mockReplace.mockReset();
     mockPush.mockReset();
@@ -228,12 +246,13 @@ describe('SettingsScreen', () => {
     }
   });
 
-  it('puts chat features first and keeps appearance and language ahead of device metrics', async () => {
+  it('keeps memory and storage at the top, followed by chat features and appearance', async () => {
     const view = await renderScreen();
     const order = [
+      'settings.resources', 'settings.memoryTitle', 'settings.storageTitle', 'settings.storageManager',
       'settings.chatFeatures', 'chat.retrieval.title', 'tts.title',
       'settings.appearance', 'settings.themeMode', 'settings.themeStyle', 'settings.language',
-      'settings.systemConfiguration', 'settings.resources', 'settings.memoryTitle', 'settings.storageTitle',
+      'settings.systemConfiguration',
     ];
     const labels = view.getAllByText(/^(settings|chat|tts)\./)
       .map(label => label.props.children)
@@ -261,6 +280,82 @@ describe('SettingsScreen', () => {
     expect(queryByTestId('settings-back-button')).toBeNull();
     expect(mockBack).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  it('shows the loaded model RAM increase separately from live app RAM and its file on disk', async () => {
+    mockEngineState = { activeModelId: 'author/model' };
+    mockEngineIsReady = true;
+    (llmEngineService.getActiveModelUsage as jest.Mock).mockReturnValue({ ramIncreaseBytes: 875_000_000, fileBytes: 560_000_000 });
+    const view = await renderScreen();
+    expect(llmEngineService.getActiveModelUsage).toHaveBeenCalledWith('author/model');
+    expect(view.getByText('settings.modelMemoryIncrease')).toBeTruthy();
+    expect(view.getByText('≈ 875 MB')).toBeTruthy();
+    expect(view.getByText('2.0 GB')).toBeTruthy();
+    expect(view.getByText('settings.activeModelFile')).toBeTruthy();
+    expect(view.getByText('560 MB')).toBeTruthy();
+    fireEvent.press(view.getByTestId('settings-open-storage'));
+    expect(mockPush).toHaveBeenCalledWith('/storage');
+  });
+
+  it('offers a quick return to the meters when pressing the tab and cleans up the listener', async () => {
+    const view = await renderScreen();
+    expect(mockTabNavigation.addListener).toHaveBeenCalledWith('tabPress', expect.any(Function));
+    const onTabPress = (mockTabNavigation.addListener as jest.Mock).mock.calls[0][1];
+    onTabPress({ defaultPrevented: true });
+    expect(mockScrollTo).not.toHaveBeenCalled();
+    onTabPress({ defaultPrevented: false });
+    expect(mockScrollTo).toHaveBeenCalledWith({ y: 0, animated: false });
+    const remove = mockTabNavigation.addListener.mock.results[0].value;
+    view.unmount();
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps live app RAM visible when no comparable model measurements exist', async () => {
+    mockEngineState = { activeModelId: 'author/model' };
+    mockEngineIsReady = true;
+    (llmEngineService.getActiveModelUsage as jest.Mock).mockReturnValue({ ramIncreaseBytes: null, fileBytes: 200_000_000 });
+    const view = await renderScreen();
+    expect(view.queryByText('settings.modelMemoryIncrease')).toBeNull();
+    expect(view.getByText('2.0 GB')).toBeTruthy();
+    expect(view.getByText('200 MB')).toBeTruthy();
+    expect(view.queryByText('0 MB')).toBeNull();
+  });
+
+  it('never displays a previous model measurement during a transition', async () => {
+    mockEngineState = { activeModelId: 'author/other' };
+    mockEngineIsReady = false;
+    const view = await renderScreen();
+    expect(view.queryByText('settings.modelMemoryIncrease')).toBeNull();
+    expect(view.queryByText('settings.activeModelFile')).toBeNull();
+    expect(llmEngineService.getActiveModelUsage).not.toHaveBeenCalled();
+  });
+
+  it('shows a placeholder instead of invented zeroes before the first readings arrive', async () => {
+    Object.assign(mockDeviceMetricsResult, { metrics: null });
+    (getAppStorageMetrics as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
+    const view = await renderScreen();
+    expect(view.queryByText('0 MB')).toBeNull();
+    expect(view.queryByText('0%')).toBeNull();
+    expect(view.getAllByText('—').length).toBeGreaterThan(1);
+  });
+
+  it.each([null, -1, 129_000_000_000])('keeps unknown disk usage distinct from a full disk (%s)', async (freeBytes) => {
+    mockDeviceMetricsResult.metrics.storage = {
+      ...createStorageMetrics(), freeBytes, usedBytes: null, usedPercentage: null,
+    };
+    const view = await renderScreen();
+    expect(view.queryByText('100%')).toBeNull();
+    expect(view.queryByText('0 MB')).toBeNull();
+    expect(view.getAllByText('—').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('displays zero free space for a measured full disk', async () => {
+    mockDeviceMetricsResult.metrics.storage = {
+      ...createStorageMetrics(), freeBytes: 0, usedBytes: 128_000_000_000, usedPercentage: 100,
+    };
+    const view = await renderScreen();
+    expect(view.getByText('100%')).toBeTruthy();
+    expect(view.getByText('0 MB')).toBeTruthy();
   });
 
   it('shows OS available RAM independently of the model budget and app usage', async () => {
@@ -391,6 +486,13 @@ describe('SettingsScreen', () => {
 
     expect(flattenStyle(getByTestId('settings-screen-content').props.style).paddingBottom)
       .toBe(screenLayoutMetrics.contentBottomInset);
+  });
+
+  it('hides force-unload while an auxiliary model owns the engine', async () => {
+    mockEngineState = { activeModelId: 'author/model', auxiliaryOperation: true };
+    mockEngineIsReady = true;
+    const view = await renderScreen();
+    expect(view.queryByText('settings.forceUnloadModel')).toBeNull();
   });
 
   it('offers force-unload only outside autotune and waits for an attachment confirmation', async () => {

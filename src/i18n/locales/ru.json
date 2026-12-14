@@ -1054,6 +1054,8 @@
     "privacyDisclosuresDescription": "Что остаётся на устройстве, когда нужен интернет и что можно настроить.",
     "resources": "Память и хранилище",
     "memoryTitle": "Оперативная память",
+    "modelMemoryIncrease": "Прирост при загрузке модели",
+    "activeModelFile": "Файл активной модели",
     "memoryDescription": "В доступную память входит кэш, который Android может освободить.",
     "memoryDescriptionFallback": "Доступны только данные о памяти приложения.",
     "memoryInUseOf": "Используется из {{total}}",
@@ -1078,7 +1080,7 @@
     "load": "Нагрузка",
     "modelsUsage": "Модели x{{count}}",
     "appFilesUsage": "Файлы приложения",
-    "forceUnloadModel": "Принудительно выгрузить модель",
+    "forceUnloadModel": "Выгрузить модель",
     "performance": "Производительность",
     "performanceDescription": "Просмотр и экспорт данных о скорости работы приложения."
   },

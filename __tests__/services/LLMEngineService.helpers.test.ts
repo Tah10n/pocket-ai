@@ -4,12 +4,43 @@ import {
   canAutoUseSafeLoadProfile,
   getErrorMessageText,
   getModelInfoString,
+  getModelLoadRamIncrease,
   isConversationAlternationError,
   isProbableMemoryFailure,
   readNumericMetadata,
   shouldHardBlockSafeLoad,
 } from '../../src/services/LLMEngineService.helpers';
 import type { ModelThinkingCapabilitySnapshot } from '../../src/types/models';
+
+describe('measured RAM increase on model load', () => {
+  const before = { timestampMs: 10, appResidentBytes: 400, appPssBytes: 250 };
+  const after = { timestampMs: 20, appResidentBytes: 1200, appPssBytes: 250 };
+  it('compares resident bytes even if Android returns a stale PSS', () => {
+    expect(getModelLoadRamIncrease(before, after)).toBe(800);
+  });
+  it('allows a comparable pair of PSS samples if resident counters are unavailable', () => {
+    expect(getModelLoadRamIncrease(before, { timestampMs: 20, appPssBytes: 710 })).toBe(460);
+  });
+  it('accounts for newly resident pages on the first decode when available', () => {
+    expect(getModelLoadRamIncrease(before, after, { timestampMs: 30, appResidentBytes: 1420 })).toBe(1020);
+    expect(getModelLoadRamIncrease(before, after, { timestampMs: 30, appResidentBytes: 390 })).toBeNull();
+    expect(getModelLoadRamIncrease(before, null, { timestampMs: 30, appPssBytes: 380 })).toBe(130);
+  });
+  it('keeps a comparable initialization reading when first decode metrics are stale or lack RSS', () => {
+    expect(getModelLoadRamIncrease(before, after, { timestampMs: 10, appResidentBytes: 1420 })).toBe(800);
+    expect(getModelLoadRamIncrease(before, after, { timestampMs: 15, appResidentBytes: 1220 })).toBe(800);
+    expect(getModelLoadRamIncrease(before, after, { timestampMs: 30, appPssBytes: 560 })).toBe(800);
+  });
+  it.each([
+    [null, after], [before, null], [before, { ...after, timestampMs: 10 }], [after, before],
+    [{ timestampMs: 10, appResidentBytes: 50 }, { timestampMs: 20, appPssBytes: 200 }],
+    [before, { ...after, appResidentBytes: 400, appPssBytes: 500 }],
+    [before, { ...after, appResidentBytes: 250 }], [before, { ...after, appResidentBytes: Infinity }],
+    [{ ...before, appResidentBytes: 0 }, { timestampMs: 20, appResidentBytes: 210 }],
+  ] as const)('rejects missing, incomparable, non-positive or stale readings %#', (a, b) => {
+    expect(getModelLoadRamIncrease(a, b)).toBeNull();
+  });
+});
 
 function createMemoryFit(overrides: Partial<MemoryFitResult> = {}): MemoryFitResult {
   return {

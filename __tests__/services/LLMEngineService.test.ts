@@ -1,7 +1,5 @@
 import * as llamaRn from 'llama.rn';
 import { installQueuedCompletionContextFixture } from '../fixtures/queuedCompletionContext';
-
-beforeEach(installQueuedCompletionContextFixture);
 import * as FileSystem from 'expo-file-system/legacy';
 import * as RNFS from 'react-native-fs';
 import { Platform } from 'react-native';
@@ -30,6 +28,8 @@ import { exactPromptTokenCache } from '../../src/services/ExactPromptTokenCache'
 import { EngineStatus, LifecycleStatus } from '../../src/types/models';
 import type { ProjectorArtifact } from '../../src/types/multimodal';
 import { UNKNOWN_PROJECTOR_MEMORY_FIT_FALLBACK_BYTES } from '../../src/utils/memoryFit';
+
+beforeEach(installQueuedCompletionContextFixture);
 
 jest.mock('llama.rn', () => {
   const completion = jest.fn();
@@ -10288,13 +10288,18 @@ describe('LLMEngineService', () => {
     });
     (getFreshMemorySnapshot as jest.Mock)
       .mockResolvedValueOnce(beforeOldLoadSnapshot)
-      .mockResolvedValueOnce(afterOldLoadSnapshot)
+      .mockResolvedValueOnce({ ...afterOldLoadSnapshot, timestampMs: beforeOldLoadSnapshot.timestampMs + 50 })
       .mockResolvedValueOnce(afterOldLoadSnapshot)
       .mockResolvedValueOnce(afterOldLoadSnapshot)
       .mockResolvedValueOnce(afterOldLoadSnapshot);
 
     await expect(llmEngineService.load('test/old-model', { forceReload: true })).resolves.toBeUndefined();
+    expect(llmEngineService.getActiveModelUsage('test/old-model')).toEqual({
+      ramIncreaseBytes: 2_000_000_000, fileBytes: oldModelSizeBytes,
+    });
+    expect(llmEngineService.getActiveModelUsage('test/new-model')).toBeNull();
     await expect(llmEngineService.load('test/new-model')).resolves.toBeUndefined();
+    expect(llmEngineService.getActiveModelUsage('test/old-model')).toBeNull();
 
     expect(llamaRn.releaseAllLlama).toHaveBeenCalledTimes(1);
     expect(llamaRn.initLlama).toHaveBeenLastCalledWith(
@@ -10305,6 +10310,7 @@ describe('LLMEngineService', () => {
     );
 
     await llmEngineService.unload();
+    expect(llmEngineService.getActiveModelUsage('test/new-model')).toBeNull();
 
     const newModelCalibrationRecord = saveCalibrationRecordSpy.mock.calls
       .map(([record]) => record)

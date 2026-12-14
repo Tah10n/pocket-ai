@@ -1,6 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { Alert, Linking } from 'react-native';
+import * as KeyboardBoundary from '../../src/components/ui/ModalKeyboardBoundary';
 import { ModelDetailsScreen } from '../../src/ui/screens/ModelDetailsScreen';
 import { useDownloadStore } from '../../src/store/downloadStore';
 import { EngineStatus, LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../src/types/models';
@@ -145,7 +146,7 @@ jest.mock('../../src/components/ui/pressable', () => {
 });
 
 jest.mock('../../src/components/ui/ScreenShell', () => ({
-  joinClassNames: (...values: Array<string | undefined | false>) => values.filter(Boolean).join(' '),
+  joinClassNames: (...values: (string | undefined | false)[]) => values.filter(Boolean).join(' '),
   ScreenHeaderShell: ({ children }: any) => children,
   ScreenAndroidContentBlurTarget: (props: any) => {
     lastContentBlurTargetProps = props;
@@ -587,6 +588,26 @@ describe('ModelDetailsScreen', () => {
     expect(screen.queryByText('resources.bindLora')).toBeNull();
   });
 
+  it('keeps a small gap above a docked keyboard without remounting the model form', async () => {
+    const mode = jest.spyOn(KeyboardBoundary, 'useKeyboardViewportMode').mockReturnValue('normal');
+    try {
+      const screen = render(<ModelDetailsScreen />);
+      await act(async () => { await Promise.resolve(); });
+      fireEvent.press(screen.getByTestId('model-resources-toggle'));
+      const field = screen.getByTestId('model-files-checksum-input');
+      fireEvent.changeText(field, 'a1b2');
+      for (const state of ['docked', 'short', 'normal'] as const) {
+        mode.mockReturnValue(state);
+        screen.rerender(<ModelDetailsScreen />);
+        expect(screen.getByTestId('model-details-scroll')).toHaveStyle({ marginBottom: state === 'normal' ? 0 : 8 });
+        expect(screen.getByTestId('model-files-checksum-input')).toBe(field);
+        expect(field.props.value).toBe('a1b2');
+      }
+    } finally {
+      mode.mockRestore();
+    }
+  });
+
   it('uses the shared compact rhythm for the details content', async () => {
     render(<ModelDetailsScreen />);
 
@@ -863,7 +884,7 @@ describe('ModelDetailsScreen', () => {
     );
     expect(mockStartDownload).not.toHaveBeenCalled();
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     await act(async () => {
       buttons[1]?.onPress?.();
       await Promise.resolve();
@@ -1108,7 +1129,7 @@ describe('ModelDetailsScreen', () => {
     );
     expect(mockLoadModel).not.toHaveBeenCalled();
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     await act(async () => {
       buttons[1]?.onPress?.();
       await Promise.resolve();

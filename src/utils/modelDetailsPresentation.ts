@@ -110,12 +110,12 @@ export function formatModelDetailsDescription(
   return formatted || undefined;
 }
 
-function formatCount(value: number | null | undefined, fallback: string): string {
+function formatCount(value: number | null | undefined, fallback: string, formatter: Intl.NumberFormat): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     return fallback;
   }
 
-  return new Intl.NumberFormat().format(Math.round(value));
+  return formatter.format(Math.round(value));
 }
 
 function extractModelParameterSizeLabel(signal: string): string | undefined {
@@ -266,6 +266,7 @@ export function buildModelDetailsHeroMetrics(
     language,
   );
   const accessStateLabel = getModelDetailsAccessStateLabel(model.accessState, t);
+  const countFormat = new Intl.NumberFormat(/^ru(?:[-_]|$)/i.test(language ?? '') ? 'ru-RU' : 'en-US');
   const accessTone: ModelDetailsTone = model.accessState === ModelAccessState.ACCESS_DENIED
     ? 'warning'
     : model.accessState === ModelAccessState.AUTHORIZED
@@ -289,13 +290,13 @@ export function buildModelDetailsHeroMetrics(
     },
     {
       label: t('models.downloadsLabel'),
-      value: formatCount(model.downloads, t('models.metricUnavailable')),
+      value: formatCount(model.downloads, t('models.metricUnavailable'), countFormat),
       iconName: 'download',
       tone: 'info',
     },
     {
       label: t('models.likesLabel'),
-      value: formatCount(model.likes, t('models.metricUnavailable')),
+      value: formatCount(model.likes, t('models.metricUnavailable'), countFormat),
       iconName: 'favorite',
       tone: 'error',
     },

@@ -42,6 +42,26 @@ function createProjectorArtifact(
 }
 
 describe('modelDetailsPresentation', () => {
+  it.each([
+    ['ru', '11\u00a0152\u00a0849', '3\u00a0552'],
+    ['ru_RU', '11\u00a0152\u00a0849', '3\u00a0552'],
+    ['en', '11,152,849', '3,552'],
+  ])('uses the app language for downloads and likes (%s)', (language, downloads, likes) => {
+    const model = createModel({ downloads: 11_152_849, likes: 3_552 });
+    const metrics = buildModelDetailsHeroMetrics(model, t, language);
+    expect(metrics.find(item => item.label === 'models.downloadsLabel')?.value).toBe(downloads);
+    expect(metrics.find(item => item.label === 'models.likesLabel')?.value).toBe(likes);
+  });
+
+  it('distinguishes missing counts from zero after switching languages', () => {
+    const model = createModel({ downloads: 0, likes: undefined });
+    for (const language of ['ru', 'en']) {
+      const metrics = buildModelDetailsHeroMetrics(model, t, language);
+      expect(metrics.find(item => item.label === 'models.downloadsLabel')?.value).toBe('0');
+      expect(metrics.find(item => item.label === 'models.likesLabel')?.value).toBe('models.metricUnavailable');
+    }
+  });
+
   it('includes the installed voice decoder in the details total', () => {
     const model = createModel({
       size: 304_406_976, localPath: 'voice.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED,

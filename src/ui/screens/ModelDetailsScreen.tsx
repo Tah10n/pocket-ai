@@ -20,6 +20,7 @@ import {
   ModelProjectorStatus,
 } from '@/components/ui/ModelLifecycleControls';
 import { MaterialSymbols } from '@/components/ui/MaterialSymbols';
+import { useKeyboardViewportMode } from '@/components/ui/ModalKeyboardBoundary';
 import { ErrorReportSheet } from '@/components/ui/ErrorReportSheet';
 import { ModelVariantPickerSheet } from '@/components/ui/ModelVariantPickerSheet';
 import { ProjectorChoiceSheet } from '@/components/ui/ProjectorChoiceSheet';
@@ -58,6 +59,22 @@ import {
 } from '@/utils/modelSpeculativeDecoding';
 import { selectModelProjectorLifecycleState } from '@/store/modelsStore';
 import { ModelResourcesSection } from '@/components/model-details/ModelResourcesSection';
+
+// Android scrolls the focused field to the very edge of the visible viewport.
+// Leave room for its outline when the keyboard is docked, including in split screen.
+function ModelDetailsScroll({ children }: { children: React.ReactNode }) {
+  const mode = useKeyboardViewportMode();
+  return (
+    <ScrollView
+      testID="model-details-scroll"
+      className="flex-1"
+      keyboardShouldPersistTaps="handled"
+      style={{ marginBottom: mode === 'normal' ? 0 : 8 }}
+    >
+      {children}
+    </ScrollView>
+  );
+}
 
 export function ModelDetailsScreen() {
   const router = useRouter();
@@ -254,7 +271,7 @@ export function ModelDetailsScreen() {
           </ScreenContent>
         ) : null}
 
-        <ScrollView className="flex-1" keyboardShouldPersistTaps="handled">
+        <ModelDetailsScroll>
           <ScreenContent
             testID="model-details-content"
             className="flex-1"
@@ -486,7 +503,7 @@ export function ModelDetailsScreen() {
             ) : null}
             </ScreenStack>
           </ScreenContent>
-        </ScrollView>
+        </ModelDetailsScroll>
       </ScreenAndroidContentBlurTarget>
 
       <ModelWarmupBanner androidContentBlurTargetRef={warmupContentBlurTargetRef} engineState={engineState} />

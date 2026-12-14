@@ -221,6 +221,8 @@ describe('chat keyboard geometry on the primary Android display', () => {
       .toThrow(/checksum/u);
     expect(() => check(1517, 62)).toThrow(/clipped/u);
     expect(() => check(1517, 102, false)).toThrow(/focused/u);
+    expect(() => check(1517)).toThrow(/spacing/u);
+    expect(() => check(1514)).toThrow(/spacing/u);
     expect(() => check(1500, 102, true, row(id, 1410))).toThrow(/low model file/u);
     expect(() => measureModelFileKeyboard({ nodes: [] }, { ...frame, docked: false }, before)).toThrow(/docked/u);
     expect(check(1496)).toEqual({ field: id, beforeBottomPx: 1990, afterBottomPx: 1496, topPx: 1517, gapDp: 8 });

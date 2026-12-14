@@ -289,8 +289,6 @@ const MODELS_FILTER_PANEL_RESOURCE_ID = "models-filter-panel";
 const MODELS_FILTER_CLEAR_RESOURCE_ID = "models-filter-clear";
 const MODELS_SORT_TOGGLE_RESOURCE_ID = "models-sort-toggle";
 const MODELS_SORT_PANEL_RESOURCE_ID = "models-sort-panel";
-const MODELS_FILTER_SIZE_LARGE_RESOURCE_ID = "filter-option-size-large";
-const MODELS_FILTER_NO_TOKEN_REQUIRED_RESOURCE_ID = "filter-option-no-token-required";
 const MODEL_WARMUP_BANNER_RESOURCE_ID = "model-warmup-banner-container";
 const MODEL_WARMUP_LABEL_FRAGMENTS = [
   "Initializing",
@@ -446,10 +444,6 @@ const MODELS_TAB_LABELS = ["Models", "Модели"];
 const MODEL_CATALOG_LABELS = ["Chat models", "Модели для чата", "Model Catalog", "Каталог моделей"];
 const ALL_MODELS_LABELS = ["All Models", "Все модели"];
 const DOWNLOADED_TAB_LABELS = ["Downloaded", "Загруженные"];
-const MODELS_FILTER_TOGGLE_LABELS = ["Filters", "Фильтры"];
-const MODELS_FILTER_SIZE_LARGE_LABELS = ["> 5 GB", "> 5 ГБ"];
-const MODELS_FILTER_NO_TOKEN_REQUIRED_LABELS = ["No token required", "Без токена"];
-const MODELS_FILTER_CLEAR_LABELS = ["Clear", "Очистить"];
 const CLEAR_FILTERS_LABELS = ["Clear filters", "Очистить фильтры"];
 const MOST_DOWNLOADED_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.models.sortMostDownloaded);
 const MOST_POPULAR_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.models.sortMostPopular);
@@ -3310,6 +3304,9 @@ function measureModelFileKeyboard(snapshot, frame, before) {
   if (!field?.focused || !bounds || bounds.bottom > frame.top
     || bounds.bottom - bounds.top < Math.max(32 * frame.density, before.bounds.bottom - before.bounds.top - 2 * frame.density)) {
     throw new Error("The focused model file field is clipped, missing or covered by the keyboard.");
+  }
+  if (frame.top - bounds.bottom < 4 * frame.density) {
+    throw new Error("The model file field needs visible spacing above the keyboard.");
   }
   return {
     field: before.resourceId, beforeBottomPx: before.bounds.bottom, afterBottomPx: bounds.bottom,
@@ -8742,35 +8739,6 @@ function readTransferredMetroOwnership(ownershipPath) {
   return { ...ownership, ownershipPath };
 }
 
-function installTransferredMetroSignalHandlers(getOwnership, processRef = process) {
-  let isHandlingSignal = false;
-  const remove = () => {
-    processRef.removeListener("SIGINT", onSigint);
-    processRef.removeListener("SIGTERM", onSigterm);
-  };
-  const handle = (signal) => {
-    if (isHandlingSignal) {
-      return;
-    }
-    isHandlingSignal = true;
-    try {
-      cleanupTransferredMetroOwnership(getOwnership());
-    } catch (error) {
-      console.error(
-        `[android-scenarios] Metro cleanup after ${signal} failed: ${describeAndroidQaError(error, "metro-cleanup-failed")}`
-      );
-    } finally {
-      remove();
-      processRef.kill(processRef.pid, signal);
-    }
-  };
-  const onSigint = () => handle("SIGINT");
-  const onSigterm = () => handle("SIGTERM");
-  processRef.once("SIGINT", onSigint);
-  processRef.once("SIGTERM", onSigterm);
-  return remove;
-}
-
 function cleanupTransferredMetroOwnership(ownership, options = {}) {
   if (!ownership) {
     return;
@@ -9687,25 +9655,6 @@ async function waitForAnyTappableNode(adbPath, serial, labels, options = {}) {
   );
 }
 
-async function waitForAnyNodeWithPicker(adbPath, serial, labels, options = {}, picker) {
-  const resolvedPicker = picker ?? pickBestNode;
-  const { match, snapshot } = await waitForSnapshotMatch(
-    adbPath,
-    serial,
-    options,
-    (candidateSnapshot) => findAnyNodeInSnapshot(candidateSnapshot, labels, options, resolvedPicker)
-  );
-  if (match) {
-    return match;
-  }
-
-  throw new Error(
-    withUiSnapshotSummary(
-      snapshot,
-      `Timed out waiting for any of: ${labels.map((label) => `"${label}"`).join(", ")}.`
-    )
-  );
-}
 
 async function findAnyNodeNow(adbPath, serial, labels, options = {}) {
   return findAnyNodeInSnapshot(createUiSnapshot(adbPath, serial), labels, options);

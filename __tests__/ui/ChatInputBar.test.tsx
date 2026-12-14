@@ -1076,6 +1076,22 @@ describe('ChatInputBar', () => {
     }
   });
 
+  it('defers no-model image advice until the attachment menu opens', () => {
+    const screen = render(
+      <ChatInputBar
+        onSendMessage={jest.fn()}
+        onAttachImages={jest.fn()}
+        imageAttachmentsEnabled={false}
+        imageAttachmentsDisabledReason="chat.visionReadiness.noModel"
+      />,
+    );
+    expect(screen.queryByText('chat.visionReadiness.noModel')).toBeNull();
+    fireEvent.press(screen.getByTestId('chat-attach-menu-button'));
+    expect(screen.getByLabelText('chat.attachments.attachImageAccessibilityLabel').props.accessibilityHint)
+      .toBe('chat.visionReadiness.noModel');
+    expect(screen.getAllByText('chat.visionReadiness.noModel').length).toBeGreaterThan(0);
+  });
+
   it('keeps attachment controls disabled with every non-ready readiness explanation', () => {
     const restorePlatform = mockPlatformOS('android');
     const readinessKeys = [

@@ -34,11 +34,12 @@ jest.mock('react-native-css-interop', () => {
 });
 
 const mockPush = jest.fn();
+let mockPickerRequest: string | undefined;
 let mockInitialTab: string | undefined = 'downloaded';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),
-  useLocalSearchParams: () => ({ initialTab: mockInitialTab }),
+  useLocalSearchParams: () => ({ initialTab: mockInitialTab, pickerRequest: mockPickerRequest }),
 }));
 
 jest.mock('../../src/components/ui/box', () => {
@@ -170,6 +171,7 @@ function hasAncestorWithTestId(node: any, testID: string): boolean {
 describe('ModelsCatalogScreen', () => {
   afterEach(() => {
     mockInitialTab = 'downloaded';
+    mockPickerRequest = undefined;
     mockHoldDeferredCatalogSnapshot = false;
     mockDeferredCatalogSnapshot = undefined;
     mockModelsListStates = [];
@@ -220,6 +222,28 @@ describe('ModelsCatalogScreen', () => {
 
     expect(getByTestId('models-active-tab').props.children).toBe('downloaded');
     expect(getByTestId('models-list-state').props.children).toBe('downloaded::0');
+  });
+
+  it('resets a stale query and tab on each explicit picker request while preserving normal browsing', () => {
+    mockPickerRequest = 'first';
+    const { getByTestId, rerender } = render(<ModelsCatalogScreen />);
+    const state = () => getByTestId('models-list-state').props.children;
+    fireEvent.press(getByTestId('search-llama'));
+    fireEvent.press(getByTestId('switch-to-all'));
+    rerender(<ModelsCatalogScreen />);
+    expect(state()).toBe('all:llama:1');
+
+    mockPickerRequest = 'second';
+    rerender(<ModelsCatalogScreen />);
+    expect(state()).toBe('downloaded::2');
+    fireEvent.press(getByTestId('search-mistral'));
+    rerender(<ModelsCatalogScreen />);
+    expect(state()).toBe('downloaded:mistral:3');
+
+    mockInitialTab = 'all';
+    mockPickerRequest = 'third';
+    rerender(<ModelsCatalogScreen />);
+    expect(state()).toBe('all::4');
   });
 
   it('updates the search session only when the query changes and opens storage from the header', () => {

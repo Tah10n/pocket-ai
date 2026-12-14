@@ -243,7 +243,10 @@ describe('HomeScreen', () => {
         expect(action.props.accessibilityHint).toContain('home.activeModelEmptyDescription');
         fireEvent.press(action);
 
-        expect(mockNavigate).toHaveBeenCalledWith('/(tabs)/models');
+        expect(mockNavigate).toHaveBeenCalledWith({
+            pathname: '/(tabs)/models',
+            params: { initialTab: 'all', pickerRequest: expect.any(String) },
+        });
     });
 
     it('opens the downloaded tab when there is no active model but local models exist', () => {
@@ -270,7 +273,7 @@ describe('HomeScreen', () => {
 
         expect(mockNavigate).toHaveBeenCalledWith({
             pathname: '/(tabs)/models',
-            params: { initialTab: 'downloaded' },
+            params: { initialTab: 'downloaded', pickerRequest: expect.any(String) },
         });
     });
 

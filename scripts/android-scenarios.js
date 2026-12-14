@@ -215,8 +215,7 @@ const ANDROID_UI_LOCALES = [
 const CHAT_EMPTY_LABELS = [
   "No messages yet",
   "Сообщений пока нет",
-  "Load a model to continue chatting",
-  "Загрузите модель, чтобы продолжить чат",
+  ...ANDROID_UI_LOCALES.map(({ chat }) => chat.loadModelWarning),
 ];
 const CHAT_ROUTE_LABELS = [
   ...CHAT_EMPTY_LABELS,
@@ -434,12 +433,10 @@ const ASSISTANT_MESSAGE_COMPLETE_RESOURCE_ID_FRAGMENT = "assistant-message-state
 const NO_MODEL_STATE_LABELS = [
   "NO MODEL LOADED",
   "МОДЕЛЬ НЕ ЗАГРУЖЕНА",
-  "Load a model to continue chatting",
-  "Загрузите модель, чтобы продолжить чат",
+  ...ANDROID_UI_LOCALES.map(({ chat }) => chat.loadModelWarning),
   "Choose a local model",
   "Выберите локальную модель",
-  "Load Model",
-  "Загрузить модель",
+  ...ANDROID_UI_LOCALES.map(({ chat }) => chat.loadModel),
   "Download Model",
   "Скачать модель",
   "Browse Models",

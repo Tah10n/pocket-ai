@@ -1,5 +1,6 @@
 import React from 'react';
 import { Alert, StyleSheet } from 'react-native';
+import { useTranslation } from 'react-i18next';
 import { act, fireEvent, render, renderHook } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useChatModelSwitchGuard } from '../../src/hooks/useChatModelSwitchGuard';
@@ -295,6 +296,24 @@ describe('SettingsScreen', () => {
     expect(view.getByText('560 MB')).toBeTruthy();
     fireEvent.press(view.getByTestId('settings-open-storage'));
     expect(mockPush).toHaveBeenCalledWith('/storage');
+  });
+
+  it('uses the Russian locale for device, app, and model measurements', async () => {
+    const { result } = renderHook(() => useTranslation());
+    const { i18n } = result.current;
+    const initialLanguage = i18n.language;
+    try {
+      await i18n.changeLanguage('ru');
+      mockEngineState = { activeModelId: 'author/model' };
+      mockEngineIsReady = true;
+      (llmEngineService.getActiveModelUsage as jest.Mock).mockReturnValue({ ramIncreaseBytes: 1_300_000_000, fileBytes: 805_000_000 });
+      const view = await renderScreen();
+      for (const label of ['≈ 1,3 ГБ', '2,0 ГБ', '805 МБ', '12 ГБ', '3,0 ГБ']) {
+        expect(view.getByText(label)).toBeTruthy();
+      }
+    } finally {
+      await i18n.changeLanguage(initialLanguage);
+    }
   });
 
   it('offers a quick return to the meters when pressing the tab and cleans up the listener', async () => {

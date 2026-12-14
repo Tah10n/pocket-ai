@@ -23,8 +23,7 @@ const CHAT_TAB_LABELS = ["Chat", "Чат"];
 const CHAT_EMPTY_LABELS = [
   "No messages yet",
   "Сообщений пока нет",
-  "Load a model to continue chatting",
-  "Загрузите модель, чтобы продолжить чат",
+  ...locales.map(({ chat }) => chat.loadModelWarning),
 ];
 const MODELS_TAB_LABELS = ["Models", "Модели"];
 const MODEL_CATALOG_LABELS = ["Chat models", "Модели для чата", "Model Catalog", "Каталог моделей"];
@@ -203,7 +202,7 @@ function buildScreens() {
       description: "Capture the Settings tab.",
       run: async (ctx) => {
         await goToSettings(ctx);
-        await ctx.scrollToSetting(THEME_MODE_LABELS);
+        await ctx.expectAnyText(locales.map(({ settings }) => settings.memoryTitle));
       },
     },
     {

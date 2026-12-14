@@ -581,6 +581,8 @@ export const ChatInputBar = ({
 
         if (
             imageAttachmentDisabledReasonText
+            && (imageAttachmentsDisabledReason !== 'chat.visionReadiness.noModel'
+                || isAttachmentMenuVisible || attachmentDrafts.length > 0)
             && imageAttachmentsDisabledReason !== 'chat.visionReadiness.ready'
             && imageAttachmentsDisabledReason !== 'chat.visionReadiness.textOnly'
             && (attachmentDrafts.length > 0 || imageAttachmentsDisabledReason !== 'chat.visionReadiness.initializing')

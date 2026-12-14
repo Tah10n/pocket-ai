@@ -111,6 +111,7 @@ import { performanceMonitor } from '../../services/PerformanceMonitor';
 import { registry } from '../../services/LocalStorageRegistry';
 import { presetManager } from '../../services/PresetManager';
 import { useChatStore } from '../../store/chatStore';
+import { createModelsCatalogRoute } from '../../store/modelsCatalogTabs';
 import { getShortModelLabel } from '@/utils/modelLabel';
 import { AppError, getErrorMessage, getReportedErrorMessage, toAppError } from '../../services/AppError';
 import {
@@ -1812,6 +1813,7 @@ const ChatScreenContent = () => {
         : t('chat.thermalDescriptionElevated');
     const activeThreadNeedsItsModel = Boolean(activeThread || retryDraftModelId) && !isCurrentChatModelReady;
     const activeThreadModelUnavailable = activeThreadNeedsItsModel && !canLoadCurrentThreadModel && !retryDraftModelId;
+    const hasDownloadedModels = downloadedModels.length > 0;
     const recoveryTitle = activeThreadModelUnavailable
         ? t('chat.threadModelUnavailableTitle')
         : activeThreadNeedsItsModel
@@ -1825,7 +1827,9 @@ const ChatScreenContent = () => {
             ? t('chat.threadModelRequiredDescription', { model: modelLabel })
             : hasActiveModel
                 ? t('chat.warmingUpDescription')
-                : t('chat.loadModelDescription');
+                : hasDownloadedModels
+                    ? t('chat.chooseDownloadedDescription')
+                    : t('chat.loadModelDescription');
     const selectedPreset = activeThread?.presetSnapshot
         ?? (settings.activePresetId ? resolvePresetSnapshot(settings.activePresetId) : null);
     const activePresetLabel = selectedPreset?.id ? selectedPreset.name : t('common.default');
@@ -1853,15 +1857,12 @@ const ChatScreenContent = () => {
         shouldFloatComposerOverContent,
         isKeyboardVisible: isAndroidKeyboardOpen,
     });
-    const hasDownloadedModels = downloadedModels.length > 0;
-    const modelRecoveryActionRoute = useMemo(
-        () => (
-            hasDownloadedModels
-                ? ({ pathname: '/(tabs)/models', params: { initialTab: 'downloaded' } } as const)
-                : '/(tabs)/models'
-        ),
-        [hasDownloadedModels],
-    );
+    const canOpenModelSelector = hasDownloadedModels && !isGenerationBusy && !isAutotuning;
+    const openModelSelector = useCallback(() => {
+        if (!canOpenModelSelector) return;
+        setActionPanel(null);
+        setModelSelectorOpen(true);
+    }, [canOpenModelSelector]);
     const resolvedModelRecoveryActionLabel = canLoadCurrentThreadModel || retryDraftModelId
         ? t('chat.loadThreadModel')
         : hasActiveModel
@@ -1869,6 +1870,9 @@ const ChatScreenContent = () => {
             : hasDownloadedModels
                 ? t('chat.loadModel')
                 : t('chat.downloadModel');
+    const modelRecoveryIcon = canLoadCurrentThreadModel
+        ? 'play-arrow'
+        : hasDownloadedModels ? 'list' : 'download';
     const headerModelLabel = shouldShowRecoveryCard && !hasActiveModel && !retryDraftModelId
         ? undefined
         : activeChatModel?.name?.trim() || modelLabel;
@@ -2370,7 +2374,11 @@ const ChatScreenContent = () => {
                 ),
             );
             if (!threadModelId || !canLoadModel) {
-                router.navigate(modelRecoveryActionRoute);
+                if (hasDownloadedModels && !hasActiveModel) {
+                    openModelSelector();
+                } else {
+                    router.navigate(createModelsCatalogRoute(hasDownloadedModels ? 'downloaded' : 'all'));
+                }
                 return;
             }
 
@@ -2406,8 +2414,10 @@ const ChatScreenContent = () => {
         }
     }, [
         executeThreadModelLoad,
-        modelRecoveryActionRoute,
+        hasActiveModel,
+        hasDownloadedModels,
         newThreadRevision,
+        openModelSelector,
         retryDraftModelId,
         router,
         showAlertForError,
@@ -3741,13 +3751,8 @@ const ChatScreenContent = () => {
                     setPresetSelectorOpen(true);
                 }}
                 canOpenPresetSelector={!isGenerationBusy}
-                onOpenModelSelector={hasDownloadedModels
-                    ? () => {
-                        setActionPanel(null);
-                        setModelSelectorOpen(true);
-                    }
-                    : undefined}
-                canOpenModelSelector={hasDownloadedModels && !isGenerationBusy && !isAutotuning}
+                onOpenModelSelector={hasDownloadedModels ? openModelSelector : undefined}
+                canOpenModelSelector={canOpenModelSelector}
                 canOpenModelControls={Boolean(configurableModelId) && !isGenerationBusy && !isModelSelectionPending && !isAutotuning}
                 onBack={!isGenerationBusy && router.canGoBack() ? () => router.back() : undefined}
             />
@@ -3877,7 +3882,7 @@ const ChatScreenContent = () => {
                                     void handleModelRecoveryAction();
                                 }}
                                 tone="warning"
-                                iconName={hasActiveModel ? 'hourglass-empty' : 'download'}
+                                iconName={hasActiveModel ? 'hourglass-empty' : modelRecoveryIcon}
                                 testID="chat-recovery-banner"
                             />
                         </Box>
@@ -3997,7 +4002,7 @@ const ChatScreenContent = () => {
                                     className="items-center px-6 py-8"
                                 >
                                     <ScreenIconTile
-                                        iconName={retryDraftModelId && !isModelInitializing ? 'refresh' : hasActiveModel ? 'hourglass-empty' : 'download'}
+                                        iconName={retryDraftModelId && !isModelInitializing ? 'refresh' : hasActiveModel ? 'hourglass-empty' : modelRecoveryIcon}
                                         tone="warning"
                                         size="lg"
                                         iconSize="xl"
@@ -4052,7 +4057,7 @@ const ChatScreenContent = () => {
                                         }}
                                     >
                                         <MaterialSymbols
-                                            name={retryDraftModelId ? 'refresh' : hasActiveModel ? 'tune' : 'download'}
+                                            name={retryDraftModelId ? 'refresh' : hasActiveModel ? 'tune' : modelRecoveryIcon}
                                             size={18}
                                             colorRole="onAccent"
                                         />

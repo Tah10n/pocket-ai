@@ -2,6 +2,7 @@ import React, {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -139,8 +140,8 @@ function renderCatalogContentContainer(content: ReactNode, floatingControls: Rea
 
 export const ModelsCatalogScreen = () => {
   const router = useRouter();
-  const params = useLocalSearchParams<{ initialTab?: string }>();
-  const requestedTab = resolveModelsCatalogTab(params.initialTab);
+  const { initialTab, pickerRequest } = useLocalSearchParams<{ initialTab?: string; pickerRequest?: string }>();
+  const requestedTab = resolveModelsCatalogTab(initialTab);
   const [activeTab, setActiveTab] = useState<ModelsCatalogTab>(requestedTab);
   const [searchState, setSearchState] = useState({ query: '', sessionKey: 0 });
   const { query: searchQuery, sessionKey: searchSessionKey } = searchState;
@@ -161,10 +162,6 @@ export const ModelsCatalogScreen = () => {
     MODEL_CATALOG_LIST_TOP_OFFSET,
   );
 
-  useEffect(() => {
-    setActiveTab(requestedTab);
-  }, [requestedTab]);
-
   const handleSearchChange = useCallback((query: string) => {
     setSearchState((current) => {
       if (current.query === query) {
@@ -177,6 +174,12 @@ export const ModelsCatalogScreen = () => {
       };
     });
   }, []);
+
+  useLayoutEffect(() => {
+    if (!initialTab) return;
+    setActiveTab(requestedTab);
+    if (pickerRequest) handleSearchChange('');
+  }, [handleSearchChange, initialTab, pickerRequest, requestedTab]);
 
   const handleTabChange = useCallback((tab: ModelsCatalogTab) => {
     setActiveTab(tab);

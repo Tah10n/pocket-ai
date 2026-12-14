@@ -7009,10 +7009,17 @@ describe('ChatScreen', () => {
     const { getByText } = render(React.createElement(ChatScreen));
 
     fireEvent.press(getByText('chat.downloadModel'));
-    expect(mockRouterNavigate).toHaveBeenCalledWith('/(tabs)/models');
+    expect(mockRouterNavigate).toHaveBeenCalledWith({
+      pathname: '/(tabs)/models',
+      params: { initialTab: 'all', pickerRequest: expect.any(String) },
+    });
   });
 
-  it('offers a load-model recovery action when downloaded models already exist', () => {
+  it.each(['new', 'restored'])('chooses and loads a downloaded model inside a %s chat', async (chatState) => {
+    if (chatState === 'new') {
+      updateSettings({ activeModelId: null });
+      useChatStore.setState({ threads: {}, activeThreadId: null });
+    }
     mockEngineState = {
       activeModelId: null,
       status: 'idle',
@@ -7028,13 +7035,22 @@ describe('ChatScreen', () => {
       },
     ]);
 
-    const { getByText } = render(React.createElement(ChatScreen));
-
-    fireEvent.press(getByText('chat.loadModel'));
-    expect(mockRouterNavigate).toHaveBeenCalledWith({
-      pathname: '/(tabs)/models',
-      params: { initialTab: 'downloaded' },
-    });
+    const { getByText, getByTestId, queryByTestId } = render(React.createElement(ChatScreen));
+    const beforeThread = useChatStore.getState().activeThreadId;
+    expect(getByText(chatState === 'new'
+      ? 'chat.chooseDownloadedDescription'
+      : 'chat.threadModelUnavailableDescription')).toBeTruthy();
+    await act(async () => { fireEvent.press(getByText('chat.loadModel')); });
+    expect(getByTestId('chat-model-selector-sheet')).toBeTruthy();
+    expect(mockRouterNavigate).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.press(getByTestId('model-option-downloaded-model')); });
+    expect(mockLoadModel).toHaveBeenCalledTimes(1);
+    expect(mockLoadModel).toHaveBeenCalledWith('downloaded-model', undefined);
+    expect(queryByTestId('chat-model-selector-sheet')).toBeNull();
+    expect(useChatStore.getState().activeThreadId).toBe(beforeThread);
+    if (chatState === 'restored') {
+      expect(useChatStore.getState().getActiveThread()?.activeModelId).toBe('downloaded-model');
+    }
   });
 
   it('shows an overheating warning banner when thermal state is elevated', () => {

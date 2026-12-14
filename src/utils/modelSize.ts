@@ -52,6 +52,31 @@ export function normalizePositiveByteSize(value: number | null | undefined): num
     : null;
 }
 
+const DEVICE_UNITS = {
+  en: ['B', 'KB', 'MB', 'GB', 'TB'],
+  ru: ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'],
+} as const;
+
+export function formatDeviceBytes(
+  value: number,
+  language?: string,
+  style: 'capacity' | 'compact' = 'capacity',
+): string {
+  if (!Number.isFinite(value) || value < 0) return '—';
+  const ru = /^ru(?:[-_]|$)/i.test(language ?? '');
+  const units = ru ? DEVICE_UNITS.ru : DEVICE_UNITS.en;
+  if (value === 0) return `0 ${units[2]}`;
+  let amount = value;
+  let index = 0;
+  while (amount >= 1000 && index < units.length - 1) {
+    amount /= 1000;
+    index += 1;
+  }
+  const precision = index > 0 && (amount < 10 || (style === 'capacity' && index >= 3)) ? 1 : 0;
+  const label = amount.toFixed(precision);
+  return `${ru ? label.replace('.', ',') : label} ${units[index]}`;
+}
+
 export function formatModelFileSize(
   value: number | null | undefined,
   unknownLabel: string,

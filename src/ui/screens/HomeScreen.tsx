@@ -17,6 +17,7 @@ import { useModelRegistryRevision } from '@/hooks/useModelRegistryRevision';
 import { registry } from '@/services/LocalStorageRegistry';
 import { performanceMonitor } from '@/services/PerformanceMonitor';
 import { getReportedErrorMessage } from '../../services/AppError';
+import { createModelsCatalogRoute } from '@/store/modelsCatalogTabs';
 import { useBootstrapStore } from '@/store/bootstrapStore';
 import { useTabListInsets } from '../../hooks/useTabBarContentInset';
 import { screenLayoutMetrics } from '../../utils/themeTokens';
@@ -50,9 +51,9 @@ const HomeScreenContent = () => {
   }, []);
 
   const handleOpenModelPicker = () => {
-    const hasDownloadedModels = registry.getDownloadedChatModelsCount() > 0;
-    if (!engineState.activeModelId && hasDownloadedModels) {
-      router.navigate({ pathname: '/(tabs)/models', params: { initialTab: 'downloaded' } });
+    if (!engineState.activeModelId) {
+      const hasDownloadedModels = registry.getDownloadedChatModelsCount() > 0;
+      router.navigate(createModelsCatalogRoute(hasDownloadedModels ? 'downloaded' : 'all'));
       return;
     }
 

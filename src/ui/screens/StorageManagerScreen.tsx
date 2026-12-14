@@ -22,23 +22,11 @@ import {
     type AppStorageMetrics,
 } from '../../services/StorageManagerService';
 import { getReportedErrorMessage, reportPrivacySafeError, toAppError } from '../../services/AppError';
-import { formatModelFileSize } from '../../utils/modelSize';
+import { formatDeviceBytes, formatModelFileSize } from '../../utils/modelSize';
 import { toTestIdSegment } from '../../utils/testIds';
 
 type BusyAction = 'cache' | 'quarantine' | 'chat' | 'settings' | `offload:${string}` | `offload:${string}:reset` | null;
 type MetricsLoadState = 'loading' | 'ready' | 'error';
-
-function formatBytes(value: number) {
-    if (!Number.isFinite(value) || value <= 0) return '0 MB';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let size = value;
-    let index = 0;
-    while (size >= 1000 && index < units.length - 1) {
-        size /= 1000;
-        index += 1;
-    }
-    return `${size.toFixed(size >= 10 || index === 0 ? 0 : 1)} ${units[index]}`;
-}
 
 function ActionCard({
     title,
@@ -189,6 +177,7 @@ export function StorageManagerScreen() {
 
     const quarantineCount = appMetrics?.quarantinedModelFiles.count ?? 0;
     const quarantineBytes = appMetrics?.quarantinedModelFiles.bytes ?? 0;
+    const formatBytes = (bytes: number) => formatDeviceBytes(bytes, i18n?.language, 'compact');
     const quarantineSizeLabel = formatBytes(quarantineBytes);
 
     const handleDeleteModel = useCallback((modelId: string, modelName: string) => {

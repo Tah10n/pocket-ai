@@ -32,6 +32,7 @@ import { llmEngineService } from '../../services/LLMEngineService';
 import { getErrorMessage } from '../../services/AppError';
 import { getAppStorageMetrics, type AppStorageMetrics } from '../../services/StorageManagerService';
 import { getSettings, subscribeSettings, updateSettings } from '../../services/SettingsStore';
+import { formatDeviceBytes } from '../../utils/modelSize';
 import { screenLayoutMetrics, semanticColorTokens, withAlpha, type ThemeTone } from '../../utils/themeTokens';
 
 function clampPercentage(value: number) {
@@ -43,42 +44,6 @@ function clampPercentage(value: number) {
 }
 
 const visualThemeMetadata = getThemeMetadata();
-
-function formatSystemCapacity(value: number) {
-    if (!Number.isFinite(value) || value <= 0) {
-        return '0 MB';
-    }
-
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let size = value;
-    let unitIndex = 0;
-
-    while (size >= 1000 && unitIndex < units.length - 1) {
-        size /= 1000;
-        unitIndex += 1;
-    }
-
-    const precision = unitIndex >= 3 ? 1 : (size >= 10 || unitIndex === 0 ? 0 : 1);
-    return `${size.toFixed(precision)} ${units[unitIndex]}`;
-}
-
-function formatBytes(value: number) {
-    if (!Number.isFinite(value) || value <= 0) {
-        return '0 MB';
-    }
-
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let size = value;
-    let unitIndex = 0;
-
-    while (size >= 1000 && unitIndex < units.length - 1) {
-        size /= 1000;
-        unitIndex += 1;
-    }
-
-    const precision = size >= 10 || unitIndex === 0 ? 0 : 1;
-    return `${size.toFixed(precision)} ${units[unitIndex]}`;
-}
 
 function formatPercent(value: number) {
     return `${Math.round(clampPercentage(value))}%`;
@@ -368,6 +333,7 @@ const SettingsScreenContent = () => {
     const modelUsage = isEngineReady && engineState.activeModelId
         ? llmEngineService.getActiveModelUsage(engineState.activeModelId)
         : null;
+    const formatSystemCapacity = (bytes: number) => formatDeviceBytes(bytes, i18n?.language);
     const ramAppUsageSummary = ramAppUsedBytes > 0 ? formatSystemCapacity(ramAppUsedBytes) : '—';
     const ramPrimaryValue = isSystemRamSource ? formatSystemCapacity(ramUsedBytes) : ramAppUsageSummary;
     const ramPrimaryLabel = isSystemRamSource
@@ -381,7 +347,7 @@ const SettingsScreenContent = () => {
     const ramUsedTrackPercentage = clampPercentage(ramUsedPercentage);
     const ramAppTrackPercentage = Math.min(clampPercentage(ramAppUsedPercentage), ramUsedTrackPercentage);
     const storageSystemUsageSummary = hasStorageUsage ? formatPercent(storageUsedPercentage) : '—';
-    const storageAppUsageSummary = appStorageMetrics ? formatBytes(appFilesBytes) : '—';
+    const storageAppUsageSummary = appStorageMetrics ? formatDeviceBytes(appFilesBytes, i18n?.language, 'compact') : '—';
     const storageUsedTrackPercentage = clampPercentage(storageUsedPercentage);
     const storageAppTrackPercentage = Math.min(clampPercentage(appStoragePercentage), storageUsedTrackPercentage);
 

@@ -165,6 +165,15 @@ it.each([
   expect(ctx.expectAnyText).toHaveBeenCalledWith(locales.map(marker));
 });
 
+it('captures Settings where it opens, with the memory reading visible before scrolling', async () => {
+  const ctx = sessionContext();
+  const locales = [require('../../src/i18n/locales/en.json'), require('../../src/i18n/locales/ru.json')];
+  await buildScreens().find(screen => screen.id === 'settings').run(ctx);
+  expect(ctx.openSettingsTab).toHaveBeenCalled();
+  expect(ctx.expectAnyText).toHaveBeenCalledWith(locales.map(locale => locale.settings.memoryTitle));
+  expect(ctx.scrollToSetting).not.toHaveBeenCalled();
+});
+
 it('uses the token row and its destination without requiring the theme heading to stay visible', async () => {
   const ctx = sessionContext();
   await buildScreens().find(screen => screen.id === 'huggingface-token').run(ctx);

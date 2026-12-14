@@ -2,6 +2,7 @@ import {
   DECIMAL_GIGABYTE,
   UNKNOWN_PROJECTOR_MEMORY_FIT_FALLBACK_BYTES,
   UNKNOWN_SPECULATIVE_DRAFT_MEMORY_FIT_FALLBACK_BYTES,
+  formatDeviceBytes,
   formatModelFileSize,
   formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
@@ -18,6 +19,21 @@ import {
 import { buildProjectorArtifactId } from '../../src/utils/modelProjectors';
 
 describe('modelSize', () => {
+  it('formats measured memory and disk sizes with decimal units in the current language', () => {
+    expect(formatDeviceBytes(271_000_000, 'ru')).toBe('271 МБ');
+    expect(formatDeviceBytes(1_298_000_000, 'ru-RU')).toBe('1,3 ГБ');
+    expect(formatDeviceBytes(16_777_216_000, 'ru_RU')).toBe('16,8 ГБ');
+    expect(formatDeviceBytes(16_777_216_000, 'en')).toBe('16.8 GB');
+    expect(formatDeviceBytes(12_000_000_000, 'en', 'compact')).toBe('12 GB');
+    expect(formatDeviceBytes(456_000, 'ru', 'compact')).toBe('456 КБ');
+    expect(formatDeviceBytes(4_000_000, 'ru', 'compact')).toBe('4,0 МБ');
+    expect(formatDeviceBytes(512, 'ru')).toBe('512 Б');
+    expect(formatDeviceBytes(0, 'ru')).toBe('0 МБ');
+    expect(formatDeviceBytes(0)).toBe('0 MB');
+    expect(formatDeviceBytes(-1, 'ru')).toBe('—');
+    expect(formatDeviceBytes(NaN)).toBe('—');
+  });
+
   it('keeps the picked file size separate from the size including companions', () => {
     expect(formatModelSizeBreakdown(16_560_000_000, 17_930_000_000, 'Unknown')).toEqual({
       fileLabel: '16.56 GB',

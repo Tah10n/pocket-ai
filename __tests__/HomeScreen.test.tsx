@@ -85,8 +85,7 @@ jest.mock('@/services/LocalStorageRegistry', () => ({
 jest.mock('react-native/Libraries/EventEmitter/NativeEventEmitter');
 
 jest.mock('@/components/ui/RecentConversationsList', () => {
-    const mockReact = require('react');
-    const { Pressable, Text, View } = require('react-native');
+    const { Pressable, Text, View } = jest.requireActual<typeof import('react-native')>('react-native');
 
     return {
         RecentConversationsList: ({ onDeleteConversation, onOpenConversation, onViewAllConversations }: any) => (
@@ -173,8 +172,13 @@ describe('HomeScreen', () => {
     it.each(['default', 'glass'] as const)('shows one readable active model and one status in %s', themeId => {
         const name = 'Android QA SmolLM2 135M Instruct';
         mockEngineState = { activeModelId: 'org/model', status: EngineStatus.READY };
+        reactI18nextMock.__setTranslationOverride('home.activeModelStorage', '{{size}} on disk');
         mockGetModels.mockReturnValue([{
             id: 'org/model', lifecycleStatus: 'active', name, author: 'Author / HuggingFaceTB', size: 123_000_000,
+            artifacts: [
+                { id: 'a', kind: 'lora_adapter', installState: 'installed', sizeBytes: 5_000_000 },
+                { id: 'b', kind: 'lora_adapter', installState: 'paused', localPath: 'partial.gguf', sizeBytes: 8_000_000 },
+            ],
         }]);
         const view = render(
             <SafeAreaProvider
@@ -191,7 +195,7 @@ describe('HomeScreen', () => {
         const title = view.getByText(name);
         expect(title.props.numberOfLines).toBeUndefined();
         expect(title.props.allowFontScaling).not.toBe(false);
-        expect(view.getByText('Author / HuggingFaceTB · 0.12 GB')).toBeTruthy();
+        expect(view.getByText('Author / HuggingFaceTB · 128 MB on disk')).toBeTruthy();
         expect(view.getAllByText('home.activeModelStatusReady')).toHaveLength(1);
         expect(view.queryByText('home.activeModelEngineLoaded')).toBeNull();
         expect(view.queryByText('home.activeModelTitle')).toBeNull();

@@ -439,8 +439,9 @@ part of the production app surface.
 - Switch theme between `light`, `system`, and `dark`.
 - Switch language between English and Russian.
 - With a model running, open `Settings` and check that memory and storage come first. Scroll down and tap the tab again to return to the readings.
-- Verify that Android's available RAM and the live `App` reading refresh on screen. When comparable samples exist, the estimated increase during model loading appears separately from the active file size. Unload or switch models and check that both model readings clear or update.
+- Verify that Android's available RAM and the live `App` reading refresh on screen. When comparable samples exist, the estimated increase during model loading appears separately from the active model’s files on disk. Unload or switch models and check that both model readings clear or update.
 - Open the storage manager from the storage card. Check decimal units in English and Russian, including with large text. An unavailable free-space reading should display a dash. A full disk should show zero free space.
+- Compare a fully downloaded model on Home, in Settings and in Storage Manager. A model with a downloaded projector should include both files. A voice with a decoder should match the total in Read aloud. Count a shared file once in the app total. When only the decoder is missing, the download button should show the remaining bytes.
 - Open `Privacy` from `Settings`. Check that offline chat, attachments and voices, network activity, local storage and data controls are clear in both languages.
 - Open the Hugging Face token screen from `Settings`, verify save and clear both work, confirm the token field remains masked, and verify the education copy plus `Get token` external-link CTA.
 - Open `Instruction templates` and confirm preset creation, editing, activation, and deletion still work.

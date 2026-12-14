@@ -106,13 +106,13 @@ it('omits invalid admission values while retaining valid zero and 64 GiB bounds'
 });
 
 jest.mock('react-native-css-interop', () => {
-  const mockReact = require('react');
+  const mockReact = jest.requireActual<typeof import('react')>('react');
   return { createInteropElement: mockReact.createElement };
 });
 jest.mock('../../src/components/ui/ScreenShell', () => {
-  const mockReact = require('react'), { View } = require('react-native');
+  const mockReact = jest.requireActual<typeof import('react')>('react');
+  const { Pressable, Text, View } = jest.requireActual<typeof import('react-native')>('react-native');
   const Container = ({ children, ...props }: any) => mockReact.createElement(View, props, children);
-  const { Pressable, Text } = require('react-native');
   const Action = ({ children, iconName, ...props }: any) => mockReact.createElement(Pressable, props, children);
   const Segmented = ({ options, activeKey, onChange, disabled, ...props }: any) => mockReact.createElement(View, props,
     options.map((option: any) => mockReact.createElement(Pressable, { key: option.key, testID: option.testID,
@@ -129,15 +129,16 @@ jest.mock('../../src/services/SettingsStore', () => ({ subscribeSettings: (liste
 jest.mock('../../src/services/LocalStorageRegistry', () => ({ registry: { subscribeModels: () => () => undefined } }));
 let mockSetupState: TtsModelSetupState = { phase: 'idle', progress: 0 };
 let mockRecommendedInstalled = false;
+let mockRemainingVoiceBytes: number | undefined;
 const mockSetupListeners = new Set<() => void>();
 const mockStartProfile = jest.fn();
 const mockCancelModelSetup = jest.fn();
 jest.mock('../../src/services/TtsModelSetupService', () => ({
   getTtsVoiceRecommendation: (language: string) => {
-    const sizeMiB = language === 'ru' ? 473 : 524;
-    return { language, profileId: 'pinned-' + language, sizeMiB,
+    const totalBytes = language === 'ru' ? 496_257_344 : 549_536_256;
+    return { language, profileId: 'pinned-' + language, totalBytes,
       name: language === 'ru' ? 'Chatterbox Multilingual' : 'OuteTTS 1.0 (0.6B)',
-      downloadBytes: mockRecommendedInstalled ? 0 : sizeMiB * 1024 * 1024 };
+      downloadBytes: mockRecommendedInstalled ? 0 : (mockRemainingVoiceBytes ?? totalBytes) };
   },
   TtsModelSetupService: class {
     getState = () => mockSetupState;
@@ -167,7 +168,8 @@ jest.mock('../../src/services/AudioSamplePreviewService', () => ({ audioSamplePr
 } }));
 let mockRecordingProps: React.ComponentProps<typeof AudioRecordingSheet> | undefined;
 jest.mock('../../src/components/ui/AudioRecordingSheet', () => {
-  const mockReact = require('react'), { View } = require('react-native');
+  const mockReact = jest.requireActual<typeof import('react')>('react');
+  const { View } = jest.requireActual<typeof import('react-native')>('react-native');
   return { AudioRecordingSheet: (props: any) => { mockRecordingProps = props;
     return mockReact.createElement(View, { testID: 'reference-recording-sheet' }); } };
 });
@@ -207,6 +209,7 @@ beforeEach(() => {
   mockSettingsListeners.clear();
   mockSetupState = { phase: 'idle', progress: 0 };
   mockRecommendedInstalled = false;
+  mockRemainingVoiceBytes = undefined;
   mockSetupListeners.clear();
   mockSavedState = { voices: [], selectedVoiceId: null };
   mockSavedListeners.clear();
@@ -958,27 +961,27 @@ const translations = jest.requireMock('react-i18next') as {
 };
 
 it.each([
-  ['The sky is blue.', 'ru', 'en', 'OuteTTS 1.0 (0.6B)', 524],
-  ['Привет!', 'en', 'ru', 'Chatterbox Multilingual', 473],
-  ['Проверка API 2.0', 'en', 'ru', 'Chatterbox Multilingual', 473],
-  ['', 'ru-RU', 'ru', 'Chatterbox Multilingual', 473],
-  ['', 'en', 'en', 'OuteTTS 1.0 (0.6B)', 524],
-] as const)('offers only the matching explicit download for "%s" under %s', async (initialText, locale, language, name, mib) => {
+  ['The sky is blue.', 'ru', 'en', 'OuteTTS 1.0 (0.6B)', 549_536_256, '550 МБ'],
+  ['Привет!', 'en', 'ru', 'Chatterbox Multilingual', 496_257_344, '496 MB'],
+  ['Проверка API 2.0', 'en', 'ru', 'Chatterbox Multilingual', 496_257_344, '496 MB'],
+  ['', 'ru-RU', 'ru', 'Chatterbox Multilingual', 496_257_344, '496 МБ'],
+  ['', 'en', 'en', 'OuteTTS 1.0 (0.6B)', 549_536_256, '550 MB'],
+] as const)('offers only the matching explicit download for "%s" under %s', async (initialText, locale, language, name, bytes, label) => {
   mockSelection = { errorCode: 'selection_missing' };
   translations.__setMockLanguage(locale);
   translations.__setTranslationOverride('tts.setup.description', '{{model}} · {{language}}');
-  translations.__setTranslationOverride('tts.setup.download', 'Download · {{mib}} MiB');
+  translations.__setTranslationOverride('tts.setup.download', 'Download · {{size}}');
   try {
     const view = render(<TtsPreviewSheet {...props({ initialText })} />);
     expect(view.getByTestId('tts-recommended-description')).toHaveTextContent(
       name + ' · ' + (language === 'ru' ? 'tts.russian' : 'tts.english'),
     );
     const setup = view.getByTestId('tts-use-recommended-voice');
-    expect(setup).toHaveTextContent('Download · ' + mib + ' MiB');
+    expect(setup).toHaveTextContent('Download · ' + label);
     expect(mockStartProfile).not.toHaveBeenCalled();
     fireEvent.press(setup);
     await waitFor(() => expect(mockStartProfile).toHaveBeenCalledTimes(1));
-    expect(mockStartProfile).toHaveBeenCalledWith('pinned-' + language, expect.any(Function), mib * 1024 * 1024);
+    expect(mockStartProfile).toHaveBeenCalledWith('pinned-' + language, expect.any(Function), bytes);
     expect(mockStartProfile.mock.calls[0][1]()).toBe(true);
     expect(service.cancelAndClear).toHaveBeenCalled();
     expect(service.start).not.toHaveBeenCalled();
@@ -1013,6 +1016,22 @@ it('changes the offer as the text changes, without starting a stale download dur
   expect(mockStartProfile).not.toHaveBeenCalled();
   fireEvent.press(view.getByTestId('tts-use-recommended-voice'));
   await waitFor(() => expect(mockStartProfile).toHaveBeenCalledWith('pinned-ru', expect.any(Function), expect.any(Number)));
+});
+
+it.each([
+  [false, 'tts.setup.download', '148 MB'],
+  [true, 'tts.setup.installed', '550 MB'],
+] as const)('distinguishes remaining download from installed voice size (installed %s)', (installed, key, expected) => {
+  mockRecommendedInstalled = installed;
+  mockRemainingVoiceBytes = 147_794_080;
+  mockSelection = { errorCode: 'selection_missing' };
+  translations.__setMockLanguage('en');
+  translations.__setTranslationOverride(key, 'Voice · {{size}}');
+  try {
+    const view = render(<TtsPreviewSheet {...props({ initialText: 'The sky is blue.' })} />);
+    expect(view.getByText('Voice · ' + expected)).toBeTruthy();
+    expect(mockStartProfile).not.toHaveBeenCalled();
+  } finally { translations.__resetTranslations(); }
 });
 
 it('selects the installed Russian voice without permission to download and waits for a separate speech tap', async () => {
@@ -1122,13 +1141,16 @@ it('reports uncertain setup cleanup and disables further speech actions', async 
 });
 
 it('localizes setup stages and failures in English and Russian', () => {
+  expect(en.tts.setup.download).toContain('up to {{size}}');
+  expect(ru.tts.setup.download).toContain('до {{size}}');
+
   expect(Object.keys(en.tts.setup.phases)).toEqual(Object.keys(ru.tts.setup.phases));
   expect(Object.keys(en.tts.setup.errors)).toEqual(Object.keys(ru.tts.setup.errors));
   for (const messages of [en.tts.setup, ru.tts.setup]) {
     expect(messages.description).toContain('{{model}}');
     expect(messages.description).toContain('{{language}}');
-    expect(messages.download).toContain('{{mib}}');
-    expect(messages.installed).toContain('{{mib}}');
+    expect(messages.download).toContain('{{size}}');
+    expect(messages.installed).toContain('{{size}}');
     expect(messages.local).toBeTruthy();
     expect(messages.other).toBeTruthy();
     expect(messages.progress).toContain('{{percent}}');

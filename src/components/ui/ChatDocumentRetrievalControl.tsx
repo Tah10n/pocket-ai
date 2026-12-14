@@ -11,6 +11,7 @@ import { Surface } from '@/design-system/materials/Surface';
 import type { DocumentIndexCacheFailure, DocumentRetrievalIssue, DocumentRetrievalSettings } from '@/types/documentRetrieval';
 import type { ActualDocumentRetrievalMode } from '@/services/DocumentRetrievalService';
 import { getRetrievalModelMetadata, VERIFIED_RETRIEVAL_PROFILES } from '@/services/DocumentRetrievalProfiles';
+import { formatDeviceBytes } from '@/utils/modelSize';
 
 const embeddingProfile = VERIFIED_RETRIEVAL_PROFILES.find(profile => profile.role === 'embedding');
 const searchModel = embeddingProfile && getRetrievalModelMetadata(embeddingProfile);
@@ -95,14 +96,14 @@ export function ChatDocumentRetrievalControl({ settings, onChange, disabled = fa
   fallbackReason?: DocumentRetrievalIssue;
   cacheFailures?: readonly DocumentIndexCacheFailure[];
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [localExpanded, setExpanded] = useState(false);
   const expanded = toolbarExpanded ?? localExpanded;
   const requestedMode: ActualDocumentRetrievalMode = settings.rerank ? `${settings.mode}+rerank` : settings.mode;
   const preparingDocument = documents.find(document => document.status === 'preparing');
   if (toolbarExpanded === false && !preparingDocument && !actualMode && !cacheFailures?.length) return null;
   const setup = !embeddingModelName && searchModel?.size
-    ? `${searchModel.name} · ${t('featureModels.size', { mib: Math.round(searchModel.size / (1024 * 1024)) })}`
+    ? `${searchModel.name} · ${formatDeviceBytes(searchModel.size, i18n?.language)}`
     : undefined;
   const manageLabel = t(setup ? 'chat.retrieval.setupSearch' : 'chat.retrieval.manageModels');
   return (

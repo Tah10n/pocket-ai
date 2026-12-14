@@ -1,3 +1,46 @@
+import {
+  __getStorageManagerDirectorySizeStateForTests,
+  __measureStorageManagerDirectorySizeForTests,
+  __resetStorageManagerDirectorySizeCacheForTests,
+  clearActiveCache,
+  clearChatHistory,
+  cleanupQuarantinedModelFiles,
+  getAppStorageMetrics,
+  offloadModel,
+  resetAppSettings,
+  subscribeStorageFileChanges,
+} from '../../src/services/StorageManagerService';
+import { llmEngineService } from '../../src/services/LLMEngineService';
+import { stopAllGenerationWork } from '../../src/services/ChatGenerationService';
+import { documentIndexStore } from '../../src/services/DocumentIndexStore';
+import { notificationService } from '../../src/services/NotificationService';
+import { registry } from '../../src/services/LocalStorageRegistry';
+import { modelCatalogService } from '../../src/services/ModelCatalogService';
+import { performanceMonitor } from '../../src/services/PerformanceMonitor';
+import {
+  clearLegacyChatHistory,
+  resetAllParametersForModel,
+  resetSettings,
+  storage as settingsStorage,
+} from '../../src/services/SettingsStore';
+import { useChatStore } from '../../src/store/chatStore';
+import { getQueuedDownloadFileNames, useDownloadStore } from '../../src/store/downloadStore';
+import { storage as appStorage } from '../../src/store/storage';
+import {
+  CHAT_PERSISTENCE_INDEX_KEY,
+  CHAT_PERSISTENCE_PENDING_INDEX_COMMIT_KEY,
+  getChatStreamingOperationStorageKey,
+  getChatStreamingProgressCheckpointStorageKey,
+  getChatStreamingProgressChunkStorageKey,
+  getChatStreamingProgressStorageKey,
+  getChatThreadStorageKey,
+} from '../../src/store/chatPersistence';
+import * as FileSystem from 'expo-file-system/legacy';
+import { NativeModules, Platform } from 'react-native';
+import type { ProjectorArtifact } from '../../src/types/multimodal';
+import { getModelStoredArtifactsSizeBytes } from '../../src/utils/modelSize';
+import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../src/types/models';
+
 jest.mock('../../src/services/ModelDownloadManager', () => ({
   runWithIdleModelDownloads: jest.fn((operation: () => Promise<unknown>) => operation()),
 }));
@@ -10,6 +53,7 @@ jest.mock('../../src/store/chatStore', () => ({
 
 jest.mock('../../src/store/downloadStore', () => ({
   getQueuedDownloadFileNames: jest.fn().mockReturnValue([]),
+  useDownloadStore: { getState: jest.fn(() => ({ queue: [] })), subscribe: jest.fn(() => jest.fn()) },
 }));
 
 jest.mock('../../src/store/storage', () => ({
@@ -61,6 +105,7 @@ jest.mock('../../src/services/NotificationService', () => ({
 jest.mock('../../src/services/LocalStorageRegistry', () => ({
   registry: {
     getModels: jest.fn().mockReturnValue([]),
+    subscribeModels: jest.fn(() => jest.fn()),
     getModel: jest.fn(),
     removeModel: jest.fn(),
     getModelResourcePathsForRemoval: jest.fn().mockReturnValue([]),
@@ -90,45 +135,6 @@ jest.mock('../../src/services/SettingsStore', () => ({
     getString: jest.fn(),
   },
 }));
-
-import { clearChatHistory } from '../../src/services/StorageManagerService';
-import { clearActiveCache } from '../../src/services/StorageManagerService';
-import { cleanupQuarantinedModelFiles } from '../../src/services/StorageManagerService';
-import { getAppStorageMetrics } from '../../src/services/StorageManagerService';
-import { __getStorageManagerDirectorySizeStateForTests } from '../../src/services/StorageManagerService';
-import { __measureStorageManagerDirectorySizeForTests } from '../../src/services/StorageManagerService';
-import { __resetStorageManagerDirectorySizeCacheForTests } from '../../src/services/StorageManagerService';
-import { offloadModel } from '../../src/services/StorageManagerService';
-import { resetAppSettings } from '../../src/services/StorageManagerService';
-import { llmEngineService } from '../../src/services/LLMEngineService';
-import { stopAllGenerationWork } from '../../src/services/ChatGenerationService';
-import { documentIndexStore } from '../../src/services/DocumentIndexStore';
-import { notificationService } from '../../src/services/NotificationService';
-import { registry } from '../../src/services/LocalStorageRegistry';
-import { modelCatalogService } from '../../src/services/ModelCatalogService';
-import { performanceMonitor } from '../../src/services/PerformanceMonitor';
-import {
-  clearLegacyChatHistory,
-  resetAllParametersForModel,
-  resetSettings,
-  storage as settingsStorage,
-} from '../../src/services/SettingsStore';
-import { useChatStore } from '../../src/store/chatStore';
-import { getQueuedDownloadFileNames } from '../../src/store/downloadStore';
-import { storage as appStorage } from '../../src/store/storage';
-import {
-  CHAT_PERSISTENCE_INDEX_KEY,
-  CHAT_PERSISTENCE_PENDING_INDEX_COMMIT_KEY,
-  getChatStreamingOperationStorageKey,
-  getChatStreamingProgressCheckpointStorageKey,
-  getChatStreamingProgressChunkStorageKey,
-  getChatStreamingProgressStorageKey,
-  getChatThreadStorageKey,
-} from '../../src/store/chatPersistence';
-import * as FileSystem from 'expo-file-system/legacy';
-import { NativeModules, Platform } from 'react-native';
-import type { ProjectorArtifact } from '../../src/types/multimodal';
-import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../src/types/models';
 
 const mockedRegistry = registry as jest.Mocked<typeof registry>;
 const mockedModelCatalogService = modelCatalogService as jest.Mocked<typeof modelCatalogService>;
@@ -509,6 +515,7 @@ describe('StorageManagerService', () => {
     const metrics = await getAppStorageMetrics();
 
     expect(metrics.modelsBytes).toBe(4096 + 2048 + 3072);
+    expect(getModelStoredArtifactsSizeBytes(metrics.downloadedModels[0])).toBe(4096 + 2048 + 3072);
     expect(metrics.downloadedModels[0].variants?.[0].projectorCandidates?.[0].size).toBe(2048);
     expect(metrics.downloadedModels[0].artifacts).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: variantProjector.id, sizeBytes: 2048 }),
@@ -600,6 +607,101 @@ describe('StorageManagerService', () => {
     expect(metrics.downloadedModels[0].projectorCandidates?.[0]?.localPath).toBeUndefined();
   });
 
+  it('observes file lifecycle changes without rescanning for every progress tick', () => {
+    const notify = jest.fn();
+    const unsubscribe = subscribeStorageFileChanges(notify);
+    expect(mockedRegistry.subscribeModels).toHaveBeenCalledWith(notify);
+    const subscribe = useDownloadStore.subscribe as jest.Mock;
+    const [select, listener] = subscribe.mock.calls[0];
+    expect(listener).toBe(notify);
+    const model = createDownloadedModel({ lifecycleStatus: LifecycleStatus.DOWNLOADING });
+    const current = select({ queue: [model] });
+    expect(select({ queue: [{ ...model, downloadProgress: 0.5 }] })).toEqual(current);
+    expect(select({ queue: [{ ...model, lifecycleStatus: LifecycleStatus.PAUSED }] })).not.toEqual(current);
+    expect(select({ queue: [] })).not.toEqual(current);
+    unsubscribe();
+    expect(mockedRegistry.subscribeModels.mock.results[0].value).toHaveBeenCalledTimes(1);
+    expect(subscribe.mock.results[0].value).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['paused', 'queued'] as const)('measures a %s codec and projector known only to the queue', async state => {
+    const codec = {
+      id: 'decoder', kind: 'tts_codec' as const, requiredFor: ['audio' as const],
+      remoteFileName: 'codec.gguf', downloadUrl: 'https://example.com/codec.gguf',
+      installState: 'remote' as const, sizeBytes: 3_000,
+    };
+    const projector = createDownloadedProjector({ lifecycleStatus: 'available', localPath: undefined });
+    const model = createDownloadedModel({
+      size: 1000, localPath: undefined, artifacts: [codec], projectorCandidates: [projector],
+    });
+    const pending = {
+      ...model, lifecycleStatus: state,
+      artifacts: [{ ...codec, localPath: 'partial.gguf', installState: state, resumeData: 'pending' }],
+      projectorCandidates: [{ ...projector, localPath: 'projector.gguf', lifecycleStatus: state }],
+    };
+    mockedRegistry.getModels.mockReturnValue([model]);
+    (useDownloadStore.getState as jest.Mock).mockReturnValueOnce({ queue: [pending] });
+    (FileSystem.getInfoAsync as jest.Mock).mockImplementation(async (uri: string) => {
+      if (uri === 'test-models/partial.gguf') return { exists: true, size: 230 };
+      if (uri === 'test-models/projector.gguf') return { exists: true, size: 70 };
+      return { exists: false };
+    });
+    const metrics = await getAppStorageMetrics();
+    expect(metrics.modelsBytes).toBe(1300);
+    const row = metrics.downloadedModels[0];
+    expect(getModelStoredArtifactsSizeBytes(row, { partialsMeasured: true })).toBe(1300);
+    expect(row.artifacts?.[0]).not.toHaveProperty('resumeData');
+    expect(getModelStoredArtifactsSizeBytes(row)).toBe(1000);
+    expect(codec).not.toHaveProperty('localPath');
+    expect(projector.localPath).toBeUndefined();
+    expect(pending.artifacts[0].sizeBytes).toBe(3000);
+  });
+
+  it('ignores stale queue entries and never shadows an installed companion', async () => {
+    const codec = {
+      id: 'decoder', kind: 'tts_codec' as const, requiredFor: ['audio' as const],
+      remoteFileName: 'codec.gguf', downloadUrl: 'https://example.com/codec.gguf',
+      installState: 'remote' as const, sizeBytes: 3_000,
+    };
+    const model = createDownloadedModel({ size: 1000, localPath: undefined, artifacts: [codec] });
+    const partial = { ...codec, localPath: 'partial.gguf', installState: 'paused' };
+    mockedRegistry.getModels.mockReturnValue([model]);
+    for (const stale of [
+      { ...model, hfRevision: 'other', artifacts: [partial] },
+      { ...model, artifacts: [{ ...partial, sha256: 'f'.repeat(64) }] },
+      { ...model, artifacts: [{ ...partial, boundToModelIdentity: 'old' }] },
+      { ...model, artifacts: [{ ...partial, localPath: '../invalid.gguf' }] },
+    ]) {
+      (useDownloadStore.getState as jest.Mock).mockReturnValueOnce({ queue: [stale] });
+      expect((await getAppStorageMetrics()).modelsBytes).toBe(1000);
+    }
+    mockedRegistry.getModels.mockReturnValue([{ ...model, artifacts: [{
+      ...codec, localPath: 'finished.gguf', installState: 'installed',
+    }] }]);
+    (useDownloadStore.getState as jest.Mock).mockReturnValueOnce({ queue: [{ ...model, artifacts: [partial] }] });
+    expect((await getAppStorageMetrics()).modelsBytes).toBe(4000);
+    expect(FileSystem.getInfoAsync).not.toHaveBeenCalledWith('test-models/partial.gguf');
+  });
+
+  it('uses only the bytes on disk for paused companions, including when the partial file is gone', async () => {
+    const partial = {
+      id: 'decoder', kind: 'tts_codec' as const, requiredFor: ['audio' as const],
+      remoteFileName: 'codec.gguf', downloadUrl: 'https://example.com/codec.gguf',
+      installState: 'paused' as const, sizeBytes: 3_000, localPath: 'partial.gguf',
+    };
+    mockedRegistry.getModels.mockReturnValue([createDownloadedModel({
+      size: 1000, localPath: undefined,
+      artifacts: [partial, { ...partial, id: 'gone', localPath: 'gone.gguf' }],
+    })]);
+    (FileSystem.getInfoAsync as jest.Mock).mockImplementation(async (uri: string) =>
+      uri === 'test-models/partial.gguf' ? { exists: true, size: 230 } : { exists: false });
+    const metrics = await getAppStorageMetrics();
+    expect(metrics.modelsBytes).toBe(1230);
+    expect(getModelStoredArtifactsSizeBytes(metrics.downloadedModels[0])).toBe(1000);
+    expect(getModelStoredArtifactsSizeBytes(metrics.downloadedModels[0], { partialsMeasured: true })).toBe(metrics.modelsBytes);
+    expect(partial.sizeBytes).toBe(3000);
+  });
+
   it('deduplicates shared downloaded projector files across model storage metrics', async () => {
     mockedRegistry.getModels.mockReturnValue([
       createDownloadedModel({
@@ -644,6 +746,7 @@ describe('StorageManagerService', () => {
     const metrics = await getAppStorageMetrics();
 
     expect(metrics.modelsBytes).toBe(3500);
+    expect(metrics.downloadedModels.map(model => getModelStoredArtifactsSizeBytes(model))).toEqual([1500, 2500]);
   });
 
   it('limits concurrent model and projector file stats while resolving storage metrics', async () => {

@@ -7,7 +7,7 @@ import { useChatModelSwitchGuard } from '../../src/hooks/useChatModelSwitchGuard
 import { SettingsScreen } from '../../src/ui/screens/SettingsScreen';
 import { llmEngineService } from '../../src/services/LLMEngineService';
 import { AppError } from '../../src/services/AppError';
-import { getAppStorageMetrics } from '../../src/services/StorageManagerService';
+import { getAppStorageMetrics, subscribeStorageFileChanges } from '../../src/services/StorageManagerService';
 import { screenLayoutMetrics } from '../../src/utils/themeTokens';
 import { resolveTheme } from '../../src/design-system/themes/resolver';
 import type { AuxiliaryModelBindings } from '../../src/services/SettingsStore';
@@ -178,6 +178,7 @@ jest.mock('../../src/services/LLMEngineService', () => ({
 }));
 
 jest.mock('../../src/services/StorageManagerService', () => ({
+  subscribeStorageFileChanges: jest.fn(() => jest.fn()),
   getAppStorageMetrics: jest.fn().mockResolvedValue({ appFilesBytes: 12_000_000_000 }),
 }));
 
@@ -200,6 +201,7 @@ describe('SettingsScreen', () => {
   beforeEach(() => {
     mockScrollTo.mockClear();
     mockTabNavigation.addListener.mockClear();
+    (subscribeStorageFileChanges as jest.Mock).mockClear();
     (llmEngineService.getActiveModelUsage as jest.Mock).mockReset().mockReturnValue(null);
     mockBack.mockReset();
     mockReplace.mockReset();
@@ -296,6 +298,57 @@ describe('SettingsScreen', () => {
     expect(view.getByText('560 MB')).toBeTruthy();
     fireEvent.press(view.getByTestId('settings-open-storage'));
     expect(mockPush).toHaveBeenCalledWith('/storage');
+  });
+
+  it.each([
+    ['author/model', 560_000_000, 'settings.activeModelFiles', '760 MB'],
+    ['author/model', 300_000_000, 'settings.activeModelFile', '560 MB'],
+    ['author/previous', 560_000_000, 'settings.activeModelFile', '560 MB'],
+  ] as const)('only includes companion files for the loaded model and matching file size (%s, %i)', async (
+    activeModelId, size, label, value,
+  ) => {
+    mockEngineState = { activeModelId: 'author/model' };
+    mockEngineIsReady = true;
+    (llmEngineService.getActiveModelUsage as jest.Mock).mockReturnValue({ ramIncreaseBytes: 875_000_000, fileBytes: 560_000_000 });
+    (getAppStorageMetrics as jest.Mock).mockResolvedValue({
+      activeModelId, appFilesBytes: 1_000_000_000,
+      downloadedModels: [{
+        id: 'author/model', size,
+        artifacts: [{ id: 'vision', kind: 'multimodal_projector', installState: 'installed', sizeBytes: 200_000_000 }],
+      }],
+    });
+    const view = await renderScreen();
+    expect(view.getByText(label)).toBeTruthy();
+    expect(view.getByText(value)).toBeTruthy();
+    expect(view.getByText('≈ 875 MB')).toBeTruthy();
+  });
+
+  it('refreshes files for the same loaded model and ignores an older storage response', async () => {
+    mockEngineState = { activeModelId: 'author/model' };
+    mockEngineIsReady = true;
+    (llmEngineService.getActiveModelUsage as jest.Mock).mockReturnValue({ fileBytes: 560_000_000 });
+    let resolveInitial!: (metrics: unknown) => void;
+    (getAppStorageMetrics as jest.Mock)
+      .mockReturnValueOnce(new Promise(resolve => { resolveInitial = resolve; }))
+      .mockResolvedValueOnce({
+        activeModelId: 'author/model', appFilesBytes: 1_000_000_000,
+        downloadedModels: [{
+          id: 'author/model', size: 560_000_000,
+          artifacts: [{ id: 'adapter', kind: 'lora_adapter', installState: 'installed', sizeBytes: 8_000_000 }],
+        }],
+      });
+    const view = await renderScreen();
+    expect(view.getByText('560 MB')).toBeTruthy();
+    const subscription = subscribeStorageFileChanges as jest.Mock;
+    await act(async () => { await subscription.mock.calls[0][0](); });
+    expect(view.getByText('568 MB')).toBeTruthy();
+    await act(async () => {
+      resolveInitial({ activeModelId: 'author/model', appFilesBytes: 990_000_000, downloadedModels: [] });
+      await Promise.resolve();
+    });
+    expect(view.getByText('568 MB')).toBeTruthy();
+    view.unmount();
+    expect(subscription.mock.results[0].value).toHaveBeenCalledTimes(1);
   });
 
   it('uses the Russian locale for device, app, and model measurements', async () => {

@@ -19,10 +19,11 @@ import {
     getAppStorageMetrics,
     offloadModel,
     resetAppSettings,
+    subscribeStorageFileChanges,
     type AppStorageMetrics,
 } from '../../services/StorageManagerService';
 import { getReportedErrorMessage, reportPrivacySafeError, toAppError } from '../../services/AppError';
-import { formatDeviceBytes, formatModelFileSize } from '../../utils/modelSize';
+import { formatDeviceBytes, getModelStoredArtifactsSizeBytes, normalizePositiveByteSize } from '../../utils/modelSize';
 import { toTestIdSegment } from '../../utils/testIds';
 
 type BusyAction = 'cache' | 'quarantine' | 'chat' | 'settings' | `offload:${string}` | `offload:${string}:reset` | null;
@@ -107,7 +108,7 @@ export function StorageManagerScreen() {
         const requestId = metricsRequestIdRef.current + 1;
         metricsRequestIdRef.current = requestId;
         if (mountedRef.current) {
-            setMetricsLoadState('loading');
+            setMetricsLoadState(current => current === 'ready' ? current : 'loading');
         }
 
         try {
@@ -144,10 +145,12 @@ export function StorageManagerScreen() {
     useFocusEffect(
         useCallback(() => {
             backNavigationPendingRef.current = false;
+            const unsubscribe = subscribeStorageFileChanges(refreshAll);
             void refreshAll();
 
             return () => {
                 metricsRequestIdRef.current += 1;
+                unsubscribe();
             };
         }, [refreshAll]),
     );
@@ -449,6 +452,9 @@ export function StorageManagerScreen() {
                                 ) : downloadedModels.map((model) => {
                                     const actionKey: BusyAction = `offload:${model.id}`;
                                     const isActive = appMetrics?.activeModelId === model.id;
+                                    const filesSize = normalizePositiveByteSize(model.size) === null
+                                        ? t('models.sizeUnknown')
+                                        : formatDeviceBytes(getModelStoredArtifactsSizeBytes(model, { partialsMeasured: true }), i18n?.language);
                                     return (
                                         <ScreenCard key={model.id} variant="inset" padding="compact">
                                             <Box className="flex-row items-start justify-between gap-3">
@@ -457,7 +463,7 @@ export function StorageManagerScreen() {
                                                         {model.name}
                                                     </Text>
                                                     <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                                                        {model.author} • {formatModelFileSize(model.size, t('models.sizeUnknown'), i18n?.language)}
+                                                        {model.author} • {filesSize}
                                                     </Text>
                                                     {isActive ? (
                                                         <ScreenBadge tone="accent" size="micro" className="mt-3 self-start">

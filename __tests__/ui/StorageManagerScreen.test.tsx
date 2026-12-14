@@ -12,6 +12,7 @@ import {
   getAppStorageMetrics,
   offloadModel,
   resetAppSettings,
+  subscribeStorageFileChanges,
 } from '../../src/services/StorageManagerService';
 import { AppError } from '../../src/services/AppError';
 
@@ -39,6 +40,7 @@ jest.mock('../../src/services/HardwareListenerService', () => ({
 }));
 
 jest.mock('../../src/services/StorageManagerService', () => ({
+  subscribeStorageFileChanges: jest.fn(() => jest.fn()),
   clearActiveCache: jest.fn(() => Promise.resolve(0)),
   clearChatHistory: jest.fn(() => Promise.resolve(0)),
   cleanupQuarantinedModelFiles: jest.fn(() => Promise.resolve(0)),
@@ -62,8 +64,8 @@ jest.mock('../../src/services/StorageManagerService', () => ({
 }));
 
 jest.mock('../../src/components/ui/MaterialSymbols', () => {
-  const mockReact = require('react');
-  const { Text } = require('react-native');
+  const mockReact = jest.requireActual<typeof import('react')>('react');
+  const { Text } = jest.requireActual<typeof import('react-native')>('react-native');
 
   return {
     MaterialSymbols: ({ name }: any) => mockReact.createElement(Text, null, name),
@@ -118,6 +120,43 @@ describe('StorageManagerScreen', () => {
     mockCleanupQuarantinedModelFiles.mockResolvedValue(0);
     mockClearChatHistory.mockReset();
     mockClearChatHistory.mockResolvedValue(0);
+  });
+
+  it('shows the voice and decoder together without using a companion size as an unknown model total', async () => {
+    const model = {
+      id: 'org/voice', name: 'Voice', author: 'example', size: 304_406_976,
+      artifacts: [{
+        id: 'codec', kind: 'tts_codec', requiredFor: ['audio'], sizeBytes: 191_850_368,
+        localPath: 'codec.gguf', installState: 'installed', remoteFileName: 'codec.gguf',
+        downloadUrl: 'https://example.com/codec.gguf',
+      }],
+    } as ModelMetadata;
+    mockGetAppStorageMetrics.mockResolvedValue({
+      ...await mockGetAppStorageMetrics(),
+      downloadedModels: [model, { ...model, id: 'org/unknown', name: 'Other', size: null }],
+    });
+    const view = await renderScreen();
+    expect(view.getByText('example • 496 MB')).toBeTruthy();
+    expect(view.getByText('example • models.sizeUnknown')).toBeTruthy();
+  });
+
+  it('keeps showing the current rows while a file change triggers a new measurement', async () => {
+    const model = { id: 'org/model', name: 'Model', author: 'org', size: 144_811_552 } as ModelMetadata;
+    const initial = { ...await mockGetAppStorageMetrics(), downloadedModels: [model] };
+    mockGetAppStorageMetrics.mockResolvedValue(initial);
+    const view = await renderScreen();
+    const subscription = subscribeStorageFileChanges as jest.Mock;
+    let finish!: (metrics: typeof initial) => void;
+    mockGetAppStorageMetrics.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    act(() => { void subscription.mock.calls[0][0](); });
+    expect(view.getByText('org • 145 MB')).toBeTruthy();
+    await act(async () => {
+      finish({ ...initial, downloadedModels: [{ ...model, size: 150_000_000 }] });
+      await Promise.resolve();
+    });
+    expect(view.getByText('org • 150 MB')).toBeTruthy();
+    view.unmount();
+    expect(subscription.mock.results[0].value).toHaveBeenCalledTimes(1);
   });
 
   it('keeps storage content separated from the header', async () => {
@@ -297,7 +336,7 @@ describe('StorageManagerScreen', () => {
     const { getByTestId } = await renderScreen();
 
     fireEvent.press(getByTestId('storage-manager-clear-chat'));
-    const confirmActions = alertSpy.mock.calls[0]?.[2] as Array<{ onPress: () => void }>;
+    const confirmActions = alertSpy.mock.calls[0]?.[2] as { onPress: () => void }[];
     await act(async () => {
       confirmActions[1]?.onPress();
       await Promise.resolve();
@@ -316,7 +355,7 @@ describe('StorageManagerScreen', () => {
     const busyAlert = alertSpy.mock.calls.find(
       (call) => call[0] === 'storageManager.clearChatHistoryBusyTitle',
     );
-    const retryActions = busyAlert?.[2] as Array<{ onPress: () => void }>;
+    const retryActions = busyAlert?.[2] as { onPress: () => void }[];
     await act(async () => {
       retryActions[1]?.onPress();
       await Promise.resolve();

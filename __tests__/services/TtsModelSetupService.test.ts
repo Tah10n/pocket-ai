@@ -4,7 +4,7 @@ import type { AuxiliaryModelBindings } from '../../src/services/SettingsStore';
 import { bindManagedCompanion } from '../../src/utils/modelArtifacts';
 import { getModelFileIdentity } from '../../src/utils/modelRoles';
 import { DEFAULT_TTS_PROFILE_ID, RUSSIAN_TTS_PROFILE_ID, TTS_EXECUTION_PROFILES } from '../../src/services/TtsExecutionProfiles';
-import { getInstalledRecommendedTtsModel, getRecommendedTtsModelMetadata, getTtsSetupModelMetadata, RECOMMENDED_TTS_DOWNLOAD_MIB,
+import { getInstalledRecommendedTtsModel, getRecommendedTtsModelMetadata, getTtsSetupModelMetadata,
   getTtsVoiceRecommendation, RECOMMENDED_TTS_MODEL_ID, TtsModelSetupService } from '../../src/services/TtsModelSetupService';
 
 const mockModels = new Map<string, ModelMetadata>();
@@ -114,15 +114,14 @@ describe('explicit recommended TTS setup', () => {
       parameterSizeLabel: '0.6B', license: 'apache-2.0', hfRevision: 'e22030103411c5168ab2462bcf1e291d018ae3a3',
       sha256: 'b3fe6c5e1fee47f7c9a904592bd0ba7f59dcfd27b894c943863f70d9d9823033', size: 401742176,
       roleEvidence: [{ role: 'tts', source: 'model_card', confidence: 'declared' }] });
-    expect(RECOMMENDED_TTS_DOWNLOAD_MIB).toBe(524);
     expect(mockRegistryUpdate).not.toHaveBeenCalled(); expect(mockAddToQueue).not.toHaveBeenCalled(); expect(mockSelect).not.toHaveBeenCalled();
   });
 
   it('recommends only the pinned pair for each language with the combined size and no side effects', () => {
     expect(getTtsVoiceRecommendation('ru')).toEqual({ profileId: RUSSIAN_TTS_PROFILE_ID, name: 'Chatterbox Multilingual',
-      language: 'ru', downloadBytes: 304406976 + 191850368, sizeMiB: 473 });
+      language: 'ru', downloadBytes: 304406976 + 191850368, totalBytes: 496_257_344 });
     expect(getTtsVoiceRecommendation('en')).toEqual({ profileId: DEFAULT_TTS_PROFILE_ID, name: 'OuteTTS 1.0 (0.6B)',
-      language: 'en', downloadBytes: 401742176 + 147794080, sizeMiB: 524 });
+      language: 'en', downloadBytes: 401742176 + 147794080, totalBytes: 549_536_256 });
     expect(mockRegistryUpdate).not.toHaveBeenCalled();
     expect(mockAddToQueue).not.toHaveBeenCalled();
     expect(mockPrepareCompanion).not.toHaveBeenCalled();
@@ -133,11 +132,11 @@ describe('explicit recommended TTS setup', () => {
     const base = installedBackbone();
     mockModels.set(base.id, base);
     const partial = getTtsVoiceRecommendation('en')!;
-    expect(partial).toMatchObject({ downloadBytes: profile.codec.bytes, sizeMiB: 141 });
+    expect(partial).toMatchObject({ downloadBytes: profile.codec.bytes, totalBytes: 549_536_256 });
     mockModels.set(base.id, installedVoice(base));
     const installed = getTtsVoiceRecommendation('en')!;
-    expect(installed).toMatchObject({ downloadBytes: 0, sizeMiB: 524 });
-    expect(getTtsVoiceRecommendation('ru')).toMatchObject({ sizeMiB: 473, downloadBytes: 304406976 + 191850368 });
+    expect(installed).toMatchObject({ downloadBytes: 0, totalBytes: 549_536_256 });
+    expect(getTtsVoiceRecommendation('ru')).toMatchObject({ totalBytes: 496_257_344, downloadBytes: 304406976 + 191850368 });
     mockModels.set(base.id, base);
     await expect(setup.startProfile(installed.profileId, () => true, installed.downloadBytes))
       .rejects.toMatchObject({ code: 'selection_changed' });

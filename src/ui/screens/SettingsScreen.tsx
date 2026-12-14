@@ -30,9 +30,9 @@ import { getThemeMetadata } from '../../design-system/themes/registry';
 import { huggingFaceTokenService } from '../../services/HuggingFaceTokenService';
 import { llmEngineService } from '../../services/LLMEngineService';
 import { getErrorMessage } from '../../services/AppError';
-import { getAppStorageMetrics, type AppStorageMetrics } from '../../services/StorageManagerService';
+import { getAppStorageMetrics, subscribeStorageFileChanges, type AppStorageMetrics } from '../../services/StorageManagerService';
 import { getSettings, subscribeSettings, updateSettings } from '../../services/SettingsStore';
-import { formatDeviceBytes } from '../../utils/modelSize';
+import { formatDeviceBytes, getModelStoredArtifactsSizeBytes } from '../../utils/modelSize';
 import { screenLayoutMetrics, semanticColorTokens, withAlpha, type ThemeTone } from '../../utils/themeTokens';
 
 function clampPercentage(value: number) {
@@ -253,24 +253,24 @@ const SettingsScreenContent = () => {
         }, [refresh]),
     );
 
-    useFocusEffect(
-        useCallback(() => {
-            let isActive = true;
+    useEffect(() => {
+        if (!isFocused) return;
+        let requestId = 0;
+        const loadAppStorageMetrics = async () => {
+            const current = ++requestId;
+            const nextMetrics = await getAppStorageMetrics().catch(() => null);
+            if (current === requestId) {
+                setAppStorageMetrics(nextMetrics);
+            }
+        };
 
-            const loadAppStorageMetrics = async () => {
-                const nextMetrics = await getAppStorageMetrics().catch(() => null);
-                if (isActive) {
-                    setAppStorageMetrics(nextMetrics);
-                }
-            };
-
-            void loadAppStorageMetrics();
-
-            return () => {
-                isActive = false;
-            };
-        }, []),
-    );
+        const unsubscribe = subscribeStorageFileChanges(loadAppStorageMetrics);
+        void loadAppStorageMetrics();
+        return () => {
+            requestId += 1;
+            unsubscribe();
+        };
+    }, [isFocused, engineState.activeModelId]);
 
     const handleLanguagePress = () => {
         const nextLang = settings.language === 'en' ? 'ru' : 'en';
@@ -333,6 +333,15 @@ const SettingsScreenContent = () => {
     const modelUsage = isEngineReady && engineState.activeModelId
         ? llmEngineService.getActiveModelUsage(engineState.activeModelId)
         : null;
+    // Keep the loaded file visible until storage has measured this model.
+    // A snapshot from a previous load must not add the wrong companion files.
+    const storedModel = modelUsage?.fileBytes && appStorageMetrics?.activeModelId === engineState.activeModelId
+        ? appStorageMetrics?.downloadedModels.find(model =>
+            model.id === engineState.activeModelId && model.size === modelUsage.fileBytes)
+        : undefined;
+    const modelFilesBytes = storedModel
+        ? getModelStoredArtifactsSizeBytes(storedModel, { partialsMeasured: true })
+        : modelUsage?.fileBytes;
     const formatSystemCapacity = (bytes: number) => formatDeviceBytes(bytes, i18n?.language);
     const ramAppUsageSummary = ramAppUsedBytes > 0 ? formatSystemCapacity(ramAppUsedBytes) : '—';
     const ramPrimaryValue = isSystemRamSource ? formatSystemCapacity(ramUsedBytes) : ramAppUsageSummary;
@@ -516,11 +525,12 @@ const SettingsScreenContent = () => {
                                             <Text colorRole="primary" className="text-base font-semibold  ">
                                                 {t('settings.storageTitle')}
                                             </Text>
-                                            {modelUsage?.fileBytes ? (
+                                            {modelFilesBytes ? (
                                                 <ResourceValue
                                                     testID="settings-model-file"
-                                                    label={t('settings.activeModelFile')}
-                                                    value={formatSystemCapacity(modelUsage.fileBytes)}
+                                                    label={t(modelFilesBytes === modelUsage?.fileBytes
+                                                        ? 'settings.activeModelFile' : 'settings.activeModelFiles')}
+                                                    value={formatSystemCapacity(modelFilesBytes)}
                                                 />
                                             ) : (
                                                 <Text colorRole="tertiary" className="mt-1 text-sm leading-5">

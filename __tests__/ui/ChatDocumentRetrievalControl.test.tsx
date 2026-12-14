@@ -119,7 +119,7 @@ it.each([['en', en], ['ru', ru]] as const)('shows selected model names and actua
   expect(view.getByText(locale.chat.retrieval.rerankerModel.replace('{{name}}', 'Reranker C'))).toBeTruthy();
   expect(view.getByText(locale.chat.retrieval.description)).toBeTruthy();
   view.rerender(<ChatDocumentRetrievalControl {...base} onManageModels={manage} />);
-  const size = locale.featureModels.size.replace('{{mib}}', '126');
+  const size = language === 'ru' ? '132 МБ' : '132 MB';
   expect(view.getByText(locale.chat.retrieval.setupSearch)).toBeTruthy();
   expect(view.getByTestId('chat-retrieval-setup-file').props.children).toBe(`Multilingual E5 Small · ${size}`);
   fireEvent.press(view.getByRole('button', { name: `${locale.chat.retrieval.setupSearch}. Multilingual E5 Small · ${size}` }));

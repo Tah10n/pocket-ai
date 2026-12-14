@@ -19,7 +19,6 @@ import {
 export { RECOMMENDED_TTS_MODEL_ID };
 const SETUP_TIMEOUT_MS = 30 * 60 * 1000;
 const DRAIN_TIMEOUT_MS = 30 * 1000;
-export const RECOMMENDED_TTS_DOWNLOAD_MIB = Math.round((recommended.backbone.bytes + recommended.codec.bytes) / (1024 * 1024));
 
 export type TtsModelSetupPhase = 'idle' | 'checking' | 'downloading_model' | 'downloading_codec'
   | 'selecting' | 'ready' | 'cancelling' | 'cancelled' | 'error';
@@ -100,7 +99,7 @@ export function getTtsVoiceRecommendation(language: 'en' | 'ru') {
   const { totalBytes, downloadBytes } = getTtsProfileFiles(profile);
   return {
     profileId: profile.id, language, name: getTtsSetupModelMetadata(profile).name,
-    downloadBytes, sizeMiB: Math.round((downloadBytes || totalBytes) / (1024 * 1024)),
+    downloadBytes, totalBytes,
   };
 }
 function withTtsEvidence(model: ModelMetadata): ModelMetadata {

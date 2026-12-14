@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Keyboard, View, useWindowDimensions } from 'react-native';
 import { formatAudioClock } from '../../utils/audioDuration';
+import { formatDeviceBytes } from '../../utils/modelSize';
 import { KeyboardAwareModal, useDockedModalKeyboard } from './ModalKeyboardBoundary';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -375,6 +376,9 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
   const recommendation = setupActive && activeVoice ? activeVoice
     : requireVoice && targetLanguage ? getTtsVoiceRecommendation(targetLanguage) : undefined;
   const installed = recommendation?.downloadBytes === 0;
+  const voiceSize = recommendation
+    ? formatDeviceBytes(recommendation.downloadBytes || recommendation.totalBytes, i18n.language)
+    : undefined;
   const exampleLanguage = requireVoice ? targetLanguage : language;
   const offerExample = !source && !draft && !speechActive && !audioReady
     && (exampleLanguage === 'en' || exampleLanguage === 'ru' || exampleLanguage === 'zh-tw');
@@ -485,7 +489,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                   </Box>
                 </Box>
                 {!setupActive ? <Text colorRole="secondary">{t(installed ? 'tts.setup.installed' : 'tts.setup.local',
-                  { mib: recommendation.sizeMiB })}</Text> : null}
+                  { size: voiceSize })}</Text> : null}
                 {!setupActive && !openModelsForError ? <Button action="secondary" testID="tts-other-voices"
                   onPress={openVoiceSettings}><ButtonText>{t('tts.setup.other')}</ButtonText></Button> : null}
               </ScreenCard> : null}
@@ -737,7 +741,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
           </Box> : setupActive ? <Button action="secondary" size="lg" testID="tts-cancel-model-setup" disabled={setup.phase === 'cancelling'}
             onPress={() => void modelSetup.cancel().catch(setupCleanupFailed)}><ButtonText>{t('tts.setup.cancel')}</ButtonText></Button>
             : recommendation ? <Button action="primary" size="lg" testID="tts-use-recommended-voice" disabled={blocked} onPress={startVoiceSetup}>
-              <ButtonText>{t(installed ? 'tts.setup.use' : 'tts.setup.download', { mib: recommendation.sizeMiB })}</ButtonText>
+              <ButtonText>{t(installed ? 'tts.setup.use' : 'tts.setup.download', { size: voiceSize })}</ButtonText>
             </Button> : requireVoice ? <Button action="primary" size="lg" testID="tts-choose-model" onPress={openVoiceSettings}>
               <ButtonText>{t('tts.chooseModel')}</ButtonText>
             </Button> : <Box>

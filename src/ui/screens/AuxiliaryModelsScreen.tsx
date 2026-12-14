@@ -17,6 +17,7 @@ import { DEFAULT_TTS_PROFILE_ID, RUSSIAN_TTS_PROFILE_ID } from '@/services/TtsEx
 import { useDownloadStore } from '@/store/downloadStore';
 import { LifecycleStatus, type ModelMetadata } from '@/types/models';
 import { getHuggingFaceModelUrl } from '@/utils/huggingFaceUrls';
+import { formatDeviceBytes } from '@/utils/modelSize';
 
 type Controller = ReturnType<typeof useFeatureModels>;
 
@@ -79,10 +80,9 @@ function FeatureOption({ option, controller, onEnableForChat }: {
   const aboutVoice = voice?.family === 'chatterbox' ? 'russianVoice'
     : voice?.family === 'bluemagpie' ? 'researchVoice' : voice?.family === 'neutts' ? 'syntheticVoice'
     : voice?.family === 'qwen3_tts' ? 'sampleVoice' : voice?.id === DEFAULT_TTS_PROFILE_ID ? 'recommendedVoice' : 'builtinVoice';
-  const bytes = (source.size ?? 0) + (voice?.codec.bytes ?? 0);
-  const size = bytes >= 1024 ** 3
-    ? t('featureModels.sizeGiB', { gib: (bytes / 1024 ** 3).toLocaleString(i18n?.language, { maximumFractionDigits: 2 }) })
-    : t('featureModels.size', { mib: Math.round(bytes / 1024 ** 2) });
+  const size = source.size && source.size > 0
+    ? formatDeviceBytes(source.size + (voice?.codec.bytes ?? 0), i18n?.language)
+    : t('models.sizeUnknown');
   const canChoose = !option.needsCheck && complete && !onEnableForChat && !selected;
   const warning = voice && (voice.family === 'neutts' || voice.family === 'bluemagpie');
   const hasFailure = isSetup && setupState.errorCode;

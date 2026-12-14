@@ -179,8 +179,8 @@ describe('model settings by feature', () => {
     mockChatSetup = owner.result.current();
     const view = render(screen('search'));
     expect(view.getByText('featureModels.chatSearchIntro')).toBeTruthy();
-    expect(view.getByTestId('feature-search-size-embedding')).toBeTruthy();
-    expect(view.getByTestId('feature-search-size-reranker')).toBeTruthy();
+    expect(view.getByTestId('feature-search-size-embedding')).toHaveTextContent('132 MB');
+    expect(view.getByTestId('feature-search-size-reranker')).toHaveTextContent('438 MB');
     expect(view.queryByTestId('feature-enable-chat-search')).toBeNull();
     expect(useDownloadStore.getState().queue).toEqual([]);
     fireEvent.press(view.getByTestId('feature-download-embedding'));
@@ -310,17 +310,19 @@ describe('model settings by feature', () => {
   it.each(['en', 'ru'])('recommends an appropriate first voice for %s without starting a download', language => {
     const translation = jest.requireMock('react-i18next');
     translation.__setMockLanguage(language);
+    translation.__setTranslationOverride('featureModels.voiceSize', 'Total · {{size}}');
     const id = language === 'ru' ? RUSSIAN_TTS_PROFILE_ID : DEFAULT_TTS_PROFILE_ID;
     try {
       const view = render(screen('speech'));
       const cards = view.getAllByTestId(/^feature-model-/u);
       expect(cards[0]).toBe(view.getByTestId(`feature-model-${id}`));
       expect(within(cards[0]).getByText('tts.setup.title')).toBeTruthy();
+      expect(within(cards[0]).getByText(language === 'ru' ? 'Total · 496 МБ' : 'Total · 550 MB')).toBeTruthy();
       expect(view.getAllByText('tts.setup.title')).toHaveLength(1);
       expect(useDownloadStore.getState().queue).toEqual([]);
       view.unmount();
     } finally {
-      translation.__setMockLanguage('en');
+      translation.__resetTranslations();
     }
   });
 

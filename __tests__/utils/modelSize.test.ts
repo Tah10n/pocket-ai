@@ -178,6 +178,35 @@ describe('modelSize', () => {
     })).toBe(1_100 + UNKNOWN_PROJECTOR_MEMORY_FIT_FALLBACK_BYTES);
   });
 
+  it('counts each local file once across the main model, adapters, codecs, and projector aliases', () => {
+    const projector = {
+      id: 'projector', ownerModelId: 'model', repoId: 'org/repo', fileName: 'image.gguf',
+      downloadUrl: 'https://example.com/image.gguf', size: 200, localPath: 'image.gguf',
+      lifecycleStatus: 'downloaded' as const, matchStatus: 'matched' as const,
+    };
+    const codec = {
+      id: 'codec', kind: 'tts_codec' as const, requiredFor: ['audio' as const],
+      remoteFileName: 'codec.gguf', downloadUrl: 'https://example.com/codec.gguf',
+      sizeBytes: 300, localPath: 'codec.gguf', installState: 'installed' as const,
+    };
+    const model = {
+      size: 1_000, localPath: 'chat.gguf', projectorCandidates: [projector],
+      artifacts: [
+        codec,
+        { ...codec, id: 'other-reference' },
+        { ...codec, id: 'projector-copy', kind: 'multimodal_projector' as const, localPath: 'image.gguf', sizeBytes: 200 },
+        { ...codec, id: 'main', kind: 'main_model' as const, localPath: 'chat.gguf', sizeBytes: 1_000 },
+        { ...codec, id: 'remote', localPath: 'remote.gguf', installState: 'remote' as const },
+        { ...codec, id: 'lora', kind: 'lora_adapter' as const, localPath: 'adapter.gguf', sizeBytes: 35 },
+      ],
+    };
+    const other = { size: 800, localPath: 'voice.gguf', artifacts: [codec] };
+    expect(getModelStoredArtifactsSizeBytes(model)).toBe(1_535);
+    expect(getModelStoredArtifactsSizeBytes(other)).toBe(1_100);
+    const shared = { countedFiles: new Set<string>() };
+    expect(getModelStoredArtifactsSizeBytes(other, shared) + getModelStoredArtifactsSizeBytes(model, shared)).toBe(2_335);
+  });
+
   it('includes downloaded projector artifacts in stored model artifact totals', () => {
     expect(getModelStoredArtifactsSizeBytes({
       size: 1_000,

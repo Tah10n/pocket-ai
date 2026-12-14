@@ -6,7 +6,7 @@ import { useLLMEngine } from '@/hooks/useLLMEngine';
 import { useModelRegistryRevision } from '@/hooks/useModelRegistryRevision';
 import { registry } from '@/services/LocalStorageRegistry';
 import { EngineStatus } from '@/types/models';
-import { formatModelFileSize } from '@/utils/modelSize';
+import { formatDeviceBytes, getModelStoredArtifactsSizeBytes, normalizePositiveByteSize } from '@/utils/modelSize';
 import { MaterialSymbols } from './MaterialSymbols';
 import { ScreenActionPill, ScreenCard, ScreenPressableCard } from './ScreenShell';
 
@@ -52,7 +52,9 @@ export const ActiveModelCard = ({ disabled = false, onSwapModel }: ActiveModelCa
   const model = registry.getModel(modelId);
   const name = model?.name?.trim() || modelId.split('/').pop() || modelId;
   const author = model?.author?.trim() || (modelId.includes('/') ? modelId.split('/')[0] : '');
-  const size = formatModelFileSize(model?.size, t('models.sizeUnknown'), i18n?.language);
+  const size = model && normalizePositiveByteSize(model.size) !== null
+    ? t('home.activeModelStorage', { size: formatDeviceBytes(getModelStoredArtifactsSizeBytes(model), i18n?.language) })
+    : t('models.sizeUnknown');
   const isReady = state.status === EngineStatus.READY;
   const status = isReady
     ? t('home.activeModelStatusReady')

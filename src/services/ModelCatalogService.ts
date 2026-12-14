@@ -1,5 +1,5 @@
 import DeviceInfo from 'react-native-device-info';
-import { inferModelRoleEvidence, mergeModelRoleEvidence } from '../utils/modelRoles';
+import { getModelFileIdentity, inferModelRoleEvidence, mergeModelRoleEvidence } from '../utils/modelRoles';
 import { LifecycleStatus, ModelAccessState, type ModelMetadata, type ModelVariant } from '../types/models';
 import type {
   ModelChatModality,
@@ -154,6 +154,12 @@ const DEFERRED_METADATA_TREE_MAX_PAGES = 1;
 
 export const HUGGING_FACE_TOKEN_SETTINGS_URL = `${HF_BASE_URL}/settings/tokens`;
 export { getHuggingFaceModelUrl };
+
+function hasNewLocalFile(before: ModelMetadata | undefined, current: ModelMetadata | undefined): boolean {
+  if (!current?.localPath) return false;
+  return !before || current.localPath !== before.localPath
+    || getModelFileIdentity(current) !== getModelFileIdentity(before);
+}
 
 class StaleCatalogAuthError extends Error {
   constructor() {
@@ -2007,6 +2013,7 @@ export class ModelCatalogService {
       this.assertRequestContextIsCurrent(requestContext);
       this.assertCacheOperationIsCurrent(cacheOperationGeneration);
       this.assertRequestSignalIsCurrent(signal);
+      const localAtStart = registry.getModel(modelId);
       const cachedModel = this.getCachedModel(modelId);
       const fallbackModel = cachedModel ?? createFallbackModel(modelId);
       const requiresAuthHint = fallbackModel.isGated
@@ -2065,6 +2072,10 @@ export class ModelCatalogService {
           this.assertRequestContextIsCurrent(requestContext);
           this.assertCacheOperationIsCurrent(cacheOperationGeneration);
           this.assertRequestSignalIsCurrent(signal);
+          const current = registry.getModel(modelId);
+          if (current && hasNewLocalFile(localAtStart, current)) {
+            return this.withResolvedMemoryFit(current, memoryFitContext);
+          }
           return this.finalizeUnresolvedTreeProbeMissModel(detailedModel);
         }
 
@@ -2165,6 +2176,17 @@ export class ModelCatalogService {
       this.assertRequestContextIsCurrent(requestContext);
       this.assertCacheOperationIsCurrent(cacheOperationGeneration);
       this.assertRequestSignalIsCurrent(signal);
+      // A denied request or a response for a replaced file can only tell us
+      // about repository access. Keep the current file and its companions.
+      const currentLocal = registry.getModel(modelId);
+      if (currentLocal && (!response.ok || hasNewLocalFile(localAtStart, currentLocal))) {
+        detailedModel = {
+          ...currentLocal,
+          accessState: detailedModel.accessState,
+          isPrivate: currentLocal.isPrivate || detailedModel.isPrivate,
+          isGated: currentLocal.isGated || detailedModel.isGated,
+        };
+      }
       if (detailsAuthToken) {
         this.upsertModelSnapshots([detailedModel], 'auth');
         this.reconcileAnonymousModelVisibility([detailedModel]);
@@ -2246,6 +2268,7 @@ export class ModelCatalogService {
       this.assertRequestContextIsCurrent(requestContext);
       this.assertCacheOperationIsCurrent(cacheOperationGeneration);
       this.assertRequestSignalIsCurrent(options.signal);
+      const localAtStart = registry.getModel(model.id);
       const [resolved] = await this.resolveMissingModelMetadata([model], memoryFitContext, requestContext, {
         treeProbeMode: options.includeDetails ? 'full' : 'bounded',
         signal: options.signal,
@@ -2253,6 +2276,11 @@ export class ModelCatalogService {
       this.assertRequestContextIsCurrent(requestContext);
       this.assertCacheOperationIsCurrent(cacheOperationGeneration);
       this.assertRequestSignalIsCurrent(options.signal);
+      // The caller may enqueue a transfer. Never redirect it to a different
+      // file that was installed while the repository tree was being read.
+      if (hasNewLocalFile(localAtStart, registry.getModel(model.id))) {
+        throw new StaleCatalogRequestError();
+      }
       if (!resolved && model.requiresTreeProbe === true) {
         return this.finalizeUnresolvedTreeProbeMissModel(model);
       }
@@ -4682,7 +4710,7 @@ export class ModelCatalogService {
     const speculativeDraftArtifacts = mergeModelArtifacts(
       remoteSpeculativeDrafts,
       localSpeculativeDrafts,
-      { preferDerivedRuntimeState: true },
+      { preservePersistedRuntimeState: true, preservePersistedCompanionSelection: true },
     );
     const mergedCatalogArtifacts = [
       ...(remoteModel.artifacts?.filter((artifact) => !isManagedCompanionArtifact(artifact)) ?? []),

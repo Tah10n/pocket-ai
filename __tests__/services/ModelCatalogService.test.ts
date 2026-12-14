@@ -290,6 +290,77 @@ describe('ModelCatalogService', () => {
     }
   });
 
+  it.each([
+    { status: 200, change: 'remove' },
+    { status: 401, change: 'remove' },
+    { status: 403, change: 'remove' },
+    { status: 200, change: 'replace' },
+    { status: 401, change: 'replace' },
+    { status: 403, change: 'replace' },
+  ])('preserves a $change operation while waiting for model details ($status)', async ({ status, change }) => {
+    const id = `org/late-${change}-${status}`;
+    const fileName = 'base-Q8_0.gguf';
+    const bound = bindManagedCompanion({
+      ...makeLocalModel(id), resolvedFileName: fileName, sha256: LOCAL_SHA256,
+      downloadUrl: `https://huggingface.co/${id}/resolve/main/${fileName}`,
+      metadataTrust: 'verified_local',
+      downloadIntegrity: { kind: 'sha256', sha256: LOCAL_SHA256, sizeBytes: 1024, checkedAt: 1 },
+    }, { kind: 'lora_adapter', downloadUrl: 'https://example.test/old.gguf', sizeBytes: 100 });
+    const adapter = getSelectedManagedCompanions(bound)[0];
+    let persisted = normalizePersistedModelMetadata({
+      ...bound,
+      artifacts: [{ ...adapter, localPath: 'old.gguf', installState: 'installed' }],
+    });
+    mockedRegistry.getModel.mockImplementation(modelId => modelId === id ? persisted : undefined);
+    mockedRegistry.updateModel.mockImplementation(updated => { persisted = normalizePersistedModelMetadata(updated); });
+    const pending = createDeferred<void>();
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      await pending.promise;
+      if (status === 200 && String(url).endsWith('/api/models/' + id)) {
+        return {
+          ok: true, status,
+          json: async () => ({ id, siblings: [{ rfilename: fileName, size: 1024, lfs: { sha256: LOCAL_SHA256 } }] }),
+        };
+      }
+      return { ok: false, status: status === 200 || String(url).endsWith('README.md') ? 404 : status, text: async () => '' };
+    }) as jest.Mock;
+    const service = new ModelCatalogService();
+    try {
+      const request = service.getModelDetails(id);
+      await waitForMockCallCount(global.fetch as jest.Mock, 1);
+      persisted = normalizePersistedModelMetadata(change === 'remove' ? {
+        ...bound,
+        artifacts: [{ ...adapter, installState: 'remote', selected: false }],
+      } : {
+        ...makeLocalModel(id), resolvedFileName: 'other.gguf', localPath: 'other.gguf',
+        downloadUrl: `https://huggingface.co/${id}/resolve/main/other.gguf`,
+        sha256: OTHER_TREE_SHA256, metadataTrust: 'verified_local',
+        downloadIntegrity: { kind: 'sha256', sha256: OTHER_TREE_SHA256, sizeBytes: 1024, checkedAt: 2 },
+      });
+      const current = persisted;
+      pending.resolve();
+      const result = await request;
+      expect(result.accessState).toBe(status === 200 ? ModelAccessState.PUBLIC : ModelAccessState.AUTH_REQUIRED);
+      for (const entry of [persisted, result, service.getCachedModel(id)!]) {
+        expect(entry.localPath).toBe(current.localPath);
+        expect(getCompanionBindingIdentity(entry)).toBe(getCompanionBindingIdentity(current));
+        expect(entry.downloadIntegrity).toEqual(current.downloadIntegrity);
+        expect(getSelectedManagedCompanions(entry)).toHaveLength(0);
+        const match = entry.artifacts?.find(item => item.id === adapter.id);
+        if (change === 'remove') {
+          expect(match).toMatchObject({ selected: false, installState: 'remote' });
+          expect(match?.localPath).toBeUndefined();
+        } else {
+          expect(match).toBeUndefined();
+        }
+      }
+    } finally {
+      pending.resolve();
+      service.dispose();
+      mockedRegistry.updateModel.mockReset();
+    }
+  });
+
   it('keeps the installed QA companion binding through missing remote details and cached hydration', async () => {
     const id = 'pocket-ai/android-qa-smollm2-135m-instruct-q8';
     const base = normalizePersistedModelMetadata({ ...makeLocalModel(id),
@@ -8411,6 +8482,37 @@ describe('ModelCatalogService', () => {
     expect(global.fetch).not.toHaveBeenCalled();
 
     service.dispose();
+  });
+
+  it.each([false, true])('cancels an outdated download probe after another file is installed (empty tree %s)', async empty => {
+    const service = new ModelCatalogService();
+    const pending = createDeferred<Response>();
+    const id = 'org/late-download';
+    const target: ModelMetadata = {
+      ...makeLocalModel(id), size: null, localPath: undefined, downloadProgress: 0,
+      downloadUrl: `https://huggingface.co/${id}/resolve/main/old.gguf`,
+      lifecycleStatus: LifecycleStatus.AVAILABLE, resolvedFileName: 'old.gguf', requiresTreeProbe: true,
+    };
+    global.fetch = jest.fn(() => pending.promise) as jest.Mock;
+    try {
+      const request = service.refreshModelMetadata(target, { includeDetails: false });
+      await waitForMockCallCount(global.fetch as jest.Mock, 1);
+      const current = {
+        ...makeLocalModel(id), resolvedFileName: 'new.gguf', localPath: 'new.gguf',
+        downloadUrl: `https://huggingface.co/${id}/resolve/main/new.gguf`,
+      };
+      mockedRegistry.getModel.mockReturnValue(current);
+      pending.resolve({
+        ok: true, status: 200,
+        json: async () => empty ? [] : [{ path: 'old.gguf', size: 2048 }],
+        headers: { get: () => null },
+      } as unknown as Response);
+      await expect(request).rejects.toMatchObject({ code: 'cancelled' });
+      expect(mockedRegistry.updateModel).not.toHaveBeenCalled();
+      expect(service.getCachedModel(id)?.resolvedFileName).toBe('new.gguf');
+    } finally {
+      service.dispose();
+    }
   });
 
   it('dedupes concurrent tree probes for the same repo and revision', async () => {

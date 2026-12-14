@@ -94,6 +94,8 @@ function validateStage3Evidence(input) {
       && step.tokensEvaluated > steps.text.tokenCount && step.tokensEvaluated === step.coldTokensEvaluated
       && step.coldCacheTokens === 0 && step.coldPromptTokens === step.coldTokensEvaluated
       && positive(step.coldCallbacks) && step.coldOutputCharacters === step.outputCharacters
+      && step.coldStoppedLimit === true && step.coldInterrupted === false && step.coldTruncated === false
+      && step.coldContextFull === false && step.coldStoppedEos !== true && step.coldStoppedWord !== true
       && [3, 4].includes(step.tokensPredicted) && step.repeatedTokensPredicted === step.tokensPredicted
       && step.stoppedLimit === true && step.interrupted === false && step.truncated === false && step.contextFull === false
       && step.historyUnchanged === true && step.answersMatched === true,

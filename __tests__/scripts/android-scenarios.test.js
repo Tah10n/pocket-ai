@@ -42,6 +42,7 @@ const {
   captureCoreSurfaceScreenshots,
   captureThemeFailureEvidence,
   captureFailedScenarioEvidence,
+  captureRunnerFailureEvidence,
   runNativeGlassThemeMatrix,
   captureSettledScenarioScreenshot,
   getScenarioOutcomeScreenshotPath,
@@ -158,6 +159,13 @@ const {
 } = require('../../scripts/android-scenarios');
 
 describe('Android runtime failure evidence', () => {
+  it('also suppresses fallback screenshots and XML if writing a runtime failure report fails', () => {
+    const captureScreenshot = jest.fn();
+    const context = { captureScreenshot };
+    const selectedScenarios = [{ id: 'home-smoke' }, { id: 'runtime-stage3' }];
+    expect(captureRunnerFailureEvidence({ context, selectedScenarios })).toEqual({ screenshotPath: null });
+    expect(captureScreenshot).not.toHaveBeenCalled();
+  });
   it.each(['runtime-stage3', 'runtime-inference-lifecycle', 'runtime-local-tools'])(
     'does not photograph the launcher after %s has stopped the isolated app', id => {
       const captureScreenshot = jest.fn();

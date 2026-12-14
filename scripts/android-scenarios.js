@@ -1104,36 +1104,13 @@ async function main() {
       }
 
       try {
-        const screenshotPath = context.captureScreenshot("run-failed.png");
-        const uiDumpPath = path.join(artifactsRoot, "run-failed.xml");
-        fs.writeFileSync(uiDumpPath, dumpUiHierarchy(adbPath, serial));
-
-        const logcatPath = path.join(artifactsRoot, "run-failed-logcat.txt");
-        const packageUid = resolveAndroidPackageUid(adbPath, serial, appPackageName);
-        const logcat = runCapture(adbPath, [
-          "-s",
-          serial,
-          "logcat",
-          "-b",
-          "all",
-          `--uid=${packageUid}`,
-          "-d",
-          "-t",
-          "400",
-          "-v",
-          "threadtime",
-        ], {
-          allowFailure: true,
-        });
-        fs.writeFileSync(logcatPath, sanitizeQaLogcat(logcat));
+        const evidence = captureRunnerFailureEvidence({ adbPath, serial, context, selectedScenarios });
 
         results.push({
           id: "runner-failure",
           status: "failed",
           durationMs: 0,
-          screenshotPath,
-          uiDumpPath,
-          logcatPath,
+          ...evidence,
           error: error instanceof Error ? error.message : String(error),
         });
         writeReport(results);
@@ -1188,6 +1165,41 @@ async function main() {
   }
 }
 
+function isRuntimeScenario(scenario) {
+  return scenario.id.startsWith("runtime-");
+}
+
+function captureRunnerFailureEvidence({ adbPath, serial, context, selectedScenarios }) {
+  // Report I/O and cleanup can also fail after a runtime check has closed the
+  // app. No fallback path may dump the next foreground window or its XML.
+  if (selectedScenarios.some(isRuntimeScenario)) {
+    return { screenshotPath: null };
+  }
+  const screenshotPath = context.captureScreenshot("run-failed.png");
+  const uiDumpPath = path.join(artifactsRoot, "run-failed.xml");
+  fs.writeFileSync(uiDumpPath, dumpUiHierarchy(adbPath, serial));
+
+  const logcatPath = path.join(artifactsRoot, "run-failed-logcat.txt");
+  const packageUid = resolveAndroidPackageUid(adbPath, serial, appPackageName);
+  const logcat = runCapture(adbPath, [
+    "-s",
+    serial,
+    "logcat",
+    "-b",
+    "all",
+    `--uid=${packageUid}`,
+    "-d",
+    "-t",
+    "400",
+    "-v",
+    "threadtime",
+  ], {
+    allowFailure: true,
+  });
+  fs.writeFileSync(logcatPath, sanitizeQaLogcat(logcat));
+  return { screenshotPath, uiDumpPath, logcatPath };
+}
+
 function captureFailedScenarioEvidence({
   adbPath,
   serial,
@@ -1205,7 +1217,7 @@ function captureFailedScenarioEvidence({
     }
     // The runtime checks force-stop their package on error. The next window
     // can be the user's launcher. Keep the sanitized step report only.
-    if (scenario.id.startsWith("runtime-")) {
+    if (isRuntimeScenario(scenario)) {
       return { screenshotPath: null };
     }
     if (!scenario.captureFullEvidence) {
@@ -12183,6 +12195,7 @@ module.exports = {
   captureCoreSurfaceScreenshots,
   captureThemeFailureEvidence,
   captureFailedScenarioEvidence,
+  captureRunnerFailureEvidence,
   runNativeGlassThemeMatrix,
   cleanupScenarioOwnedMetro,
   cleanupTransferredMetroOwnership,

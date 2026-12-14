@@ -261,6 +261,17 @@ and its action separately. The chat field must be within 24 dp of the IME.
 Read aloud allows 144 dp for padding, validation and the action. While typing, the character counter sits above the editor.
 A floating or hardware-only keyboard cannot establish the docked spacing.
 
+To check a form below the fold, start the isolated app with the keyboard closed.
+Use a live catalog with an ordinary chat model first and no active companion
+download for that model. The scenario clears catalog filters in the QA instance,
+opens a model's file controls and positions the SHA-256 field low enough for the keyboard
+to cover its original location. It verifies that focus moves the whole field
+above the keyboard, then checks Back. It does not enter text or start a download.
+
+```bash
+npm run android:scenarios -- --scenario model-files-keyboard --isolated-qa-install --apk-variant release --serial <device-serial> --fail-on-skip
+```
+
 Use the branch-regeneration pack to check conversation history replacement.
 
 ```bash

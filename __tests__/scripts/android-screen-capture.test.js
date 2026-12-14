@@ -152,6 +152,19 @@ it('reverses at the end of Settings even while memory bar widths keep changing',
   expect(ctx.swipeUp).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  ['presets', 'presets', locale => locale.presets.addPreset],
+  ['legal', 'privacyDisclosures', locale => locale.legal.introTitle],
+  ['storage', 'storageManager', locale => locale.storageManager.actionsTitle],
+])('navigates to %s with the current Settings row and verifies distinct destination text', async (id, key, marker) => {
+  const locales = [require('../../src/i18n/locales/en.json'), require('../../src/i18n/locales/ru.json')];
+  const ctx = sessionContext();
+  await buildScreens().find(screen => screen.id === id).run(ctx);
+  expect(ctx.scrollToSetting).toHaveBeenCalledWith(locales.map(locale => locale.settings[key]));
+  expect(ctx.tapAnyText).toHaveBeenCalledWith([locales[0].settings[key]], { clearOfBottomOverlay: true });
+  expect(ctx.expectAnyText).toHaveBeenCalledWith(locales.map(marker));
+});
+
 it('uses the token row and its destination without requiring the theme heading to stay visible', async () => {
   const ctx = sessionContext();
   await buildScreens().find(screen => screen.id === 'huggingface-token').run(ctx);

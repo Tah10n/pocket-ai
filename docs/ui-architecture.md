@@ -90,6 +90,7 @@ Screen-level chrome should be standardized rather than rebuilt from scratch per 
 Use [`@/components/ui/ScreenShell`](../src/components/ui/ScreenShell.tsx) for internal routed screens:
 
 - `ScreenHeaderShell` handles top safe-area spacing, header chrome, border treatment, and width alignment.
+- For full-screen forms such as Model Details, use `<ScreenRoot avoidKeyboard>` with a flexible scroll view. Keep the header inside the keyboard boundary so it measures the entire root. Skip this option when a screen already handles keyboard insets, such as Chat.
 - `ScreenContent` keeps the content column aligned with the same width contract as the header.
 - `ScreenStack`, `ScreenCard`, and `ScreenPressableCard` provide the default vertical rhythm and card treatment for routed screens.
 - `ScreenSectionLabel` should be the default section-eyebrow treatment instead of route-local uppercase text styles.

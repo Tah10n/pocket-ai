@@ -15,6 +15,7 @@ const defaultArtifactsRoot = path.join(projectRoot, "artifacts", "android-screen
 const artifactsRoot = cliOptions.outputDir
   ? path.resolve(projectRoot, cliOptions.outputDir)
   : defaultArtifactsRoot;
+const locales = [require("../src/i18n/locales/en.json"), require("../src/i18n/locales/ru.json")];
 const homeLauncherLabel = "Pocket AI";
 const HOME_SECTION_LABELS = ["Recent Conversations", "Недавние разговоры"];
 const HOME_TAB_LABELS = ["Home", "Главная"];
@@ -28,9 +29,9 @@ const CHAT_EMPTY_LABELS = [
 const MODELS_TAB_LABELS = ["Models", "Модели"];
 const MODEL_CATALOG_LABELS = ["Chat models", "Модели для чата", "Model Catalog", "Каталог моделей"];
 const ALL_MODELS_LABELS = ["All Models", "Все модели"];
-const THEME_MODE_LABELS = ["Theme Mode", "Тема"];
-const LANGUAGE_ROW_LABELS = ["Language", "Язык"];
-const SETTINGS_HF_TOKEN_LABELS = ["Hugging Face Token", "Токен Hugging Face"];
+const THEME_MODE_LABELS = locales.map(({ settings }) => settings.themeMode);
+const LANGUAGE_ROW_LABELS = locales.map(({ settings }) => settings.language);
+const SETTINGS_HF_TOKEN_LABELS = locales.map(({ settings }) => settings.huggingFaceToken);
 const MANAGE_CONVERSATIONS_LABELS = ["Manage", "Управлять"];
 const CONVERSATIONS_TITLE_LABELS = ["All Conversations", "Все разговоры"];
 const CONVERSATIONS_SEARCH_LABELS = ["Search conversations", "Поиск по разговорам"];
@@ -207,12 +208,13 @@ function buildScreens() {
     },
     {
       id: "presets",
-      description: "Capture the System Prompt Presets screen.",
+      description: "Capture instruction templates.",
       run: async (ctx) => {
         await goToSettings(ctx);
-        await tapSettingsRow(ctx, ["System Prompt Presets", "Пресеты системных промптов"]);
-        await ctx.expectAnyText(["System Prompt Presets", "Пресеты системных промптов"]);
-        await ctx.expectAnyText(["Add Preset", "Добавить пресет"]);
+        const titles = locales.map(({ settings }) => settings.presets);
+        await tapSettingsRow(ctx, titles);
+        await ctx.expectAnyText(titles);
+        await ctx.expectAnyText(locales.map(({ presets }) => presets.addPreset));
       },
     },
     {
@@ -220,22 +222,19 @@ function buildScreens() {
       description: "Capture the Storage Manager screen.",
       run: async (ctx) => {
         await goToSettings(ctx);
-        await tapSettingsRow(ctx, ["Storage Manager", "Управление хранилищем"]);
-        await ctx.expectAnyText(["Storage Manager", "Управление хранилищем"]);
-        await ctx.expectAnyText(["Cleanup actions", "Действия очистки"]);
+        await tapSettingsRow(ctx, locales.map(({ settings }) => settings.storageManager));
+        await ctx.expectAnyText(locales.map(({ storageManager }) => storageManager.title));
+        await ctx.expectAnyText(locales.map(({ storageManager }) => storageManager.actionsTitle));
       },
     },
     {
       id: "legal",
-      description: "Capture the Privacy & Disclosures screen.",
+      description: "Capture privacy and data controls.",
       run: async (ctx) => {
         await goToSettings(ctx);
-        await tapSettingsRow(ctx, ["Privacy & Disclosures", "Приватность и раскрытие данных"]);
-        await ctx.expectAnyText(["Privacy & Disclosures", "Приватность и раскрытие данных"]);
-        await ctx.expectAnyText([
-          "Pocket AI is designed for local-first usage.",
-          "Pocket AI спроектирован как local-first приложение.",
-        ]);
+        await tapSettingsRow(ctx, locales.map(({ settings }) => settings.privacyDisclosures));
+        await ctx.expectAnyText(locales.map(({ legal }) => legal.title));
+        await ctx.expectAnyText(locales.map(({ legal }) => legal.introTitle));
       },
     },
     {

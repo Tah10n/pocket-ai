@@ -151,7 +151,11 @@ jest.mock('../../src/components/ui/ScreenShell', () => ({
     lastContentBlurTargetProps = props;
     return props.children;
   },
-  ScreenRoot: ({ children }: any) => children,
+  ScreenRoot: ({ children, avoidKeyboard }: any) => {
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
+    return mockReact.createElement(View, { testID: avoidKeyboard ? 'keyboard-aware-root' : 'plain-root' }, children);
+  },
   ScreenContent: ({ children, ...props }: any) => {
     screenContentProps.push(props);
     return children;
@@ -577,6 +581,7 @@ describe('ModelDetailsScreen', () => {
     fireEvent.press(toggle);
     expect(toggle.props.accessibilityState.expanded).toBe(true);
     expect(screen.getByText('resources.bindLora')).toBeTruthy();
+    expect(screen.getByTestId('keyboard-aware-root')).toContainElement(screen.getByTestId('model-files-checksum-input'));
     expect(screen.queryByText('resources.unknown')).toBeNull();
     fireEvent.press(toggle);
     expect(screen.queryByText('resources.bindLora')).toBeNull();

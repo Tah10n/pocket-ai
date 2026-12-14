@@ -149,6 +149,13 @@ describe('ScreenShell semantic material contracts', () => {
     mockMaterialSymbols.mockClear();
   });
 
+  it('opts a full-screen form into keyboard avoidance without adding a second boundary to other screens', () => {
+    const screen = render(<ScreenRoot><Text>plain</Text></ScreenRoot>);
+    expect(screen.queryByTestId('screen-keyboard-boundary')).toBeNull();
+    screen.rerender(<ScreenRoot avoidKeyboard><Text>form</Text></ScreenRoot>);
+    expect(screen.getByTestId('screen-keyboard-boundary')).toContainElement(screen.getByText('form'));
+  });
+
   it('keeps the default root plain and applies its resolved canvas color', () => {
     const screen = render(<ScreenRoot testID="root">content</ScreenRoot>);
 

@@ -4231,7 +4231,7 @@ const ChatScreenContent = () => {
             <PresetSelectorSheet
                 visible={isPresetSelectorOpen}
                 canSelect={!isGenerationBusy}
-                activePresetId={activeThread?.presetId ?? settings.activePresetId}
+                activePresetId={selectedPreset?.id ?? null}
                 androidContentBlurTargetRef={warmupContentBlurTargetRef}
                 onClose={() => setPresetSelectorOpen(false)}
                 onSelectPreset={(presetId: string | null) => {

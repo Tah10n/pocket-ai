@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { Keyboard, KeyboardAvoidingView, Modal, NativeModules, Platform, Text } from 'react-native';
-import { KeyboardAwareModal, ModalKeyboardBoundary, useDockedModalKeyboard } from '../../src/components/ui/ModalKeyboardBoundary';
+import { KeyboardAwareModal, KeyboardViewport, ModalKeyboardBoundary, useDockedModalKeyboard } from '../../src/components/ui/ModalKeyboardBoundary';
 import { observeAndroidKeyboardInsets } from '../../src/utils/androidKeyboardInsets';
 
 jest.mock('../../src/utils/androidKeyboardInsets', () => ({ observeAndroidKeyboardInsets: jest.fn() }));
@@ -48,6 +48,28 @@ it('dismisses the dialog keyboard before closing, even when the keyboard floats'
   activity.mockReturnValue(true);
   back();
   expect(close).toHaveBeenCalledTimes(1);
+  view.unmount();
+  expect(stop).toHaveBeenCalledTimes(1);
+});
+
+it('shrinks the screen scroll area only by the covered part, independent of any dialog', () => {
+  const view = render(<KeyboardViewport surface="screen"><Sheet /></KeyboardViewport>);
+  const screen = view.getByTestId('screen-keyboard-boundary');
+  const layout = (height: number) => fireEvent(screen, 'layout', { nativeEvent: { layout: { height } } });
+  const change = observe.mock.calls[0][1];
+  layout(800);
+  act(() => change(500));
+  expect(screen).toHaveStyle({ paddingBottom: 300 });
+  expect(view.getByText('normal')).toBeTruthy();
+  layout(500);
+  expect(screen).toHaveStyle({ paddingBottom: 0 });
+  layout(650);
+  expect(screen).toHaveStyle({ paddingBottom: 150 });
+  act(() => change(null, true));
+  expect(screen).toHaveStyle({ paddingBottom: 0 });
+  act(() => change(450));
+  act(() => change(null));
+  expect(screen).toHaveStyle({ paddingBottom: 0 });
   view.unmount();
   expect(stop).toHaveBeenCalledTimes(1);
 });

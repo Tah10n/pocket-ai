@@ -69,6 +69,7 @@ const CATALOG_SCENARIOS = [
 const STATE_MUTATING_CATALOG_SCENARIOS = [
   "variant-picker-smoke",
   "hf-catalog-hardening",
+  "model-files-keyboard",
   "memory-fit-badges",
   "memory-fit-download-warning",
 ];
@@ -207,6 +208,10 @@ const CLOSE_APP_LABELS = ["Close app", "Закрыть приложение"];
 const WAIT_LABELS = ["Wait", "Подождать"];
 const APP_NOT_RESPONDING_LABEL_FRAGMENTS = ["isn't responding", "не отвечает"];
 const NEW_CHAT_LABELS = ["New Chat", "Новый чат"];
+const ANDROID_UI_LOCALES = [
+  require("../src/i18n/locales/en.json"),
+  require("../src/i18n/locales/ru.json"),
+];
 const CHAT_EMPTY_LABELS = [
   "No messages yet",
   "Сообщений пока нет",
@@ -219,8 +224,7 @@ const CHAT_ROUTE_LABELS = [
   "Начать новый чат",
   "Open model controls",
   "Открыть параметры модели",
-  "Open the preset picker for this chat",
-  "Открыть выбор пресета для этого чата",
+  ...ANDROID_UI_LOCALES.map((locale) => locale.chat.headerPresetAccessibilityLabel),
   "Ask local AI...",
   "Спросите локальный ИИ...",
   "Chat message input",
@@ -317,10 +321,6 @@ const TEXT_ONLY_FALLBACK_SEND_PROMPT_PREFIX = "Text fallback smoke";
 const REMOVE_ATTACHMENT_LABELS = [
   "Remove attached image 1 of 1",
   "Удалить прикрепленное изображение 1 из 1",
-];
-const ANDROID_UI_LOCALES = [
-  require("../src/i18n/locales/en.json"),
-  require("../src/i18n/locales/ru.json"),
 ];
 const VISION_READINESS_MESSAGES = ANDROID_UI_LOCALES.map((locale) => locale.chat.visionReadiness);
 const IMAGE_ATTACHMENT_TEXT_ONLY_FALLBACK_LABELS = VISION_READINESS_MESSAGES.flatMap((labels) => [
@@ -474,7 +474,7 @@ const THEME_STYLE_SHEET_RESOURCE_ID = "settings-theme-style-sheet";
 const THEME_MODE_CONTROL_RESOURCE_ID = "settings-theme-mode-control";
 const LANGUAGE_ROW_LABELS = ["Language", "Язык"];
 const STORAGE_MANAGER_LABELS = ["Storage Manager", "Управление хранилищем"];
-const CLEAR_ACTIVE_CACHE_LABELS = ["Clear Active Cache", "Очистить активный кэш"];
+const CLEAR_ACTIVE_CACHE_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.storageManager.clearCacheTitle);
 const STORAGE_CLEAR_CACHE_RESOURCE_ID = "storage-manager-clear-cache";
 const STORAGE_CLEAR_CHAT_RESOURCE_ID = "storage-manager-clear-chat";
 const ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID = "android:id/button1";
@@ -3274,6 +3274,73 @@ async function runKeyboardCheck(ctx) {
   return { details: { chat, speech } };
 }
 
+const MODEL_CHECKSUM_INPUT = "model-files-checksum-input";
+
+function measureModelFileKeyboard(snapshot, frame, before) {
+  if (before.resourceId !== MODEL_CHECKSUM_INPUT) {
+    throw new ScenarioPreconditionFailureError("The model file checksum input must be the target.");
+  }
+  if (!frame.visible || !frame.docked || before.bounds.bottom <= frame.top) {
+    throw new ScenarioPreconditionFailureError("Focus a low model file field with a docked software keyboard.");
+  }
+  const field = findResourceIdInSnapshot(snapshot, before.resourceId, { visibleOnly: true });
+  const bounds = field?.bounds;
+  if (!field?.focused || !bounds || bounds.bottom > frame.top
+    || bounds.bottom - bounds.top < Math.max(32 * frame.density, before.bounds.bottom - before.bounds.top - 2 * frame.density)) {
+    throw new Error("The focused model file field is clipped, missing or covered by the keyboard.");
+  }
+  return {
+    field: before.resourceId, beforeBottomPx: before.bounds.bottom, afterBottomPx: bounds.bottom,
+    topPx: frame.top, gapDp: Number(((frame.top - bounds.bottom) / frame.density).toFixed(2)),
+  };
+}
+
+async function runModelFileKeyboardCheck(ctx) {
+  const adbPath = resolveAdbPath();
+  const capture = () => createUiSnapshot(adbPath, ctx.serial);
+  const density = runCapture(adbPath, ["-s", ctx.serial, "shell", "wm", "density"]);
+  const frame = () => readKeyboardFrame(
+    runCapture(adbPath, ["-s", ctx.serial, "shell", "dumpsys", "window", "displays"]), density, appPackageName,
+  );
+
+  await goToModelCatalog(ctx);
+  await prepareCatalogForUnfilteredResults(ctx);
+  await ctx.tapAnyText(MODEL_DETAILS_CTA_LABELS, { timeoutMs: 15_000 });
+  await ctx.expectAnyText(MODEL_DETAILS_TITLE_LABELS);
+  await tapVisibleResource(ctx, "model-resources-toggle", { allowScroll: true, maxSwipes: 5 });
+  const initial = frame();
+  if (initial.visible) throw new ScenarioPreconditionFailureError("Start with the keyboard closed.");
+
+  // Put a complete field near the bottom so the original layout would be covered.
+  // Use a short, slow drag. A full fling can skip this entire form on small screens.
+  let target;
+  for (let attempt = 0; attempt < 9; attempt += 1) {
+    const snapshot = capture();
+    const view = snapshot.viewportBounds;
+    if (!view || !view.height) throw new Error("Missing model details viewport.");
+    const field = findResourceIdInSnapshot(snapshot, MODEL_CHECKSUM_INPUT, { visibleOnly: true });
+    const position = field ? (field.bounds.centerY - view.top) / view.height : 1;
+    if (field?.enabled && field.bounds.height >= 32 * initial.density && position >= 0.76 && position <= 0.90) {
+      target = field;
+      break;
+    }
+    const moveDown = position < 0.76;
+    const x = String(view.centerX);
+    const end = Math.round(view.centerY + (moveDown ? 0.12 : -0.12) * view.height);
+    runChecked(adbPath, ["-s", ctx.serial, "shell", "input", "swipe", x, String(view.centerY), x, String(end), "460"]);
+    await delay(500);
+  }
+  if (!target) throw new ScenarioPreconditionFailureError("Could not position a complete field low in the model files form.");
+  tapBounds(adbPath, ctx.serial, target.bounds);
+  await delay(750);
+  const geometry = measureModelFileKeyboard(capture(), frame(), target);
+  ctx.captureScreenshot("model-files-keyboard.png");
+  await ctx.pressBack();
+  await waitForResourceId(adbPath, ctx.serial, target.resourceId, { visibleOnly: true, timeoutMs: 5_000 });
+  if (frame().visible) throw new Error("Back did not dismiss the model files keyboard.");
+  return { details: geometry };
+}
+
 function buildScenarios() {
   return [
     {
@@ -4079,6 +4146,14 @@ function buildScenarios() {
         await ctx.expectAnyText(MODEL_DETAILS_TITLE_LABELS);
         await ctx.expectAnyText(OPEN_ON_HF_LABELS);
       },
+    },
+    {
+      id: "model-files-keyboard",
+      tier: "optional",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Check a low model file input with a docked keyboard in ordinary chat model details.",
+      run: runModelFileKeyboardCheck,
     },
     {
       id: "memory-fit-badges",
@@ -8990,10 +9065,13 @@ async function setCatalogFilterPanelOpen(adbPath, serial, shouldBeOpen, options 
       return panel;
     }
 
-    const toggle = findResourceIdInSnapshot(snapshot, MODELS_FILTER_TOGGLE_RESOURCE_ID, { visibleOnly: true });
-    if (!toggle?.bounds) {
+    // Compact layouts host the filter in a separate Android dialog. The main
+    // toggle may be absent from the hierarchy or visible behind the overlay.
+    const close = panel && findResourceIdInSnapshot(snapshot, "models-options-close", { visibleOnly: true });
+    const toggle = close || findResourceIdInSnapshot(snapshot, MODELS_FILTER_TOGGLE_RESOURCE_ID, { visibleOnly: true });
+    if (!toggle?.bounds || !toggle.enabled) {
       throw new Error(
-        withUiSnapshotSummary(snapshot, "Catalog filter toggle is not visible while changing panel state.")
+        withUiSnapshotSummary(snapshot, "Catalog filter action is unavailable while changing panel state.")
       );
     }
 
@@ -9738,6 +9816,7 @@ function parseUiNodes(xml) {
       packageName: attributes.package || "",
       clickable: attributes.clickable === "true",
       checked: attributes.checked === "true",
+      focused: attributes.focused === "true",
       enabled: attributes.enabled !== "false",
       selected: attributes.selected === "true",
       bounds: parseBounds(attributes.bounds),
@@ -12061,6 +12140,7 @@ function sleepSync(ms) {
 module.exports = {
   readKeyboardFrame,
   measureKeyboardGap,
+  measureModelFileKeyboard,
   findReadyThemeModeOption,
   readSelectedThemeMode,
   grantStage7MicrophoneAfterExplicitRecord,

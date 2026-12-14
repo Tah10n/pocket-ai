@@ -220,7 +220,7 @@ export function ModelDetailsScreen() {
   }, [canOpenVariantPicker, displayModel, handleSelectVariant, modelId, router]);
 
   return (
-    <ScreenRoot>
+    <ScreenRoot avoidKeyboard>
       <ScreenAndroidContentBlurTarget
         blurTargetRef={warmupContentBlurTargetRef}
         style={{ flex: 1 }}

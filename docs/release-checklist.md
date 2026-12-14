@@ -340,6 +340,7 @@ part of the production app surface.
 - Save an invalid or insufficient Hugging Face token and confirm the affected model shows `Access denied` with a recovery path.
 - Open model details from a catalog card and confirm description, tags, popularity metrics, and the `Open on HF` action render without breaking list navigation.
 - On an ordinary chat model, open **LoRA adapters and model files**. Check the direct link, file size and checksum errors. Confirm that closing and reopening the panel preserves a draft and changing variants clears it.
+- Position the SHA-256 field for a model file near the bottom of the screen and focus it. Verify that the entire field moves above the keyboard. Press Back and check that the form stays open. On Android, run the [model files keyboard scenario](./android-build.md#current-head-release-apk-qa).
 - Verify the pause and cancel actions during an adapter download. Start filling in the next file and make sure the form stays open when the first download finishes.
 - Open the variant picker from model details and confirm the selected variant matches the catalog card, including file name, size, and RAM-fit status.
 - Change the Hugging Face token state, then reopen a gated or private model from the catalog and confirm the card plus detail screen agree on `Locked`, `Access denied`, or authorized access instead of showing stale access labels.
@@ -437,14 +438,14 @@ part of the production app surface.
 - Switch theme between `light`, `system`, and `dark`.
 - Switch language between English and Russian.
 - Open `Settings` and confirm the `Memory (RAM)` card refreshes while the screen stays open, the Android `App` memory value responds when loading or unloading a model, the RAM card shows conservative available memory instead of a misleading raw free-memory figure, and the RAM plus storage cards do not repeat the same free or available value in multiple places.
-- Open `Privacy & Disclosures` from `Settings` and confirm the content renders correctly.
+- Open `Privacy` from `Settings`. Check that offline chat, attachments and voices, network activity, local storage and data controls are clear in both languages.
 - Open the Hugging Face token screen from `Settings`, verify save and clear both work, confirm the token field remains masked, and verify the education copy plus `Get token` external-link CTA.
-- Open `Presets` and confirm preset creation, editing, activation, and deletion still work.
+- Open `Instruction templates` and confirm preset creation, editing, activation, and deletion still work.
 
 ### Shared UI hardening follow-up
 
 - Review `Home`, `Chat`, `Models`, and `Settings` with the shared tab chrome and confirm tab labels, icon contrast, and header rhythm remain consistent.
-- Review `Conversations`, `Presets`, `Storage Manager`, `Privacy & Disclosures`, `Hugging Face Token`, `Model Details`, and the modal route and confirm routed back affordances stay in one visual zone.
+- Review `Conversations`, `Instruction templates`, `Storage Manager`, `Privacy`, `Hugging Face Token`, `Model Details`, and the modal route and confirm routed back affordances stay in one visual zone.
 - Recheck the shipped routes in both English and Russian at the defined dynamic-type checkpoints.
 - Run one approved iOS smoke pass plus one weak-device or low-memory Android pass when shared motion or typography changes.
 

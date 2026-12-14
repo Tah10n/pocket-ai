@@ -7217,6 +7217,23 @@ describe('ChatScreen', () => {
     expect(lastPresetSelectorProps?.activePresetId).toBe('preset-1');
   });
 
+  it('keeps an explicit default in the open chat when another template is selected for new chats', () => {
+    updateSettings({ activePresetId: 'preset-2' });
+    useChatStore.setState({
+      threads: {
+        'thread-1': {
+          ...useChatStore.getState().threads['thread-1'],
+          presetId: null,
+          presetSnapshot: { id: null, name: 'Default', systemPrompt: 'You are a helpful AI assistant.' },
+        },
+      },
+      activeThreadId: 'thread-1',
+    });
+    const { getByTestId } = render(React.createElement(ChatScreen));
+    fireEvent.press(getByTestId('preset-button'));
+    expect(lastPresetSelectorProps?.activePresetId).toBeNull();
+  });
+
   it('localizes the default preset label without changing the stored snapshot on reset', () => {
     reactI18nextMock.__setTranslationOverride('common.default', 'По умолчанию');
     const { getByTestId, getByText, rerender } = render(React.createElement(ChatScreen));

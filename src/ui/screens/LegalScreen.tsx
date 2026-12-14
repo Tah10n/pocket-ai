@@ -35,7 +35,7 @@ export function LegalScreen() {
     const sections = useMemo<SectionConfig[]>(() => [
         {
             id: 'on-device',
-            icon: 'computer',
+            icon: 'attach-file',
             tone: 'accent',
             titleKey: 'legal.onDeviceTitle',
             bodyKey: 'legal.onDeviceDescription',
@@ -94,14 +94,11 @@ export function LegalScreen() {
                     style={{ paddingBottom: insets.bottom + 32 }}
                 >
                     <ScreenStack gap="loose">
-                        <ScreenCard tone="accent" className="px-5 py-5">
-                            <Text colorRole="accent" className="text-xs font-extrabold uppercase tracking-wide ">
-                                {t('legal.eyebrow')}
-                            </Text>
-                            <Text colorRole="primary" className="mt-3 text-2xl font-extrabold tracking-tight  ">
+                        <ScreenCard tone="accent" className="gap-2">
+                            <Text colorRole="primary" className="text-xl font-bold">
                                 {t('legal.introTitle')}
                             </Text>
-                            <Text colorRole="secondary" className="mt-3 text-sm leading-6  ">
+                            <Text colorRole="secondary" className="text-sm leading-6">
                                 {t('legal.introDescription')}
                             </Text>
                         </ScreenCard>

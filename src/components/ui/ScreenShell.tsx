@@ -38,7 +38,7 @@ import {
 import { MaterialSymbols, type MaterialSymbolsProps } from './MaterialSymbols';
 import { Text, composeTextRole } from './text';
 import { setActiveAndroidBlurTarget, type AndroidBlurTargetRef } from '../../utils/androidBlur';
-import { useDockedModalKeyboard } from './ModalKeyboardBoundary';
+import { KeyboardViewport, useDockedModalKeyboard } from './ModalKeyboardBoundary';
 import { getNativeBottomSafeAreaInset } from '../../utils/safeArea';
 import { buttonLayoutTokens, screenChromeTokens, screenLayoutMetrics, screenLayoutTokens, type ThemeTone } from '../../utils/themeTokens';
 import { useTheme } from '../../providers/ThemeProvider';
@@ -75,6 +75,7 @@ interface ScreenContentProps {
 
 interface ScreenRootProps {
   children: React.ReactNode;
+  avoidKeyboard?: boolean;
   className?: string;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -483,6 +484,7 @@ export function ScreenHeaderShell({
 
 export function ScreenRoot({
   children,
+  avoidKeyboard = false,
   className,
   style,
   testID,
@@ -561,7 +563,7 @@ export function ScreenRoot({
         <ScreenHeaderInsetContext.Provider value={headerInset}>
           <AndroidBlurSampleTargetProvider target={androidBlurSampleTarget}>
             <AndroidBlurBoundaryProvider boundary={androidSceneBoundary}>
-              {children}
+              {avoidKeyboard ? <KeyboardViewport surface="screen">{children}</KeyboardViewport> : children}
             </AndroidBlurBoundaryProvider>
           </AndroidBlurSampleTargetProvider>
         </ScreenHeaderInsetContext.Provider>

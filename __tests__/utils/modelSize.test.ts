@@ -16,6 +16,7 @@ import {
   getStoredProjectorArtifactsSizeBytes,
   normalizePositiveByteSize,
 } from '../../src/utils/modelSize';
+import { LifecycleStatus } from '../../src/types/models';
 import { buildProjectorArtifactId } from '../../src/utils/modelProjectors';
 
 describe('modelSize', () => {
@@ -117,18 +118,49 @@ describe('modelSize', () => {
     expect(normalizePositiveByteSize(-1)).toBeNull();
   });
 
-  it('formats positive model file sizes as decimal GB with two decimals', () => {
+  it('keeps two decimal places to compare variants of at least one GB', () => {
     expect(formatModelFileSize(DECIMAL_GIGABYTE, 'Unknown')).toBe('1.00 GB');
     expect(formatModelFileSize(1.5 * DECIMAL_GIGABYTE, 'Unknown')).toBe('1.50 GB');
   });
 
   it('uses Russian units and a decimal comma for both sizes and never rounds a tiny file down to zero', () => {
     expect(formatModelSizeBreakdown(130_000_000, 240_000_000, 'Unknown', 'ru-RU')).toEqual({
-      fileLabel: '0,13 ГБ', combinedLabel: '0,24 ГБ',
+      fileLabel: '130 МБ', combinedLabel: '240 МБ',
     });
-    expect(formatModelFileSize(3_500_000, 'Unknown', 'ru')).toBe('<0,01 ГБ');
-    expect(formatModelFileSize(3_500_000, 'Unknown', 'en')).toBe('<0.01 GB');
+    expect(formatModelFileSize(3_500_000, 'Unknown', 'ru')).toBe('3,5 МБ');
+    expect(formatModelFileSize(3_500_000, 'Unknown', 'en')).toBe('3.5 MB');
+    expect(formatModelFileSize(144_811_552, 'Unknown')).toBe('145 MB');
+    expect(formatModelFileSize(512, 'Unknown')).toBe('512 B');
     expect(formatModelFileSize(null, 'Неизвестно', 'ru')).toBe('Неизвестно');
+  });
+
+  it('only adds complete local extras to the installed variant, once per file', () => {
+    const adapter = {
+      id: 'adapter', kind: 'lora_adapter' as const, installState: 'installed' as const, requiredFor: [],
+      remoteFileName: 'adapter.gguf', localPath: 'a.gguf', downloadUrl: 'https://example.com/adapter.gguf',
+      sizeBytes: 4_899_520,
+    };
+    const size = 144_811_552;
+    const variant = { variantId: 'q8', quantizationLabel: 'Q8_0', fileName: 'base.gguf', size };
+    const model = {
+      size, resolvedFileName: variant.fileName, localPath: 'base.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED,
+      activeVariantId: variant.variantId, variants: [variant, { ...variant, variantId: 'alt', fileName: 'other.gguf' }],
+      artifacts: [
+        adapter,
+        { ...adapter, id: 'second-label' },
+        { ...adapter, id: 'pending', localPath: 'partial.gguf', installState: 'paused' as const },
+        { ...adapter, id: 'alias', localPath: 'base.gguf' },
+        { ...adapter, id: 'missing', localPath: undefined },
+      ],
+    };
+    expect(getModelDisplayArtifactSizeBytes(model)).toBe(149_711_072);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, activeVariantId: 'base.gguf' })).toBe(149_711_072);
+    expect(getModelStoredMemoryFitSizeBytes(model)).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, activeVariantId: 'alt' })).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, activeVariantId: 'stale' })).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, lifecycleStatus: LifecycleStatus.AVAILABLE })).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, localPath: undefined })).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes(model, 123_000_000)).toBe(123_000_000);
   });
 
   it('returns the unknown label for invalid values', () => {

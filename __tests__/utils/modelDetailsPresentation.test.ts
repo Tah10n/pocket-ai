@@ -42,6 +42,20 @@ function createProjectorArtifact(
 }
 
 describe('modelDetailsPresentation', () => {
+  it('includes the installed voice decoder in the details total', () => {
+    const model = createModel({
+      size: 304_406_976, localPath: 'voice.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED,
+      artifacts: [{
+        id: 'voice-codec', kind: 'tts_codec', installState: 'installed', requiredFor: ['audio'],
+        localPath: 'codec.gguf', remoteFileName: 'codec.gguf', sizeBytes: 191_850_368,
+        downloadUrl: 'https://example.com/codec.gguf',
+      }],
+    });
+    expect(buildModelDetailsHeroMetrics(model, t, 'ru')[0]).toMatchObject({
+      label: 'models.totalSizeLabel', value: '496 МБ',
+    });
+  });
+
   it('keeps readable model prose while removing a collapsed Markdown table', () => {
     expect(formatModelDetailsDescription(
       'Fine tune [Qwen3](https://example.com) in our docs. | Model | Notebook | Speed | | Qwen3 | [Start](https://example.com) | 3x |',

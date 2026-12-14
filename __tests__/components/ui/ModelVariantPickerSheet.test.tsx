@@ -71,6 +71,13 @@ describe('ModelVariantPickerSheet', () => {
     expect(search.badges ?? []).toHaveLength(0);
   });
 
+  it('shows the file size of small variants in MB', () => {
+    const model = buildModel();
+    model.variants = model.variants?.map(variant => ({ ...variant, size: 144_811_552 }));
+    render(<ModelVariantPickerSheet visible model={model} onSelectVariant={jest.fn()} onClose={jest.fn()} />);
+    expect(mockLastListPickerProps.items[0].title).toBe('Q4_K_M - 145 MB');
+  });
+
   it('keeps the selected variant focusable and closes on reselection', () => {
     const onSelectVariant = jest.fn();
     const onClose = jest.fn();

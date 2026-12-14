@@ -323,7 +323,7 @@ part of the production app surface.
 - Open `Settings` and confirm that `Document search` and `Read aloud` each offer their own model setup.
 - On first catalog open with no Hugging Face token configured, confirm guided discovery defaults to RAM-friendly public models and offers `Clear filters`.
 - Search for a public GGUF model whose list metadata does not expose a reliable size and confirm the card shows `Loading size…` while metadata is resolving, then a resolved size or `Unknown`, never `0.00 GB`.
-- Confirm size labels use decimal units (1 GB = 1,000,000,000 bytes).
+- Confirm size labels use decimal units (1 GB = 1,000,000,000 bytes). For a model smaller than 1 GB, compare the file size with the variant picker. After installing an adapter, check the combined size in the downloaded list and in storage. Preview another variant and confirm it does not inherit the adapter size.
 - For a model with multiple GGUF files, open the variant picker from a catalog card and confirm each option shows quantization, file name, size, and RAM-fit status.
 - Open a repository with a full model, LoRA adapters and split files. Confirm the picker lists only standalone files, even after a cold start. Check that a merged model remains selectable.
 - Select a non-default variant and confirm the catalog card updates its size and RAM-fit label without losing access state or jumping the list.

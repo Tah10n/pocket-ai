@@ -19,6 +19,8 @@ type ModelDisplayArtifactSizeInput = Pick<ModelMetadata, 'size' | 'projectorCand
   | 'artifacts'
   | 'chatModalities'
   | 'id'
+  | 'lifecycleStatus'
+  | 'localPath'
   | 'resolvedFileName'
   | 'speculativeDecoding'
   | 'variants'
@@ -89,9 +91,12 @@ export function formatModelFileSize(
     return unknownLabel;
   }
 
+  if (normalizedValue < DECIMAL_GIGABYTE) {
+    return formatDeviceBytes(normalizedValue, language);
+  }
+
   const ru = /^ru(?:[-_]|$)/i.test(language ?? '');
-  const amount = (normalizedValue / DECIMAL_GIGABYTE).toFixed(2);
-  const valueLabel = amount === '0.00' ? '<0.01' : amount;
+  const valueLabel = (normalizedValue / DECIMAL_GIGABYTE).toFixed(2);
   return ru ? `${valueLabel.replace('.', ',')} ГБ` : `${valueLabel} GB`;
 }
 
@@ -564,7 +569,21 @@ export function getModelDisplayArtifactSizeBytes(
     displayProjectors.runtimeToDisplayProjectorIds,
   );
 
-  return normalizedBaseSize
+  // The selected projector and MTP draft are accounted for below. Only show
+  // local add-ons for the installed GGUF, never for a preview of another variant.
+  const activeId = model.activeVariantId?.trim();
+  const sameFile = (!activeVariant || activeVariant.fileName === model.resolvedFileName)
+    && (!activeId || activeId === model.resolvedFileName || activeId === activeVariant?.variantId);
+  const installed = sameFile && model.size === normalizedBaseSize && isValidLocalFileName(model.localPath)
+    && (model.lifecycleStatus === 'downloaded' || model.lifecycleStatus === 'active');
+  const extras = installed ? model.artifacts?.filter(artifact =>
+    (artifact.kind === 'lora_adapter' || artifact.kind === 'tts_codec')
+    && artifact.installState === 'installed' && isValidLocalFileName(artifact.localPath)) : undefined;
+  const baseWithExtras = extras?.length
+    ? getModelStoredArtifactsSizeBytes({ size: normalizedBaseSize, localPath: model.localPath, artifacts: extras })
+    : normalizedBaseSize;
+
+  return baseWithExtras
     + getProjectorMemoryFitSizeBytes(displayProjectors.candidates, displaySelectedProjectorId, {
       includeUnknownSizeFallback: false,
     })

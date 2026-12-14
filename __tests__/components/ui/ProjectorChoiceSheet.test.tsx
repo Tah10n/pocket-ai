@@ -88,8 +88,8 @@ describe('ProjectorChoiceSheet', () => {
     expect(mockLastListPickerProps.title).toBe('models.multimodal.projectorChoiceTitle');
     expect(mockLastListPickerProps.testID).toBe('projector-choice-sheet');
     expect(mockLastListPickerProps.selectedLabel).toBe('resources.selected');
-    expect(firstItem.title).toBe('0.51 GB');
-    expect(secondItem.title).toBe('0.26 GB');
+    expect(firstItem.title).toBe('512 MB');
+    expect(secondItem.title).toBe('256 MB');
     expect(firstItem.badges).toEqual([]);
     expect(secondItem.badges).toEqual([
       expect.objectContaining({ key: 'size', label: 'models.multimodal.projectorSmallest' }),
@@ -97,7 +97,7 @@ describe('ProjectorChoiceSheet', () => {
     expect(firstItem.accessibilityLabel).toBe('models.multimodal.projectorChoiceItemAccessibilityLabel');
     expect(mockT).toHaveBeenCalledWith('models.multimodal.projectorChoiceItemAccessibilityLabel', {
       modelName: 'Model',
-      title: '0.51 GB',
+      title: '512 MB',
       fileName: 'mmproj-a.gguf',
     });
 
@@ -115,7 +115,7 @@ describe('ProjectorChoiceSheet', () => {
     ];
     render(<ProjectorChoiceSheet visible model={model} onSelectProjector={jest.fn()} onClose={jest.fn()} />);
     const item = mockLastListPickerProps.items.find((value: { supportingText?: string }) => value.supportingText === name);
-    expect(item).toMatchObject({ title: 'Q8_0 · 0.10 GB', badges: [] });
+    expect(item).toMatchObject({ title: 'Q8_0 · 104 MB', badges: [] });
   });
 
   it('closes without selecting when the current projector is reselected', () => {

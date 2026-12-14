@@ -51,7 +51,7 @@ jest.mock('../../../src/components/ui/ScreenShell', () => {
   const mockReact = jest.requireActual('react');
   const { Pressable, Text, View } = jest.requireActual('react-native');
   return {
-    joinClassNames: (...values: Array<string | undefined | false>) => values.filter(Boolean).join(' '),
+    joinClassNames: (...values: (string | undefined | false)[]) => values.filter(Boolean).join(' '),
     ScreenCard: ({ children, ...props }: any) => mockReact.createElement(View, props, children),
     ScreenSurface: ({ children, ...props }: any) => mockReact.createElement(View, props, children),
     ScreenPressableSurface: ({ children, onPress, ...props }: any) =>
@@ -1369,6 +1369,25 @@ describe('ModelCard', () => {
     expect(mockScreenBadge.mock.calls.some(([props]) => String(props.children).includes('3.80 GB'))).toBe(false);
   });
 
+  it('shows both file sizes on a downloaded card and drops the total when an adapter is removed', () => {
+    const model = {
+      ...buildModel(ModelAccessState.PUBLIC), size: 144_811_552, localPath: 'base.gguf',
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, downloadProgress: 1,
+    };
+    const handlers = buildModelCardHandlers();
+    const adapter = {
+      id: 'adapter', kind: 'lora_adapter' as const, requiredFor: [], remoteFileName: 'adapter.gguf',
+      localPath: 'adapter.gguf', downloadUrl: 'https://example.com/adapter.gguf',
+      sizeBytes: 4_899_520, installState: 'installed' as const,
+    };
+    const screen = render(<ModelCard model={{ ...model, artifacts: [adapter] }} {...handlers} isActive={false} />);
+    expect(screen.getByText('145 MB')).toBeTruthy();
+    expect(screen.getByText('150 MB including companion files')).toBeTruthy();
+    screen.rerender(<ModelCard model={model} {...handlers} isActive={false} />);
+    expect(screen.getByText('145 MB')).toBeTruthy();
+    expect(screen.queryByText('150 MB including companion files')).toBeNull();
+  });
+
   it('keeps the unknown and resolving states until the size is available without quantization', () => {
     const handlers = buildModelCardHandlers();
     const model = { ...buildModel(ModelAccessState.PUBLIC), size: null };
@@ -1380,7 +1399,7 @@ describe('ModelCard', () => {
     expect(screen.getByText('models.sizeResolvingBadge')).toBeTruthy();
     screen.rerender(card({ ...model, size: 800_000_000 }));
     expect(screen.queryByText('models.sizeResolvingBadge')).toBeNull();
-    expect(screen.getByText('0.80 GB')).toBeTruthy();
+    expect(screen.getByText('800 MB')).toBeTruthy();
   });
 
   it('does not show a chevron when variants exist but no selector handler is wired', () => {

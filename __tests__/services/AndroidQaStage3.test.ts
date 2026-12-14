@@ -292,6 +292,15 @@ describe('Stage 3 QA lifecycle contract (unit tests are not native acceptance)',
       coldTokensEvaluated: 24, answersMatched: true, historyUnchanged: true });
     expect(JSON.stringify(evidence)).not.toMatch(/PRIVATE|qa-owned|qa-first|qa-next|qa-cold|messages|tokens_cached/);
   });
+  it('suppresses early EOS only for the two fixed-length session comparisons', async () => {
+    sessionFixture();
+    await runAndroidQaStage3();
+    const [first, warm, cold, stop] = mockCompletion.mock.calls.map(([request]) => request);
+    expect(first.generation?.ignoreEos).not.toBe(true);
+    expect(warm.generation?.ignoreEos).toBe(true);
+    expect(cold.generation).toEqual(warm.generation);
+    expect(stop.generation?.ignoreEos).not.toBe(true);
+  });
   it.each([
     [1, { timings: { cache_n: 1, prompt_n: 11 } }],
     [2, { timings: { cache_n: 1, prompt_n: 23 } }], [2, { timings: { cache_n: 11, prompt_n: 13 } }],

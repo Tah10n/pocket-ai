@@ -281,7 +281,9 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     const history = JSON.stringify(useChatStore.getState().threads[threadId]);
     pendingStepReceipt.historyUnchanged = Boolean(history) && useChatStore.getState().activeThreadId === threadId;
     check(pendingStepReceipt.historyUnchanged);
-    const next = request({}, 4, 'Count from one to ten in English, separated by commas. Start with one.');
+    // The model can emit EOS after two tokens on some CPUs. Compare two
+    // fixed-length continuations without changing the first turn or real chats.
+    const next = request({ ignoreEos: true }, 4, 'Count from one to ten in English, separated by commas. Start with one.');
     const messages: LlmChatCompletionOptions['messages'] = [
       ...first.messages, { role: 'assistant', content: previousAnswer }, ...next.messages,
     ];

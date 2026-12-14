@@ -83,7 +83,7 @@ jest.mock('@/hooks/useErrorReportSheetController', () => ({
 }));
 
 jest.mock('@/store/downloadStore', () => ({
-  useDownloadStore: (selector: (state: { queue: Array<{ id: string }> }) => unknown) => selector({ queue: mockDownloadQueue }),
+  useDownloadStore: (selector: (state: { queue: { id: string }[] }) => unknown) => selector({ queue: mockDownloadQueue }),
 }));
 
 jest.mock('@/services/ModelCatalogService', () => ({
@@ -291,6 +291,35 @@ describe('useModelDetailsController', () => {
     expect(mockGetModelDetails).not.toHaveBeenCalled();
     await getCurrentValue()?.handleOpenModelPage();
     expect(openUrlSpy).toHaveBeenCalledWith('https://huggingface.co/' + repository);
+  });
+
+  it('revokes outstanding download and projector callbacks when the file changes', async () => {
+    const model = buildModel({
+      lifecycleStatus: LifecycleStatus.AVAILABLE,
+      downloadProgress: 0,
+      activeVariantId: 'first.gguf',
+      resolvedFileName: 'first.gguf',
+      variants: ['first.gguf', 'second.gguf'].map(fileName => ({
+        variantId: fileName, fileName, quantizationLabel: 'Q4_K_M', size: 4_000_000_000,
+      })),
+    });
+    mockGetCachedModel.mockReturnValue(model);
+    mockGetModelDetails.mockResolvedValue(model);
+    const { getCurrentValue } = renderHookHarness();
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+    const { startModelDownloadFlow } = jest.requireMock('../../src/utils/modelDownloadFlow');
+    act(() => getCurrentValue()?.handleDownload(model));
+    const request = startModelDownloadFlow.mock.calls[0][0];
+    act(() => getCurrentValue()?.handleSelectVariant('second.gguf'));
+    act(() => {
+      request.onResolvedModel({ ...model, name: 'Outdated' });
+      request.onProjectorChoiceRequired(model);
+    });
+    expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(false);
+    expect(getCurrentValue()?.displayModel?.activeVariantId).toBe('second.gguf');
+    expect(getCurrentValue()?.displayModel?.name).toBe(model.name);
+    expect(request.signal.aborted).toBe(true);
+    expect(startModelDownloadFlow).toHaveBeenCalledTimes(1);
   });
 
   it('preserves a user-selected variant when delayed model details resolve', async () => {
@@ -569,7 +598,7 @@ describe('useModelDetailsController', () => {
       await getCurrentValue()?.handleUnload();
     });
 
-    const buttons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls.at(-1)?.[2] as { text: string; onPress?: () => void }[];
     expect(buttons[1]?.text).toBe('models.errorReport.reportButton');
 
     act(() => {
@@ -637,7 +666,7 @@ describe('useModelDetailsController', () => {
       expect.any(Array),
     );
 
-    const buttons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls.at(-1)?.[2] as { text: string; onPress?: () => void }[];
     expect(buttons[1]?.text).toBe('models.errorReport.reportButton');
 
     act(() => {
@@ -653,6 +682,83 @@ describe('useModelDetailsController', () => {
       }),
     });
   });
+
+  it('lets the user revise a projector choice before starting a download', async () => {
+    const model = buildModel({
+      lifecycleStatus: LifecycleStatus.AVAILABLE,
+      downloadProgress: 0,
+      chatModalities: ['text', 'vision'],
+      projectorCandidates: ['mmproj-a.gguf', 'mmproj-b.gguf'].map(fileName => ({
+        id: getCanonicalProjectorId(fileName),
+        ownerModelId: 'org/model',
+        repoId: 'org/model',
+        fileName,
+        downloadUrl: `https://huggingface.co/org/model/resolve/main/${fileName}`,
+        size: fileName === 'mmproj-a.gguf' ? 512_000_000 : 256_000_000,
+        lifecycleStatus: 'available',
+        matchStatus: 'ambiguous',
+      })),
+    });
+    mockGetCachedModel.mockReturnValue(model);
+    mockGetModelDetails.mockResolvedValue(model);
+    const { getCurrentValue } = renderHookHarness();
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+
+    for (const fileName of ['mmproj-a.gguf', 'mmproj-b.gguf']) {
+      const id = getCanonicalProjectorId(fileName);
+      act(() => getCurrentValue()?.openProjectorChoice(getCurrentValue()?.displayModel ?? undefined));
+      expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(true);
+      expect(getCurrentValue()?.projectorDownloadRequested).toBe(false);
+      act(() => getCurrentValue()?.handleSelectProjector(id));
+      expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(false);
+      expect(getCurrentValue()?.displayModel?.selectedProjectorId).toBe(id);
+      expect(jest.requireMock('../../src/utils/modelDownloadFlow').startModelDownloadFlow).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['close', 'replace', 'navigate', 'unmount', 'repeat'])(
+    'discards expired projector callbacks on %s',
+    async (event) => {
+      const fileName = 'mmproj-a.gguf';
+      const id = getCanonicalProjectorId(fileName);
+      const model = buildModel({
+        lifecycleStatus: LifecycleStatus.AVAILABLE,
+        downloadProgress: 0,
+        chatModalities: ['text', 'vision'],
+        projectorCandidates: [{
+          id, fileName, ownerModelId: 'org/model', repoId: 'org/model',
+          downloadUrl: `https://huggingface.co/org/model/resolve/main/${fileName}`,
+          size: 256_000_000, lifecycleStatus: 'available', matchStatus: 'matched',
+        }],
+      });
+      const { startModelDownloadFlow } = jest.requireMock('../../src/utils/modelDownloadFlow');
+      startModelDownloadFlow.mockImplementationOnce(({ onProjectorChoiceRequired }: {
+        onProjectorChoiceRequired: (item: ModelMetadata) => void;
+      }) => onProjectorChoiceRequired(model));
+      const { getCurrentValue, rerenderWithModelId, unmount } = renderHookHarness();
+      await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+      act(() => getCurrentValue()?.handleDownload(model));
+      const previous = getCurrentValue()!;
+      expect(previous.projectorDownloadRequested).toBe(true);
+      if (event === 'navigate') {
+        rerenderWithModelId('org/other');
+        await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+        expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(false);
+      }
+      if (event === 'unmount') unmount();
+      act(() => {
+        if (event === 'close') previous.closeProjectorChoice();
+        if (event === 'replace') previous.openProjectorChoice(model);
+        if (event === 'repeat') previous.handleSelectProjector(id);
+        previous.handleSelectProjector(id);
+      });
+      expect(startModelDownloadFlow).toHaveBeenCalledTimes(event === 'repeat' ? 2 : 1);
+      if (event === 'replace') {
+        expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(true);
+        expect(getCurrentValue()?.projectorDownloadRequested).toBe(false);
+      }
+    },
+  );
 
   it('continues a pending download after choosing a projector from the details choice sheet', async () => {
     const selectedProjectorId = getCanonicalProjectorId('mmproj-b.gguf');
@@ -703,6 +809,7 @@ describe('useModelDetailsController', () => {
     });
 
     expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(true);
+    expect(getCurrentValue()?.projectorDownloadRequested).toBe(true);
     expect(startModelDownloadFlow).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -1499,7 +1606,7 @@ describe('useModelDetailsController', () => {
       getCurrentValue()?.handleDelete();
     });
 
-    const confirmButtons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ onPress?: () => Promise<void> | void }>;
+    const confirmButtons = alertSpy.mock.calls.at(-1)?.[2] as { onPress?: () => Promise<void> | void }[];
 
     await act(async () => {
       await confirmButtons[1]?.onPress?.();
@@ -1531,7 +1638,7 @@ describe('useModelDetailsController', () => {
       getCurrentValue()?.handleDelete();
     });
 
-    const confirmButtons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ onPress?: () => Promise<void> | void }>;
+    const confirmButtons = alertSpy.mock.calls.at(-1)?.[2] as { onPress?: () => Promise<void> | void }[];
     alertSpy.mockClear();
 
     await act(async () => {

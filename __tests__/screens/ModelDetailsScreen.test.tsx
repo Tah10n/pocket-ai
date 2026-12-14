@@ -1219,6 +1219,7 @@ describe('ModelDetailsScreen', () => {
 
     expect(screen.getByText('models.multimodal.projectorStatusAmbiguousTitle')).toBeTruthy();
     expect(screen.getByText('models.multimodal.projectorStatusAmbiguousDescription')).toBeTruthy();
+    expect(screen.getByText('models.multimodal.chooseAndDownloadProjector')).toBeTruthy();
     expect(screen.getByText('models.chat')).toBeTruthy();
 
     fireEvent.press(screen.getByText('models.chat'));
@@ -1303,6 +1304,7 @@ describe('ModelDetailsScreen', () => {
     fireEvent.press(screen.getByText('models.multimodal.chooseProjectorAction'));
 
     expect(lastProjectorChoiceSheetProps?.visible).toBe(true);
+    expect(lastProjectorChoiceSheetProps?.downloadRequested).toBe(false);
     expect(lastProjectorChoiceSheetProps?.model?.selectedProjectorId).toBeUndefined();
     expect(lastProjectorChoiceSheetProps?.model?.projectorCandidates?.map((projector: any) => projector.id)).toEqual([
       variantProjectorBId,

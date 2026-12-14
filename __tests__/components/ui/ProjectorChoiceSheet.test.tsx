@@ -118,6 +118,50 @@ describe('ProjectorChoiceSheet', () => {
     expect(item).toMatchObject({ title: 'Q8_0 · 104 MB', badges: [] });
   });
 
+  it('marks an automatic filename match as selected until the user chooses another file', () => {
+    const model = buildModel();
+    model.resolvedFileName = 'sparrow-Q4_K_M.gguf';
+    model.activeVariantId = model.resolvedFileName;
+    model.projectorCandidates = [
+      buildProjector({ fileName: 'mmproj-sparrow-F16.gguf' }),
+      buildProjector({ id: 'alternative', fileName: 'mmproj-other-F16.gguf' }),
+    ];
+    const onSelectProjector = jest.fn();
+    const onClose = jest.fn();
+    render(<ProjectorChoiceSheet visible model={model} onSelectProjector={onSelectProjector} onClose={onClose} />);
+    const selected = mockLastListPickerProps.items.filter((item: { selected: boolean }) => item.selected);
+    expect(selected).toHaveLength(1);
+    expect(selected[0]).toMatchObject({
+      supportingText: 'mmproj-sparrow-F16.gguf',
+      accessibilityState: { selected: true },
+    });
+    selected[0].onPress();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSelectProjector).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes selection, continuing a download and downloading a missing add-on', () => {
+    const model = buildModel();
+    const props = { visible: true, model, onSelectProjector: jest.fn(), onClose: jest.fn() };
+    const view = render(<ProjectorChoiceSheet {...props} />);
+    expect(mockLastListPickerProps.subtitle).toBe('models.multimodal.projectorChoiceSubtitle');
+    expect(mockLastListPickerProps.items[0].accessibilityHint).toBe('models.multimodal.projectorChoiceItemAccessibilityHint');
+    view.rerender(<ProjectorChoiceSheet {...props} downloadRequested />);
+    expect(mockLastListPickerProps.subtitle).toBe('models.multimodal.projectorContinueSubtitle');
+    expect(mockLastListPickerProps.items[0].accessibilityHint).toBe('models.multimodal.projectorContinueHint');
+    const installed = {
+      ...model, lifecycleStatus: LifecycleStatus.DOWNLOADED,
+      projectorCandidates: [
+        buildProjector({ lifecycleStatus: 'downloaded', localPath: 'mmproj-a.gguf' }),
+        buildProjector({ id: 'alternative', fileName: 'mmproj-b.gguf' }),
+      ],
+    };
+    view.rerender(<ProjectorChoiceSheet {...props} model={installed} />);
+    expect(mockLastListPickerProps.subtitle).toBe('models.multimodal.projectorDownloadSubtitle');
+    expect(mockLastListPickerProps.items[0].accessibilityHint).toBe('models.multimodal.projectorChoiceItemAccessibilityHint');
+    expect(mockLastListPickerProps.items[1].accessibilityHint).toBe('models.multimodal.projectorDownloadHint');
+  });
+
   it('closes without selecting when the current projector is reselected', () => {
     const model = buildModel();
     model.selectedProjectorId = 'projector-org-model-main-mmproj-b.gguf';

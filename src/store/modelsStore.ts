@@ -6,7 +6,7 @@ import { assertPrivateStorageWritable } from '../services/storage';
 import { projectorArtifactService, type ProjectorResolutionReason } from '../services/ProjectorArtifactService';
 import type { ModelMetadata } from '../types/models';
 import type { ProjectorArtifact, ProjectorLifecycleStatus } from '../types/multimodal';
-import { resolveEffectiveActiveVariantNativeSupport } from '../utils/modelCapabilities';
+import { resolveEffectiveActiveVariantNativeSupport, type ModelNativeMultimodalSupport } from '../utils/modelCapabilities';
 import { getAllModelProjectorCandidates, mapModelProjectorCandidates } from '../utils/effectiveProjectorState';
 
 export type ModelSizeRange = 'small' | 'medium' | 'large';
@@ -44,6 +44,7 @@ export type ModelProjectorLifecycleStatus =
   | ProjectorLifecycleStatus;
 
 export interface ModelProjectorLifecycleState {
+  nativeSupport: ModelNativeMultimodalSupport;
   modelId: string;
   status: ModelProjectorLifecycleStatus;
   reason: ProjectorResolutionReason | 'text_only';
@@ -206,6 +207,7 @@ export function selectModelProjectorLifecycleState(model: ModelMetadata): ModelP
   const nativeSupport = resolveEffectiveActiveVariantNativeSupport(model);
   if (!nativeSupport.vision && !nativeSupport.audio) {
     return {
+      nativeSupport,
       modelId: model.id,
       status: 'text_only',
       reason: 'text_only',
@@ -219,6 +221,7 @@ export function selectModelProjectorLifecycleState(model: ModelMetadata): ModelP
   const resolution = projectorArtifactService.resolveProjectorForModel(model);
   if (resolution.status === 'ambiguous') {
     return {
+      nativeSupport,
       modelId: model.id,
       status: 'ambiguous',
       reason: resolution.reason,
@@ -233,6 +236,7 @@ export function selectModelProjectorLifecycleState(model: ModelMetadata): ModelP
   const status = selectedProjector?.lifecycleStatus ?? 'missing';
 
   return {
+    nativeSupport,
     modelId: model.id,
     status,
     reason: resolution.reason,

@@ -3148,6 +3148,21 @@ describe('android-scenarios UI hierarchy capture', () => {
 });
 
 describe('android-scenarios catalog risk matching', () => {
+  it.each(['en', 'ru'])('recognizes localized RAM risks but excludes positive estimates in %s', (language) => {
+    const { models } = require(`../../src/i18n/locales/${language}.json`);
+    const findCard = (label) => findCatalogRiskModelCard('ignored', 'ignored', parseUiSnapshot(`
+      <hierarchy>
+        <node text="" content-desc="" clickable="false" bounds="[0,0][1080,2400]" />
+        <node text="${label.toUpperCase()}" content-desc="" clickable="false" bounds="[40,500][400,560]" />
+        <node text="Details" content-desc="" clickable="true" bounds="[820,500][1020,560]" />
+      </hierarchy>
+    `));
+    expect(findCard(models.ramFitYes)).toBeNull();
+    for (const label of [models.ramLikelyOom, models.ramBorderline, models.ramWarning, models.ramFitUnknown]) {
+      expect(findCard(label)).toBeTruthy();
+    }
+  });
+
   it('picks the details CTA closest to a visible RAM-risk badge', () => {
     const snapshot = parseUiSnapshot(`
       <hierarchy>

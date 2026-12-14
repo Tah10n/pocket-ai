@@ -1,4 +1,5 @@
 import type { ModelArtifactRole, ProjectorArtifact } from '../types/multimodal';
+import { LifecycleStatus, type ModelMetadata } from '../types/models';
 import { normalizeHuggingFaceFilePath } from './huggingFaceUrls';
 
 const PROJECTOR_FILE_NAME_PATTERN =
@@ -8,6 +9,15 @@ const QUANTIZATION_TOKEN_PATTERN =
   /^(q\d(?:_[a-z0-9]+)*|iq\d(?:_[a-z0-9]+)*|f16|fp16|bf16|q8(?:_[a-z0-9]+)?)$/iu;
 const SIMPLE_PROJECTOR_IDENTITY_PATTERN = /^[a-z0-9._-]+$/u;
 const RESERVED_EXACT_IDENTITY_SUFFIX_PATTERN = /-exact-path-[0-9a-f]+(?:_[0-9a-f]+)*$/u;
+
+/** A standalone choice only starts a transfer when the base model is already installed. */
+export function shouldDownloadProjectorOnSelection(
+  model: Pick<ModelMetadata, 'lifecycleStatus'>,
+  file: Pick<ProjectorArtifact, 'lifecycleStatus'> | undefined,
+): boolean {
+  return (model.lifecycleStatus === LifecycleStatus.DOWNLOADED || model.lifecycleStatus === LifecycleStatus.ACTIVE)
+    && (file?.lifecycleStatus === 'available' || file?.lifecycleStatus === 'failed' || file?.lifecycleStatus === 'paused');
+}
 
 function getBaseFileName(fileName: string): string {
   const normalizedPath = fileName.trim();

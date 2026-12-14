@@ -515,31 +515,19 @@ const MODEL_CATALOG_EMPTY_OR_ERROR_LABELS = [
   "The model could not be loaded",
   "Не удалось загрузить модель",
 ];
-const RAM_FIT_BADGE_LABELS = [
-  "Fits in RAM",
-  "Won't fit RAM",
-  "Likely OOM",
-  "Near RAM limit",
-  "RAM fit unknown",
-  "RAM Warning",
-  "Помещается в RAM",
-  "Не влезет в RAM",
-  "Вероятен OOM",
-  "На пределе RAM",
-  "Неизвестно по RAM",
-  "Риск по RAM",
-];
 const RAM_FIT_RISK_BADGE_LABELS = [
-  "Won't fit RAM",
+  ...ANDROID_UI_LOCALES.flatMap(({ models }) => [
+    models.ramLikelyOom,
+    models.ramBorderline,
+    models.ramFitUnknown,
+    models.ramWarning,
+  ]),
   "Likely OOM",
-  "Near RAM limit",
-  "RAM fit unknown",
-  "RAM Warning",
-  "Не влезет в RAM",
   "Вероятен OOM",
-  "На пределе RAM",
-  "Неизвестно по RAM",
-  "Риск по RAM",
+];
+const RAM_FIT_BADGE_LABELS = [
+  ...ANDROID_UI_LOCALES.map(({ models }) => models.ramFitYes),
+  ...RAM_FIT_RISK_BADGE_LABELS,
 ];
 const DOWNLOAD_CTA_LABELS = [
   "Download",

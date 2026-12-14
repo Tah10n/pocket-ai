@@ -60,7 +60,7 @@ function hasAncestorWithTestId(node: any, testID: string): boolean {
 }
 
 jest.mock('@shopify/flash-list', () => {
-  const mockReact = require('react');
+  const mockReact = jest.requireActual('react');
   return { FlashList: mockReact.forwardRef(function MockFlashList(props: any, ref: any) {
       mockLastFlashListProps = props;
       mockReact.useImperativeHandle(ref, () => ({
@@ -118,29 +118,29 @@ jest.mock('../../src/components/models/ModelsFilter', () => ({
 
 jest.mock('@/components/ui/box', () => ({
   Box: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
 }));
 
 jest.mock('@/components/ui/button', () => ({
   Button: ({ children, onPress, ...props }: any) => {
-    const mockReact = require('react');
-    const { Pressable } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { Pressable } = jest.requireActual('react-native');
     return mockReact.createElement(Pressable, { ...props, onPress }, children);
   },
   ButtonText: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { Text } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { Text } = jest.requireActual('react-native');
     return mockReact.createElement(Text, props, children);
   },
 }));
 
 jest.mock('@/components/ui/ErrorReportSheet', () => ({
   ErrorReportSheet: () => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-error-report-sheet' });
   },
 }));
@@ -155,16 +155,16 @@ jest.mock('@/components/ui/ModelCard', () => ({
 jest.mock('@/components/ui/ModelWarmupBanner', () => ({
   MODEL_WARMUP_BANNER_RESERVED_HEIGHT: 0,
   ModelWarmupBanner: () => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-warmup-banner' });
   },
 }));
 
 jest.mock('@/components/ui/ModelParametersSheet', () => ({
   ModelParametersSheet: () => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-parameters-sheet' });
   },
 }));
@@ -172,8 +172,8 @@ jest.mock('@/components/ui/ModelParametersSheet', () => ({
 jest.mock('@/components/ui/ModelVariantPickerSheet', () => ({
   ModelVariantPickerSheet: (props: any) => {
     mockLastVariantPickerProps = props;
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-variant-picker-sheet' });
   },
 }));
@@ -181,8 +181,8 @@ jest.mock('@/components/ui/ModelVariantPickerSheet', () => ({
 jest.mock('@/components/ui/ProjectorChoiceSheet', () => ({
   ProjectorChoiceSheet: (props: any) => {
     mockLastProjectorChoiceSheetProps = props;
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-projector-choice-sheet' });
   },
 }));
@@ -192,23 +192,23 @@ jest.mock('@/components/ui/ScreenShell', () => ({
   useScrollUnderCatalogControls: () => mockScrollUnderControls(),
   useAndroidLiquidGlassSceneRefresh: () => mockRequestGlassSceneRefresh,
   ScreenAndroidContentBlurTarget: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
   ScreenBanner: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
   ScreenCard: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
   ScreenStack: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
 }));
@@ -219,8 +219,8 @@ jest.mock('@/components/ui/spinner', () => ({
 
 jest.mock('@/components/ui/text', () => ({
   Text: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { Text } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { Text } = jest.requireActual('react-native');
     return mockReact.createElement(Text, props, children);
   },
 }));
@@ -1246,12 +1246,23 @@ describe('ModelsList', () => {
 
     expect(mockLastProjectorChoiceSheetProps).toEqual(expect.objectContaining({
       visible: true,
+      downloadRequested: true,
       model,
     }));
 
+    const firstSheet = mockLastProjectorChoiceSheetProps;
     act(() => {
-      mockLastProjectorChoiceSheetProps.onSelectProjector(secondProjector.id);
+      firstSheet.onClose();
+      mockUseModelActionsInput.openProjectorChoice(model);
+      firstSheet.onSelectProjector(firstProjector.id);
     });
+    expect(mockHandleDownload).not.toHaveBeenCalled();
+    const choose = mockLastProjectorChoiceSheetProps.onSelectProjector;
+    act(() => {
+      choose(secondProjector.id);
+      choose(firstProjector.id);
+    });
+    expect(mockHandleDownload).toHaveBeenCalledTimes(1);
 
     expect(mockHandleDownload).toHaveBeenCalledWith(expect.objectContaining({
       id: model.id,
@@ -1327,7 +1338,7 @@ describe('ModelsList', () => {
     const secondProjectorId = getCanonicalProjectorId(secondProjector);
     const activeVariant = {
       ...createModel().variants![0],
-      chatModalities: ['text', 'audio'] as Array<'text' | 'audio'>,
+      chatModalities: ['text', 'audio'] as ('text' | 'audio')[],
       projectorCandidates: [firstProjector, secondProjector],
     };
     const model = createModel({

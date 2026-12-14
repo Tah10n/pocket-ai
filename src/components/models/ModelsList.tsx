@@ -81,6 +81,7 @@ import { type ModelsCatalogTab } from '@/store/modelsCatalogTabs';
 import { useTranslation } from 'react-i18next';
 import { useModelsCatalogData } from '@/hooks/useModelsCatalogData';
 import { useModelActions } from '@/hooks/useModelActions';
+import { useProjectorChoice } from '@/hooks/useProjectorChoice';
 import type { AndroidBlurTargetRef } from '@/utils/androidBlur';
 import {
   MODEL_CATALOG_FILTER_TOP_OFFSET,
@@ -468,7 +469,10 @@ export const ModelsList = ({
   const warmupContentBlurTargetRef = androidContentBlurTargetRef ?? localContentBlurTargetRef;
   const [selectedVariantIds, setSelectedVariantIds] = useState<Record<string, string>>({});
   const [variantPickerModelId, setVariantPickerModelId] = useState<string | null>(null);
-  const [projectorChoiceModel, setProjectorChoiceModel] = useState<ModelMetadata | null>(null);
+  const {
+    choice: projectorChoice, open: showProjectorChoice, close: closeProjectorChoice, isCurrent: isCurrentProjectorChoice,
+  } = useProjectorChoice(activeTab, searchQuery);
+  const projectorChoiceModel = projectorChoice?.model ?? null;
   const [projectorSelectionOverrides, setProjectorSelectionOverrides] = useState<Record<string, ModelMetadata>>({});
   const catalogFilterVariantProjectionCacheRef = useRef(createCatalogFilterVariantProjectionCache());
 
@@ -850,16 +854,12 @@ export const ModelsList = ({
   });
 
   const openProjectorChoice = useCallback((targetModel: ModelMetadata) => {
+    if (!showProjectorChoice(targetModel, {})) return;
     setProjectorSelectionOverrides((current) => ({
       ...current,
       [targetModel.id]: targetModel,
     }));
-    setProjectorChoiceModel(targetModel);
-  }, []);
-
-  const closeProjectorChoice = useCallback(() => {
-    setProjectorChoiceModel(null);
-  }, []);
+  }, [showProjectorChoice]);
 
   const {
     cancelDownload: cancelModelDownload,
@@ -887,10 +887,7 @@ export const ModelsList = ({
   });
 
   const handleSelectProjector = useCallback((projectorId: string) => {
-    if (!projectorChoiceModel) {
-      setProjectorChoiceModel(null);
-      return;
-    }
+    if (!projectorChoiceModel || !isCurrentProjectorChoice()) return;
 
     const selection = projectorArtifactService.selectProjectorForModel(projectorChoiceModel, projectorId);
     if (!selection.model) {
@@ -898,6 +895,7 @@ export const ModelsList = ({
       return;
     }
 
+    closeProjectorChoice();
     const persistedModel = registry.getModel(projectorChoiceModel.id);
     let nextModel = selection.model;
     if (persistedModel) {
@@ -945,9 +943,8 @@ export const ModelsList = ({
       ...current,
       [projectorChoiceModel.id]: nextModel,
     }));
-    setProjectorChoiceModel(null);
     handleDownload(nextModel);
-  }, [handleDownload, projectorChoiceModel, t]);
+  }, [closeProjectorChoice, handleDownload, isCurrentProjectorChoice, projectorChoiceModel, t]);
 
   useEffect(() => {
     if (activeTab !== 'all') {
@@ -1475,6 +1472,7 @@ export const ModelsList = ({
       <ProjectorChoiceSheet
         visible={projectorChoiceModel !== null}
         model={projectorChoiceModel}
+        downloadRequested={Boolean(projectorChoice?.pendingDownload)}
         androidContentBlurTargetRef={warmupContentBlurTargetRef}
         onSelectProjector={handleSelectProjector}
         onClose={closeProjectorChoice}

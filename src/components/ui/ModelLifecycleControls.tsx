@@ -11,6 +11,7 @@ import { MaterialSymbols, type MaterialSymbolName } from './MaterialSymbols';
 import { Text } from './text';
 import { getSelectedMtpDraftArtifact } from '../../utils/modelSpeculativeDecoding';
 import { isChatCatalogModel } from '../../utils/modelDiscovery';
+import { shouldDownloadProjectorOnSelection } from '../../utils/modelProjectors';
 
 type ModelSpeculativeDraftDownloadStatus = 'queued' | 'downloading' | 'paused' | 'verifying';
 
@@ -333,15 +334,15 @@ function getProjectorStatusPresentation(
   status: ModelProjectorLifecycleStatus,
 ): {
   titleKey: string;
-  descriptionKey: string;
+  descriptionKey?: string;
   iconName: MaterialSymbolName;
   tone: 'neutral' | 'primary' | 'success' | 'warning' | 'error' | 'info';
 } {
   if (status === 'downloaded' || status === 'active') {
     return {
       titleKey: 'models.multimodal.projectorStatusReadyTitle',
-      descriptionKey: 'models.multimodal.projectorStatusReadyDescription',
-      iconName: 'visibility',
+      descriptionKey: status === 'downloaded' ? 'models.multimodal.projectorStatusReadyDescription' : undefined,
+      iconName: 'check-circle',
       tone: 'success',
     };
   }
@@ -351,15 +352,38 @@ function getProjectorStatusPresentation(
       titleKey: 'models.multimodal.projectorStatusAmbiguousTitle',
       descriptionKey: 'models.multimodal.projectorStatusAmbiguousDescription',
       iconName: 'extension',
+      tone: 'info',
+    };
+  }
+
+  if (status === 'available') {
+    return {
+      titleKey: 'models.multimodal.projectorStatusAvailableTitle',
+      iconName: 'extension',
+      tone: 'info',
+    };
+  }
+
+  if (status === 'queued') {
+    return {
+      titleKey: 'models.multimodal.projectorStatusQueuedTitle',
+      iconName: 'schedule',
+      tone: 'info',
+    };
+  }
+
+  if (status === 'paused') {
+    return {
+      titleKey: 'models.multimodal.projectorStatusPausedTitle',
+      iconName: 'pause-circle-outline',
       tone: 'warning',
     };
   }
 
-  if (status === 'queued' || status === 'downloading' || status === 'paused') {
+  if (status === 'downloading') {
     return {
       titleKey: 'models.multimodal.projectorStatusDownloadingTitle',
-      descriptionKey: 'models.multimodal.projectorStatusDownloadingDescription',
-      iconName: status === 'paused' ? 'pause-circle-outline' : 'download',
+      iconName: 'download',
       tone: 'info',
     };
   }
@@ -399,6 +423,20 @@ export function ModelProjectorStatus({
 
   const presentation = getProjectorStatusPresentation(projectorState.status);
   const colorRole = getLifecycleColorRole(presentation.tone);
+  const { vision, audio } = projectorState.nativeSupport;
+  const media = vision && audio
+    ? t('models.multimodal.projectorMediaBoth')
+    : t(vision ? 'models.multimodal.projectorMediaImages' : 'models.multimodal.projectorMediaAudio');
+  // A choice on an installed model can initiate a download. Only offer changes
+  // while choosing files for a model that has not been queued yet.
+  const canChangeChoice = model.lifecycleStatus === LifecycleStatus.AVAILABLE
+    && projectorState.status === 'available'
+    && projectorState.candidates.length > 1;
+  const choiceLabel = canChangeChoice
+    ? 'models.multimodal.changeProjectorAction'
+    : projectorState.candidates.some(file => shouldDownloadProjectorOnSelection(model, file))
+      ? 'models.multimodal.chooseAndDownloadProjector'
+      : 'models.multimodal.chooseProjectorAction';
 
   return (
     <ScreenSurface
@@ -419,17 +457,24 @@ export function ModelProjectorStatus({
         </ScreenIconTile>
         <Box className="min-w-0 flex-1">
           <Text colorRole={colorRole} className="text-sm font-semibold">
-            {t(presentation.titleKey)}
+            {t(presentation.titleKey, { media })}
           </Text>
-          <Text colorRole="secondary" className="mt-1 text-xs leading-5  ">
-            {t(presentation.descriptionKey)}
-          </Text>
+          {presentation.descriptionKey ? (
+            <Text colorRole="secondary" className="mt-1 text-xs leading-5">
+              {t(presentation.descriptionKey)}
+            </Text>
+          ) : null}
+          {canChangeChoice && projectorState.selectedProjector ? (
+            <Text colorRole="secondary" className="mt-1 text-xs leading-5" numberOfLines={1} ellipsizeMode="middle">
+              {projectorState.selectedProjector.fileName}
+            </Text>
+          ) : null}
         </Box>
       </Box>
-      {projectorState.shouldPromptForChoice && onChooseProjector ? (
+      {(projectorState.shouldPromptForChoice || canChangeChoice) && onChooseProjector ? (
         <Box className="mt-3">
           <ActionPill
-            label={t('models.multimodal.chooseProjectorAction')}
+            label={t(choiceLabel)}
             tone="primary"
             onPress={() => onChooseProjector(model)}
             className="self-start"

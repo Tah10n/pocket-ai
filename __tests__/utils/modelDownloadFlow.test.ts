@@ -90,6 +90,30 @@ describe('modelDownloadFlow', () => {
     alertSpy.mockRestore();
   });
 
+  it.each(['resolved', 'rejected', 'warning'] as const)('ignores an expired download preparation when %s', async state => {
+    const request = new AbortController();
+    const startDownload = jest.fn();
+    const onError = jest.fn();
+    const onResolvedModel = jest.fn();
+    const model = createModel({ requiresTreeProbe: state !== 'warning', fitsInRam: state !== 'warning' });
+    if (state === 'rejected') mockRefreshModelMetadata.mockRejectedValueOnce(new Error('cancelled'));
+    startModelDownloadFlow({
+      model, signal: request.signal, t: key => key, startDownload, onResolvedModel, onError,
+      openTokenSettings: jest.fn(), openModelPage: jest.fn(),
+    });
+    request.abort();
+    if (state === 'warning') {
+      expect(alertSpy).toHaveBeenCalledTimes(1);
+      alertSpy.mock.calls[0][2]?.[1].onPress?.();
+    } else {
+      expect(mockRefreshModelMetadata).toHaveBeenCalledWith(model, { includeDetails: false, signal: request.signal });
+    }
+    await Promise.resolve();
+    expect(onResolvedModel).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(startDownload).not.toHaveBeenCalled();
+  });
+
   it('does not download a specialist discovered by a late chat catalog probe', async () => {
     const startDownload = jest.fn();
     mockRefreshModelMetadata.mockResolvedValue(createModel({ tags: ['text-to-speech'] }));
@@ -126,7 +150,7 @@ describe('modelDownloadFlow', () => {
     );
     expect(startDownload).not.toHaveBeenCalled();
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     buttons[1]?.onPress?.();
 
     expect(startDownload).toHaveBeenCalledWith(expect.objectContaining({
@@ -159,7 +183,7 @@ describe('modelDownloadFlow', () => {
     expect(mockRefreshModelMetadata).not.toHaveBeenCalled();
     expect(startDownload).not.toHaveBeenCalled();
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     buttons[1]?.onPress?.();
     await Promise.resolve();
     await Promise.resolve();
@@ -388,7 +412,7 @@ describe('modelDownloadFlow', () => {
       onError: jest.fn(),
     });
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     expect(buttons?.[1]?.onPress).toEqual(expect.any(Function));
     buttons[1]?.onPress?.();
     await Promise.resolve();
@@ -443,7 +467,7 @@ describe('modelDownloadFlow', () => {
 
     await Promise.resolve();
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     buttons[1]?.onPress?.();
     expect(startDownload).toHaveBeenCalledWith(expect.objectContaining({ allowUnknownSizeDownload: true }));
   });
@@ -487,7 +511,7 @@ describe('modelDownloadFlow', () => {
     );
     expect(startDownload).not.toHaveBeenCalled();
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     buttons[1]?.onPress?.();
     expect(startDownload).toHaveBeenCalledWith(expect.objectContaining({
       id: model.id,
@@ -615,7 +639,7 @@ describe('modelDownloadFlow', () => {
     );
     expect(startDownload).not.toHaveBeenCalled();
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     buttons[1]?.onPress?.();
     expect(startDownload).toHaveBeenCalledWith(
       expect.objectContaining({ allowUnknownSizeDownload: true }),

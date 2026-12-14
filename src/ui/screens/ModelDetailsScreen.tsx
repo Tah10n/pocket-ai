@@ -107,6 +107,7 @@ export function ModelDetailsScreen() {
     openModelParameters,
     openProjectorChoice,
     projectorChoiceModel,
+    projectorDownloadRequested,
     closeProjectorChoice,
     reportEngineError,
   } = useModelDetailsController(modelId, variantId, params.catalog === 'chat');
@@ -521,6 +522,7 @@ export function ModelDetailsScreen() {
       <ProjectorChoiceSheet
         visible={isProjectorChoiceVisible}
         model={projectorChoiceModel ?? displayModel}
+        downloadRequested={projectorDownloadRequested}
         androidContentBlurTargetRef={warmupContentBlurTargetRef}
         onSelectProjector={handleSelectProjector}
         onClose={closeProjectorChoice}

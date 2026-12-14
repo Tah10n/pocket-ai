@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Linking } from 'react-native';
 import { useRouter } from 'expo-router';
 import { confirmChatModelSwitch } from '@/hooks/useChatModelSwitchGuard';
@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { useLLMEngine } from '@/hooks/useLLMEngine';
 import { useModelParametersSheetController } from '@/hooks/useModelParametersSheetController';
 import { useModelDownload } from '@/hooks/useModelDownload';
+import { useProjectorChoice } from '@/hooks/useProjectorChoice';
 import { useModelRegistryRevision } from '@/hooks/useModelRegistryRevision';
 import { useErrorReportSheetController, type ErrorReportContext } from '@/hooks/useErrorReportSheetController';
 import { useDownloadStore } from '@/store/downloadStore';
@@ -31,6 +32,7 @@ import {
 } from '../utils/modelDetailsPresentation';
 import { handleModelLoadMemoryPolicyError, promptModelLoadMemoryPolicyIfNeeded } from '../utils/modelLoadMemoryPolicyPrompt';
 import { startModelDownloadFlow } from '../utils/modelDownloadFlow';
+import { shouldDownloadProjectorOnSelection } from '../utils/modelProjectors';
 import { mergeModelWithRuntimeState } from '../utils/modelRuntimeState';
 import { clearProjectorScopedMemoryFit, shouldClearProjectorScopedMemoryFit } from '../utils/projectorMemoryFitInvalidation';
 import { applyModelVariantSelection, canSelectModelVariant } from '../utils/modelVariants';
@@ -138,26 +140,6 @@ function mergeSelectedModelWithPersistedOutOfScopeProjectors(
   };
 }
 
-function isDownloadedOrActiveModel(model: Pick<ModelMetadata, 'lifecycleStatus'>): boolean {
-  return model.lifecycleStatus === LifecycleStatus.DOWNLOADED
-    || model.lifecycleStatus === LifecycleStatus.ACTIVE;
-}
-
-function shouldStartProjectorDownloadAfterDetailsSelection(model: ModelMetadata): boolean {
-  if (!isDownloadedOrActiveModel(model)) {
-    return false;
-  }
-
-  const projectorState = selectModelProjectorLifecycleState(model);
-  if (!projectorState.selectedProjector) {
-    return false;
-  }
-
-  return projectorState.status === 'available'
-    || projectorState.status === 'failed'
-    || projectorState.status === 'paused';
-}
-
 function normalizeReusedSelectedProjectorState(model: ModelMetadata): ModelMetadata {
   if (!model.selectedProjectorId || !model.projectorCandidates?.length) {
     return model;
@@ -256,11 +238,16 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
   );
   const [loading, setLoading] = useState(Boolean(modelId));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [projectorChoiceModel, setProjectorChoiceModel] = useState<ModelMetadata | null>(null);
-  const pendingProjectorDownloadRequestRef = useRef<{
-    model: ModelMetadata;
-    downloadOptions?: ModelDownloadRequestOptions;
-  } | null>(null);
+  const {
+    choice: projectorChoice, open: showProjectorChoice, close: closeProjectorChoice, isCurrent: isCurrentProjectorChoice,
+  } = useProjectorChoice(modelId, normalizedInitialVariantId);
+  const projectorChoiceModel = projectorChoice?.model ?? null;
+  const downloadPreparation = useRef<AbortController | null>(null);
+  const cancelPreparation = useCallback(() => {
+    downloadPreparation.current?.abort();
+    downloadPreparation.current = null;
+  }, []);
+  useLayoutEffect(() => cancelPreparation, [cancelPreparation, modelId, normalizedInitialVariantId]);
   const [runtimeRevision, setRuntimeRevision] = useState(0);
   const modelsRegistryRevision = useModelRegistryRevision();
   const { startDownload, cancelDownload } = useModelDownload();
@@ -560,35 +547,59 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
 
   const openProjectorChoice = useCallback((targetModel?: ModelMetadata) => {
     const nextModel = targetModel ?? displayModel;
-    if (nextModel) {
-      pendingProjectorDownloadRequestRef.current = null;
-      setProjectorChoiceModel(nextModel);
+    if (nextModel?.id === modelId) {
+      cancelPreparation();
+      showProjectorChoice(nextModel);
     }
-  }, [displayModel]);
+  }, [cancelPreparation, displayModel, modelId, showProjectorChoice]);
 
-  const closeProjectorChoice = useCallback(() => {
-    pendingProjectorDownloadRequestRef.current = null;
-    setProjectorChoiceModel(null);
-  }, []);
-
-  const handleProjectorChoiceRequired = useCallback((
-    resolvedModel: ModelMetadata,
+  const handleDownload = useCallback((
+    targetModel: ModelMetadata,
     downloadOptions?: ModelDownloadRequestOptions,
   ) => {
-    setModel((current) => (current ? { ...current, ...resolvedModel } : resolvedModel));
-    pendingProjectorDownloadRequestRef.current = {
-      model: resolvedModel,
-      downloadOptions,
+    if (targetModel.id !== modelId) return;
+    cancelPreparation();
+    const request = new AbortController();
+    downloadPreparation.current = request;
+    const updateDetails = (resolved: ModelMetadata) => {
+      if (request.signal.aborted || resolved.id !== modelId) return;
+      setModel(current => current?.id === modelId ? { ...current, ...resolved } : current);
     };
-    setProjectorChoiceModel(resolvedModel);
-  }, []);
+    startModelDownloadFlow({
+      model: targetModel,
+      signal: request.signal,
+      chatOnly,
+      t,
+      startDownload,
+      downloadOptions,
+      openTokenSettings: handleOpenTokenSettings,
+      openModelPage: handleOpenModelPage,
+      onResolvedModel: updateDetails,
+      onProjectorChoiceRequired: resolved => {
+        if (request.signal.aborted || resolved.id !== modelId) return;
+        updateDetails(resolved);
+        cancelPreparation();
+        showProjectorChoice(resolved, { downloadOptions });
+      },
+      onError: error => {
+        if (!request.signal.aborted) showModelActionError('ModelDetailsScreen.handleDownload', error);
+      },
+    });
+  }, [
+    cancelPreparation,
+    chatOnly,
+    handleOpenModelPage,
+    handleOpenTokenSettings,
+    modelId,
+    showModelActionError,
+    showProjectorChoice,
+    startDownload,
+    t,
+  ]);
 
   const handleSelectProjector = useCallback((projectorId: string) => {
-    const sourceModel = projectorChoiceModel ?? displayModel;
-    if (!sourceModel) {
-      setProjectorChoiceModel(null);
-      return;
-    }
+    if (!projectorChoice || !isCurrentProjectorChoice()) return;
+    const sourceModel = projectorChoice.model;
 
     const selection = projectorArtifactService.selectProjectorForModel(sourceModel, projectorId);
     if (!selection.model) {
@@ -596,7 +607,8 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
       return;
     }
 
-    const pendingDownloadRequest = pendingProjectorDownloadRequestRef.current;
+    closeProjectorChoice();
+    const pendingDownloadRequest = projectorChoice.pendingDownload;
     const persistedModelBeforeSelection = registry.getModel(sourceModel.id);
     let persistedModelAfterSelection: ModelMetadata | undefined;
     if (persistedModelBeforeSelection) {
@@ -634,8 +646,6 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
     }
 
     setModel((current) => (current?.id === sourceModel.id ? { ...current, ...nextModel } : current));
-    pendingProjectorDownloadRequestRef.current = null;
-    setProjectorChoiceModel(null);
     setRuntimeRevision((current) => current + 1);
 
     if (shouldRequestReadinessRefreshAfterProjectorSelection({
@@ -646,75 +656,23 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
       llmEngineService.requestActiveMultimodalReadinessRefresh(sourceModel.id);
     }
 
-    const shouldContinuePendingDownload = pendingDownloadRequest?.model.id === sourceModel.id;
-    const shouldStartDetailsProjectorDownload = !shouldContinuePendingDownload
-      && shouldStartProjectorDownloadAfterDetailsSelection(nextModel);
-
-    if (!shouldContinuePendingDownload && !shouldStartDetailsProjectorDownload) {
+    // The action shown in the sheet must permit a transfer. Recheck the merged
+    // state too, since the same file may have finished downloading meanwhile.
+    if (!pendingDownloadRequest && (
+      !shouldDownloadProjectorOnSelection(sourceModel, selection.resolution.selectedProjector)
+      || !shouldDownloadProjectorOnSelection(nextModel, selectModelProjectorLifecycleState(nextModel).selectedProjector)
+    )) {
       return;
     }
 
-    startModelDownloadFlow({
-      model: nextModel,
-      chatOnly,
-      t,
-      startDownload,
-      downloadOptions: pendingDownloadRequest?.downloadOptions,
-      openTokenSettings: handleOpenTokenSettings,
-      openModelPage: handleOpenModelPage,
-      onResolvedModel: (resolvedModel) => {
-        setModel((current) => (current ? { ...current, ...resolvedModel } : resolvedModel));
-      },
-      onProjectorChoiceRequired: (resolvedModel) => {
-        handleProjectorChoiceRequired(resolvedModel, pendingDownloadRequest?.downloadOptions);
-      },
-      onError: (error) => {
-        showModelActionError('ModelDetailsScreen.handleDownload', error);
-      },
-    });
+    handleDownload(nextModel, pendingDownloadRequest?.downloadOptions);
   }, [
-    chatOnly,
-    displayModel,
+    closeProjectorChoice,
     engineState.activeModelId,
-    handleOpenModelPage,
-    handleOpenTokenSettings,
-    handleProjectorChoiceRequired,
-    projectorChoiceModel,
+    handleDownload,
+    isCurrentProjectorChoice,
+    projectorChoice,
     queuedItem,
-    showModelActionError,
-    startDownload,
-    t,
-  ]);
-
-  const handleDownload = useCallback((
-    targetModel: ModelMetadata,
-    downloadOptions?: ModelDownloadRequestOptions,
-  ) => {
-    startModelDownloadFlow({
-      model: targetModel,
-      chatOnly,
-      t,
-      startDownload,
-      downloadOptions,
-      openTokenSettings: handleOpenTokenSettings,
-      openModelPage: handleOpenModelPage,
-      onResolvedModel: (resolvedModel) => {
-        setModel((current) => (current ? { ...current, ...resolvedModel } : resolvedModel));
-      },
-      onProjectorChoiceRequired: (resolvedModel) => {
-        handleProjectorChoiceRequired(resolvedModel, downloadOptions);
-      },
-      onError: (error) => {
-        showModelActionError('ModelDetailsScreen.handleDownload', error);
-      },
-    });
-  }, [
-    chatOnly,
-    handleOpenModelPage,
-    handleOpenTokenSettings,
-    handleProjectorChoiceRequired,
-    showModelActionError,
-    startDownload,
     t,
   ]);
 
@@ -724,6 +682,8 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
       return;
     }
 
+    cancelPreparation();
+    closeProjectorChoice();
     selectedVariantIdRef.current = variantId;
     setModel((current) => {
       if (!current) {
@@ -732,7 +692,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
 
       return applyModelVariantSelection(current, variantId);
     });
-  }, [displayModel]);
+  }, [cancelPreparation, closeProjectorChoice, displayModel]);
 
   const performLoad = useCallback(async (targetModelId: string, options?: LoadModelOptions) => {
     try {
@@ -893,6 +853,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
     handleUnload,
     heroMetrics,
     isProjectorChoiceVisible: projectorChoiceModel !== null,
+    projectorDownloadRequested: Boolean(projectorChoice?.pendingDownload),
     loading,
     metadataMetrics,
     dismissEngineError,

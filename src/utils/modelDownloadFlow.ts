@@ -17,6 +17,8 @@ type Translate = (key: string) => string;
 
 type StartModelDownloadFlowParams = {
   model: ModelMetadata;
+  /** Cancels preflight and its prompts, never a transfer already handed to the queue. */
+  signal?: AbortSignal;
   chatOnly?: boolean;
   t: Translate;
   startDownload: (model: ModelMetadata, options?: ModelDownloadRequestOptions) => void;
@@ -97,6 +99,7 @@ function showModelMemoryWarning(
 
 export function startModelDownloadFlow({
   model,
+  signal,
   chatOnly,
   t,
   startDownload,
@@ -107,8 +110,9 @@ export function startModelDownloadFlow({
   onResolvedModel,
   onError,
 }: StartModelDownloadFlowParams): void {
+  if (signal?.aborted) return;
   const startDownloadWhenStorageReady = (downloadModel: ModelMetadata) => {
-    if (!ensurePrivateStorageReadyForDownload(t)) {
+    if (signal?.aborted || !ensurePrivateStorageReadyForDownload(t)) {
       return;
     }
 
@@ -120,6 +124,7 @@ export function startModelDownloadFlow({
   };
 
   const startPreparedDownload = async (options: { memoryWarningAcknowledged?: boolean } = {}) => {
+    if (signal?.aborted) return;
     try {
       if (model.accessState === ModelAccessState.AUTH_REQUIRED) {
         openTokenSettings();
@@ -150,9 +155,10 @@ export function startModelDownloadFlow({
       }
 
       const resolvedModel = shouldRefreshDownloadMetadata(model)
-        ? await modelCatalogService.refreshModelMetadata(model, { includeDetails: false })
+        ? await modelCatalogService.refreshModelMetadata(model, { includeDetails: false, ...(signal ? { signal } : {}) })
         : model;
 
+      if (signal?.aborted) return;
       onResolvedModel?.(resolvedModel);
 
       if (hasNonStandaloneGgufSelection(resolvedModel)) {
@@ -244,7 +250,7 @@ export function startModelDownloadFlow({
 
       startDownloadWhenStorageReady(resolvedModel);
     } catch (error) {
-      onError(error);
+      if (!signal?.aborted) onError(error);
     }
   };
 

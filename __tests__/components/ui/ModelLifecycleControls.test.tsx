@@ -208,6 +208,79 @@ describe('ModelDownloadProgress', () => {
 });
 
 describe('ModelProjectorStatus', () => {
+  it.each([
+    ['available', 'Available'],
+    ['queued', 'Queued'],
+    ['downloading', 'Downloading'],
+    ['paused', 'Paused'],
+    ['failed', 'Failed'],
+    ['downloaded', 'Ready'],
+    ['active', 'Ready'],
+  ] as const)('shows the selected file state for %s', (status, expected) => {
+    const model = buildModel({
+      lifecycleStatus: LifecycleStatus.DOWNLOADED,
+      chatModalities: ['text', 'vision'],
+      projectorCandidates: [buildProjector({ lifecycleStatus: status, matchStatus: 'matched' })],
+    });
+    const view = render(<ModelProjectorStatus model={model} onChooseProjector={jest.fn()} />);
+    expect(view.getByText(`models.multimodal.projectorStatus${expected}Title`)).toBeTruthy();
+    expect(view.queryByText('models.multimodal.changeProjectorAction')).toBeNull();
+    if (status !== 'downloading') {
+      expect(view.queryByText('models.multimodal.projectorStatusDownloadingTitle')).toBeNull();
+    }
+  });
+
+  it('does not ask the user to download a file that is missing from the repository', () => {
+    const model = buildModel({ chatModalities: ['text', 'vision'], projectorCandidates: [] });
+    const view = render(<ModelProjectorStatus model={model} onChooseProjector={jest.fn()} />);
+    expect(view.getByText('models.multimodal.projectorStatusMissingTitle')).toBeTruthy();
+    expect(view.getByText('models.multimodal.projectorStatusMissingDescription')).toBeTruthy();
+    expect(view.queryByTestId('model-projector-choice-org/model')).toBeNull();
+  });
+
+  it('can revise a file choice before downloading without switching an in-progress transfer', () => {
+    const selected = buildProjector({ matchStatus: 'user_selected' });
+    const model = buildModel({
+      lifecycleStatus: LifecycleStatus.AVAILABLE,
+      chatModalities: ['text', 'vision'],
+      selectedProjectorId: selected.id,
+      projectorCandidates: [selected, buildProjector({
+        id: 'projector-org-model-main-mmproj-b.gguf',
+        fileName: 'mmproj-b.gguf',
+        downloadUrl: 'https://huggingface.co/org/model/resolve/main/mmproj-b.gguf',
+      })],
+    });
+    const choose = jest.fn();
+    const view = render(<ModelProjectorStatus model={model} onChooseProjector={choose} />);
+    expect(view.getByText(selected.fileName)).toBeTruthy();
+    fireEvent.press(view.getByText('models.multimodal.changeProjectorAction'));
+    expect(choose).toHaveBeenCalledWith(model);
+    for (const status of [LifecycleStatus.QUEUED, LifecycleStatus.DOWNLOADING, LifecycleStatus.PAUSED,
+      LifecycleStatus.DOWNLOADED, LifecycleStatus.ACTIVE]) {
+      view.rerender(<ModelProjectorStatus model={{ ...model, lifecycleStatus: status }} onChooseProjector={choose} />);
+      expect(view.queryByTestId('model-projector-choice-org/model')).toBeNull();
+    }
+  });
+
+  it.each([
+    [['text', 'vision'], 'Images'],
+    [['text', 'audio'], 'Audio'],
+    [['text', 'vision', 'audio'], 'Both'],
+  ] as const)('explains the purpose of the selected file for %j', (modalities, expected) => {
+    const translations = jest.requireMock('react-i18next');
+    translations.__setTranslationOverride('models.multimodal.projectorStatusAvailableTitle', 'File for {{media}}');
+    try {
+      const model = buildModel({
+        chatModalities: [...modalities],
+        projectorCandidates: [buildProjector({ matchStatus: 'matched' })],
+      });
+      const view = render(<ModelProjectorStatus model={model} />);
+      expect(view.getByText(`File for models.multimodal.projectorMedia${expected}`)).toBeTruthy();
+    } finally {
+      translations.__resetTranslations();
+    }
+  });
+
   it('surfaces ambiguous projector status and keeps text fallback action separate', () => {
     const model = buildModel({
       lifecycleStatus: LifecycleStatus.AVAILABLE,

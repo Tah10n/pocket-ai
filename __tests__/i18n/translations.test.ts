@@ -317,6 +317,11 @@ describe('i18n locale parity', () => {
         {
           key: 'models.multimodal.projectorStatusReadyDescription',
         },
+        ...['Available', 'Missing', 'Ambiguous', 'Queued', 'Paused', 'Downloading', 'Failed', 'Ready'].map(status => ({
+          key: `models.multimodal.projectorStatus${status}Title`,
+          options: { media: 'TEST_MEDIA' },
+          expectedFragments: ['TEST_MEDIA'],
+        })),
       ];
 
       for (const { key, options, expectedFragments = [] } of lookupCases) {

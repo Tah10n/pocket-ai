@@ -34,6 +34,7 @@ const {
   readKeyboardFrame,
   measureKeyboardGap,
   measureModelFileKeyboard,
+  captureOpenKeyboard,
   buildPreparedAttachmentSendPrompt,
   buildScenarioLaunchPlan,
   buildSmokeLaunchArgs,
@@ -177,6 +178,18 @@ describe('chat keyboard geometry on the primary Android display', () => {
     expect(scenario.requiresCurrentHeadProvenance).toBe(true);
     expect(STATE_MUTATING_CATALOG_SCENARIOS).toContain(scenario.id);
     expect(() => validateScenarioExecutionOptions([scenario], {})).toThrow(/isolated-qa-install/u);
+  });
+
+  it('keeps every open keyboard screenshot when the runner saves the final state after Back', () => {
+    const files = new Map();
+    const ctx = { captureScreenshot: name => files.set(name, 'open') };
+    const checks = ['chat', 'speech', 'model-files'].map(surface => captureOpenKeyboard(ctx, surface, { gapDp: 8 }));
+    for (const scenario of ['chat-keyboard', 'model-files-keyboard']) files.set(`${scenario}.png`, 'closed');
+    expect(files.size).toBe(5);
+    for (const check of checks) {
+      expect(check.gapDp).toBe(8);
+      expect(files.get(check.screenshot)).toBe('open');
+    }
   });
 
   it('requires the same complete model file field to move above the keyboard', () => {

@@ -3235,6 +3235,14 @@ function measureKeyboardGap(snapshot, frame, kind) {
     inputGapPx, inputGapDp: Number((inputGapPx / frame.density).toFixed(2)) };
 }
 
+// The scenario runner saves the final state after Back under the scenario ID.
+// Keep a separate image of the keyboard that was actually measured.
+function captureOpenKeyboard(ctx, surface, geometry) {
+  const screenshot = `${surface}-keyboard-open.png`;
+  ctx.captureScreenshot(screenshot);
+  return { ...geometry, screenshot };
+}
+
 async function runKeyboardCheck(ctx) {
   const adbPath = resolveAdbPath();
   const capture = () => createUiSnapshot(adbPath, ctx.serial);
@@ -3253,7 +3261,7 @@ async function runKeyboardCheck(ctx) {
   const check = async (kind, inputId) => {
     await tapVisibleResource(ctx, inputId, { afterTapDelayMs: 750 });
     const snapshot = capture();
-    const geometry = measureKeyboardGap(snapshot, frame(), kind);
+    const geometry = captureOpenKeyboard(ctx, kind, measureKeyboardGap(snapshot, frame(), kind));
     await ctx.pressBack();
     const restored = await waitForResourceId(adbPath, ctx.serial, inputId, { visibleOnly: true, timeoutMs: 5_000 });
     const after = frame();
@@ -3333,8 +3341,7 @@ async function runModelFileKeyboardCheck(ctx) {
   if (!target) throw new ScenarioPreconditionFailureError("Could not position a complete field low in the model files form.");
   tapBounds(adbPath, ctx.serial, target.bounds);
   await delay(750);
-  const geometry = measureModelFileKeyboard(capture(), frame(), target);
-  ctx.captureScreenshot("model-files-keyboard.png");
+  const geometry = captureOpenKeyboard(ctx, "model-files", measureModelFileKeyboard(capture(), frame(), target));
   await ctx.pressBack();
   await waitForResourceId(adbPath, ctx.serial, target.resourceId, { visibleOnly: true, timeoutMs: 5_000 });
   if (frame().visible) throw new Error("Back did not dismiss the model files keyboard.");
@@ -12141,6 +12148,7 @@ module.exports = {
   readKeyboardFrame,
   measureKeyboardGap,
   measureModelFileKeyboard,
+  captureOpenKeyboard,
   findReadyThemeModeOption,
   readSelectedThemeMode,
   grantStage7MicrophoneAfterExplicitRecord,

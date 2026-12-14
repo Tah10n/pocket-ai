@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, Platform } from 'react-native';
+import { Alert } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Box } from '@/components/ui/box';
 import { Button, ButtonText } from '@/components/ui/button';
 import { MaterialSymbols } from '@/components/ui/MaterialSymbols';
-import { ScreenActionPill, ScreenBadge, ScreenCard, ScreenContent, ScreenIconButton, ScreenPressableCard, ScreenRoot, ScreenTextField } from '@/components/ui/ScreenShell';
-import { HeaderBar } from '@/components/ui/HeaderBar';
-import { ScrollView } from '@/components/ui/scroll-view';
+import { ScreenBadge, ScreenCard, ScreenContent, ScreenIconButton, ScreenPressableCard, ScreenRoot, ScreenTextField } from '@/components/ui/ScreenShell';
+import { KeyboardAwareModal } from '@/components/ui/ModalKeyboardBoundary';
+import { HeaderBar, HeaderCreateAction } from '@/components/ui/HeaderBar';
+import { KeyboardAwareForm } from '@/components/ui/KeyboardAwareForm';
 import { Text } from '@/components/ui/text';
 import { useTranslation } from 'react-i18next';
 import { presetManager, SystemPromptPreset } from '../../services/PresetManager';
@@ -210,15 +211,12 @@ export function PresetManagerScreen() {
                 backAccessibilityLabel={t('chat.headerBackAccessibilityLabel')}
                 backButtonTestID="preset-manager-back-button"
                 rightAccessory={(
-                    <ScreenActionPill
+                    <HeaderCreateAction
+                        icon="add"
+                        label={t('presets.addPreset')}
                         onPress={openCreatePreset}
-                        tone="primary"
-                        size="lg"
                         testID="preset-manager-add-preset"
-                    >
-                        <MaterialSymbols name="add" size="sm" colorRole="onAccent" />
-                        <Text colorRole="onAccent" className="text-sm font-semibold">{t('presets.addPreset')}</Text>
-                    </ScreenActionPill>
+                    />
                 )}
             />
 
@@ -233,89 +231,83 @@ export function PresetManagerScreen() {
                 />
             </ScreenContent>
 
-            <Modal
+            <KeyboardAwareModal
                 visible={editorState.visible}
                 animationType="slide"
                 presentationStyle="fullScreen"
                 onRequestClose={closeEditor}
             >
                 <ScreenRoot>
-                    <HeaderBar
-                        title={editorTitle}
-                        subtitle={t('presets.editorDescription')}
-                        onBack={closeEditor}
-                        backAccessibilityLabel={t('common.cancel')}
-                        rightAccessory={!isCreatingPreset ? (
-                            <ScreenIconButton
-                                testID="preset-editor-delete"
-                                onPress={handleDelete}
-                                iconName="delete"
-                                tone="danger"
-                                accessibilityLabel={t('common.delete')}
+                    <KeyboardAwareForm
+                        testID="preset-editor"
+                        topSpacing="compact"
+                        header={(
+                            <HeaderBar
+                                title={editorTitle}
+                                subtitle={t('presets.editorDescription')}
+                                onBack={closeEditor}
+                                backAccessibilityLabel={t('common.cancel')}
+                                rightAccessory={!isCreatingPreset ? (
+                                    <ScreenIconButton
+                                        testID="preset-editor-delete"
+                                        onPress={handleDelete}
+                                        iconName="delete"
+                                        tone="danger"
+                                        accessibilityLabel={t('common.delete')}
+                                    />
+                                ) : undefined}
                             />
-                        ) : undefined}
-                    />
-
-                    <KeyboardAvoidingView
-                        testID="preset-editor-keyboard-boundary"
-                        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-                        style={{ flex: 1 }}
-                    >
-                        <ScreenContent testID="preset-editor-content" className="flex-1" topSpacing="default">
-                            <ScrollView
-                                testID="preset-editor-scroll"
-                                className="flex-1"
-                                showsVerticalScrollIndicator={false}
-                                keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-                                keyboardShouldPersistTaps="handled"
-                                contentContainerStyle={{ flexGrow: 1 }}
-                            >
-                                <Box className="flex-1 pb-2">
-                                    <Text colorRole="secondary" className="text-sm mb-2">{t('presets.generationParametersHint')}</Text>
-                                    <Button action="secondary" testID="preset-capture-generation" onPress={() => {
-                                        setDraftGeneration(getGenerationParametersForModel(getSettings().activeModelId));
-                                    }}>
-                                        <ButtonText>{t('presets.captureGenerationParameters')}</ButtonText>
-                                    </Button>
-                                    {draftGeneration ? <Button action="secondary" testID="preset-clear-generation" onPress={() => setDraftGeneration(undefined)}>
-                                        <ButtonText>{t('presets.clearGenerationParameters')}</ButtonText>
-                                    </Button> : null}
-                                    <ScreenTextField
-                                        label={t('presets.nameLabel')}
-                                        size="prominent"
-                                        placeholder={t('presets.namePlaceholder')}
-                                        testID="preset-editor-name"
-                                        value={draftName}
-                                        onChangeText={setDraftName}
-                                    />
-
-                                    <ScreenTextField
-                                        label={t('presets.systemPromptLabel')}
-                                        containerClassName="mt-5 flex-1"
-                                        fieldClassName="flex-1"
-                                        size="prominentMultiline"
-                                        placeholder={t('presets.systemPromptPlaceholder')}
-                                        testID="preset-editor-prompt"
-                                        value={draftPrompt}
-                                        onChangeText={setDraftPrompt}
-                                    />
-                                </Box>
-                            </ScrollView>
-                        </ScreenContent>
-
-                        <ScreenContent testID="preset-editor-footer" className="pt-4" includeBottomSafeArea respectFloatingHeader={false}>
+                        )}
+                        actions={(
                             <Box className="flex-row gap-3">
-                                <Button action="primary" className="flex-1" testID="preset-editor-save" onPress={handleSaveAndActivate}>
-                                    <ButtonText>{t('presets.saveAndActivate')}</ButtonText>
+                                <Button action="primary" className="flex-1" testID="preset-editor-save" onPress={handleSaveAndActivate}
+                                    accessibilityLabel={t('presets.saveAndActivate')}>
+                                    <ButtonText>{t('common.save')}</ButtonText>
                                 </Button>
                                 <Button action="secondary" className="flex-1" testID="preset-editor-cancel" onPress={closeEditor}>
                                     <ButtonText>{t('common.cancel')}</ButtonText>
                                 </Button>
                             </Box>
-                        </ScreenContent>
-                    </KeyboardAvoidingView>
+                        )}
+                        details={(
+                            <Box className="mt-5 gap-2 pb-2">
+                                <Text colorRole="secondary" className="text-sm">{t('presets.generationParametersHint')}</Text>
+                                <Button action="secondary" testID="preset-capture-generation" onPress={() => {
+                                    setDraftGeneration(getGenerationParametersForModel(getSettings().activeModelId));
+                                }}>
+                                    <ButtonText>{t('presets.captureGenerationParameters')}</ButtonText>
+                                </Button>
+                                {draftGeneration ? (
+                                    <Button action="secondary" testID="preset-clear-generation" onPress={() => setDraftGeneration(undefined)}>
+                                        <ButtonText>{t('presets.clearGenerationParameters')}</ButtonText>
+                                    </Button>
+                                ) : null}
+                            </Box>
+                        )}
+                    >
+                        <ScreenTextField
+                            label={t('presets.nameLabel')}
+                            accessibilityLabel={t('presets.nameLabel')}
+                            size="prominent"
+                            placeholder={t('presets.namePlaceholder')}
+                            testID="preset-editor-name"
+                            value={draftName}
+                            onChangeText={setDraftName}
+                        />
+
+                        <ScreenTextField
+                            label={t('presets.systemPromptLabel')}
+                            accessibilityLabel={t('presets.systemPromptLabel')}
+                            containerClassName="mt-4"
+                            size="multiline"
+                            placeholder={t('presets.systemPromptPlaceholder')}
+                            testID="preset-editor-prompt"
+                            value={draftPrompt}
+                            onChangeText={setDraftPrompt}
+                        />
+                    </KeyboardAwareForm>
                 </ScreenRoot>
-            </Modal>
+            </KeyboardAwareModal>
         </ScreenRoot>
     );
 }

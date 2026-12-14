@@ -3,6 +3,16 @@ import { Keyboard, KeyboardAvoidingView, Modal, NativeModules, Platform, View, t
 import { observeAndroidKeyboardInsets } from '../../utils/androidKeyboardInsets';
 
 const ModalKeyboardContext = createContext(false);
+const KeyboardViewportContext = createContext<'normal' | 'docked' | 'short'>('normal');
+
+export function useKeyboardViewportMode() {
+  return useContext(KeyboardViewportContext);
+}
+
+/** A docked keyboard can leave less space than a header, field and actions need together. */
+export function useShortKeyboardViewport() {
+  return useKeyboardViewportMode() === 'short';
+}
 
 export function useDockedModalKeyboard() {
   return useContext(ModalKeyboardContext);
@@ -63,13 +73,17 @@ export function KeyboardViewport({ surface, children, visibleIme }: {
   // Android can resize the window, cover it, or do some of both. Only move
   // content by the part of the current root actually covered by the IME.
   const overlap = keyboardTop === null ? 0 : Math.max(0, viewportHeight - keyboardTop);
+  const mode = keyboardTop === null ? 'normal'
+    : viewportHeight > 0 && viewportHeight - overlap < 320 ? 'short' : 'docked';
   return (
     <View ref={anchor} collapsable={false} testID={testID}
       onLayout={event => setViewportHeight(event.nativeEvent.layout.height)}
       style={{ flex: 1, paddingBottom: overlap }}>
-      {surface === 'modal' ? (
-        <ModalKeyboardContext.Provider value={keyboardTop !== null}>{children}</ModalKeyboardContext.Provider>
-      ) : children}
+      <KeyboardViewportContext.Provider value={mode}>
+        {surface === 'modal' ? (
+          <ModalKeyboardContext.Provider value={keyboardTop !== null}>{children}</ModalKeyboardContext.Provider>
+        ) : children}
+      </KeyboardViewportContext.Provider>
     </View>
   );
 }

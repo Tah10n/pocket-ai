@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { Keyboard, KeyboardAvoidingView, Modal, NativeModules, Platform, Text } from 'react-native';
-import { KeyboardAwareModal, KeyboardViewport, ModalKeyboardBoundary, useDockedModalKeyboard } from '../../src/components/ui/ModalKeyboardBoundary';
+import { KeyboardAwareModal, KeyboardViewport, ModalKeyboardBoundary, useDockedModalKeyboard, useShortKeyboardViewport } from '../../src/components/ui/ModalKeyboardBoundary';
 import { observeAndroidKeyboardInsets } from '../../src/utils/androidKeyboardInsets';
 
 jest.mock('../../src/utils/androidKeyboardInsets', () => ({ observeAndroidKeyboardInsets: jest.fn() }));
@@ -72,6 +72,29 @@ it('shrinks the screen scroll area only by the covered part, independent of any 
   expect(screen).toHaveStyle({ paddingBottom: 0 });
   view.unmount();
   expect(stop).toHaveBeenCalledTimes(1);
+});
+
+function AvailableSpace() {
+  return <Text>{useShortKeyboardViewport() ? 'compact' : 'full'}</Text>;
+}
+
+it.each(['screen', 'modal'] as const)('uses the visible height for compact %s controls only while docked', surface => {
+  const view = render(<KeyboardViewport surface={surface}><AvailableSpace /></KeyboardViewport>);
+  const boundary = view.getByTestId(`${surface}-keyboard-boundary`);
+  const change = observe.mock.calls[0][1];
+  const layout = (height: number) => fireEvent(boundary, 'layout', { nativeEvent: { layout: { height } } });
+  layout(440);
+  expect(view.getByText('full')).toBeTruthy();
+  act(() => change(140));
+  expect(view.getByText('compact')).toBeTruthy();
+  layout(140);
+  act(() => change(440));
+  expect(view.getByText('compact')).toBeTruthy();
+  layout(440);
+  expect(view.getByText('full')).toBeTruthy();
+  layout(140);
+  act(() => change(null, true));
+  expect(view.getByText('full')).toBeTruthy();
 });
 
 it('moves the sheet by the actual overlap and ignores floating keyboards', () => {

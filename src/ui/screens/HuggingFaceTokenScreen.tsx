@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Linking, Platform } from 'react-native';
+import { Alert, Linking } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { Box } from '@/components/ui/box';
 import { Button, ButtonText } from '@/components/ui/button';
 import { HeaderBar } from '@/components/ui/HeaderBar';
-import { ScreenCard, ScreenContent, ScreenRoot, ScreenStack, ScreenTextField } from '@/components/ui/ScreenShell';
-import { ScrollView } from '@/components/ui/scroll-view';
+import { ScreenCard, ScreenRoot, ScreenStack, ScreenTextField } from '@/components/ui/ScreenShell';
+import { KeyboardAwareForm } from '@/components/ui/KeyboardAwareForm';
 import { Text } from '@/components/ui/text';
 import { huggingFaceTokenService } from '../../services/HuggingFaceTokenService';
 import { getReportedErrorMessage } from '../../services/AppError';
@@ -87,73 +87,18 @@ export function HuggingFaceTokenScreen() {
   }, [router]);
 
   return (
-    <ScreenRoot>
-      <HeaderBar
-        title={t('settings.huggingFaceToken')}
-        subtitle={t('settings.huggingFaceTokenScreenDescription')}
-        onBack={handleBack}
-        backAccessibilityLabel={t('chat.headerBackAccessibilityLabel')}
-      />
-
-      <KeyboardAvoidingView
-        testID="hugging-face-token-keyboard-avoiding-view"
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={{ flex: 1 }}
-      >
-        <ScreenContent testID="hugging-face-token-content" className="flex-1" topSpacing="default">
-          <ScrollView
-            className="flex-1"
-            keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-            keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ flexGrow: 1 }}
-          >
-            <ScreenStack className="pb-2" gap="loose">
-              <ScreenCard padding="large">
-                <Text colorRole="primary" className="text-sm font-semibold  ">
-                  {hasToken
-                    ? t('settings.huggingFaceTokenConfigured')
-                    : t('settings.huggingFaceTokenMissing')}
-                </Text>
-                <Text colorRole="tertiary" className="mt-2 text-sm leading-6  ">
-                  {t('settings.huggingFaceTokenHelper')}
-                </Text>
-              </ScreenCard>
-
-              <ScreenTextField
-                label={t('settings.huggingFaceTokenInputLabel')}
-                size="prominent"
-                value={tokenDraft}
-                onChangeText={setTokenDraft}
-                placeholder={t('settings.huggingFaceTokenInputPlaceholder')}
-                autoCapitalize="none"
-                autoCorrect={false}
-                secureTextEntry
-              />
-
-              <ScreenCard tone="accent" padding="large">
-                <Text colorRole="primary" className="text-sm font-semibold  ">
-                  {t('settings.huggingFaceTokenEducationTitle')}
-                </Text>
-                <Text colorRole="tertiary" className="mt-2 text-sm leading-6  ">
-                  {t('settings.huggingFaceTokenEducationBody')}
-                </Text>
-                <Text colorRole="tertiary" className="mt-2 text-sm leading-6  ">
-                  {t('settings.huggingFaceTokenRecommendation')}
-                </Text>
-                <Text colorRole="accent" className="mt-4 text-sm  ">
-                  {t('settings.huggingFaceTokenGetTokenHelper')}
-                </Text>
-                <Button action="secondary" className="mt-4 self-start" onPress={() => { void handleOpenTokenSettings(); }}>
-                  <ButtonText>
-                    {t('settings.huggingFaceTokenGetToken')}
-                  </ButtonText>
-                </Button>
-              </ScreenCard>
-            </ScreenStack>
-          </ScrollView>
-        </ScreenContent>
-
-        <ScreenContent className="pt-4" includeBottomSafeArea respectFloatingHeader={false}>
+    <ScreenRoot avoidKeyboard>
+      <KeyboardAwareForm
+        testID="hugging-face-token"
+        header={(
+          <HeaderBar
+            title={t('settings.huggingFaceToken')}
+            subtitle={t('settings.huggingFaceTokenScreenDescription')}
+            onBack={handleBack}
+            backAccessibilityLabel={t('chat.headerBackAccessibilityLabel')}
+          />
+        )}
+        actions={(
           <Box className="flex-row gap-3">
             <Button className="flex-1" onPress={() => { void handleSave(); }} disabled={busy !== null || tokenDraft.trim().length === 0}>
               <ButtonText>{busy === 'save' ? t('common.loading') : t('common.save')}</ButtonText>
@@ -162,8 +107,55 @@ export function HuggingFaceTokenScreen() {
               <ButtonText>{busy === 'clear' ? t('common.loading') : t('common.clear')}</ButtonText>
             </Button>
           </Box>
-        </ScreenContent>
-      </KeyboardAvoidingView>
+        )}
+        details={(
+          <ScreenStack className="mt-5 pb-2" gap="loose">
+            <ScreenCard padding="large">
+              <Text colorRole="primary" className="text-sm font-semibold  ">
+                {hasToken
+                  ? t('settings.huggingFaceTokenConfigured')
+                  : t('settings.huggingFaceTokenMissing')}
+              </Text>
+              <Text colorRole="tertiary" className="mt-2 text-sm leading-6  ">
+                {t('settings.huggingFaceTokenHelper')}
+              </Text>
+            </ScreenCard>
+
+            <ScreenCard tone="accent" padding="large">
+              <Text colorRole="primary" className="text-sm font-semibold  ">
+                {t('settings.huggingFaceTokenEducationTitle')}
+              </Text>
+              <Text colorRole="tertiary" className="mt-2 text-sm leading-6  ">
+                {t('settings.huggingFaceTokenEducationBody')}
+              </Text>
+              <Text colorRole="tertiary" className="mt-2 text-sm leading-6  ">
+                {t('settings.huggingFaceTokenRecommendation')}
+              </Text>
+              <Text colorRole="accent" className="mt-4 text-sm  ">
+                {t('settings.huggingFaceTokenGetTokenHelper')}
+              </Text>
+              <Button action="secondary" className="mt-4 self-start" onPress={() => { void handleOpenTokenSettings(); }}>
+                <ButtonText>
+                  {t('settings.huggingFaceTokenGetToken')}
+                </ButtonText>
+              </Button>
+            </ScreenCard>
+          </ScreenStack>
+        )}
+      >
+        <ScreenTextField
+          testID="hugging-face-token-input"
+          accessibilityLabel={t('settings.huggingFaceTokenInputLabel')}
+          label={t('settings.huggingFaceTokenInputLabel')}
+          size="prominent"
+          value={tokenDraft}
+          onChangeText={setTokenDraft}
+          placeholder={t('settings.huggingFaceTokenInputPlaceholder')}
+          autoCapitalize="none"
+          autoCorrect={false}
+          secureTextEntry
+        />
+      </KeyboardAwareForm>
     </ScreenRoot>
   );
 }

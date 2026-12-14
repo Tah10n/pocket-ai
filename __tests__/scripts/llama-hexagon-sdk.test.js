@@ -1,3 +1,5 @@
+/* global afterEach, beforeEach, describe, expect, it, jest */
+const { Buffer } = require('buffer');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -9,8 +11,8 @@ const { manifest, requiresHexagonSdk, setupLlamaHexagonSdk, verifyLlamaHexagonSd
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const pythonEnvironment = { ...process.env, PYTHON: process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3') };
 let root;
-const childPids = [];
-const options = () => ({ abi: 'arm64-v8a', env: pythonEnvironment, onProcess: pid => childPids.push(pid) });
+let childPids;
+const options = (pids = childPids) => ({ abi: 'arm64-v8a', env: pythonEnvironment, onProcess: pid => pids.push(pid) });
 
 function createPin() {
   const contents = {
@@ -32,7 +34,33 @@ function writeSubset(destination, pin) {
   }
 }
 
-async function createArchive(pin, extraEntries = []) {
+// A case can start two Python interpreters while an Android build is running.
+// Keep Jest as the deadline owner: an extractor timeout must never look like
+// a successful rejection of an invalid archive.
+const ARCHIVE_CASE_TIMEOUT_MS = 20_000;
+let pendingArchive;
+
+function withArchive(run) {
+  return (...args) => {
+    const controller = new AbortController();
+    const archiveOptions = { ...options(), signal: controller.signal };
+    const done = run({ root, childPids, archiveOptions }, ...args);
+    pendingArchive = { controller, done };
+    return done;
+  };
+}
+
+async function drainArchive() {
+  if (!pendingArchive) return;
+  const { controller, done } = pendingArchive;
+  pendingArchive = undefined;
+  controller.abort();
+  // Jest still owns any failure. Wait for child close and setup's finally
+  // before deleting the directory, including when Jest timed out first.
+  await Promise.allSettled([done]);
+}
+
+async function createArchive({ root, archiveOptions }, pin, extraEntries = []) {
   const archive = path.join(root, 'caller-owned.tar.xz');
   const entries = Object.entries(pin.contents).map(([name, contents]) => ({ name: `${pin.version}/${name}`, contents }))
     .filter(entry => !extraEntries.some(extra => extra.link && extra.name === entry.name));
@@ -49,21 +77,29 @@ with tarfile.open(sys.argv[2], 'w:xz') as archive:
    member.linkname=entry['link']
    member.size=0
   archive.addfile(member, io.BytesIO(data))
-`, path.join(root, 'archive-input.json'), archive], options());
+`, path.join(root, 'archive-input.json'), archive], archiveOptions);
   const bytes = fs.readFileSync(archive);
   pin.archiveBytes = bytes.length;
   pin.archiveSha256 = sha(bytes);
   return archive;
 }
 
-beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-hexagon-unit-')); });
-afterEach(() => {
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
-  expect(fs.existsSync(root)).toBe(false);
-  for (const pid of childPids.splice(0)) {
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-hexagon-unit-'));
+  childPids = [];
+});
+
+afterEach(async () => {
+  // A delayed extractor close must never clean up a subsequent test's files or PIDs.
+  const directory = root;
+  const pids = childPids;
+  await drainArchive();
+  fs.rmSync(directory, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+  expect(fs.existsSync(directory)).toBe(false);
+  for (const pid of pids) {
     expect(() => process.kill(pid, 0)).toThrow();
   }
-});
+}, ARCHIVE_CASE_TIMEOUT_MS);
 
 describe('pinned Hexagon host SDK', () => {
   it('pins the verified archive and all 60 files, including authentic tool notices', () => {
@@ -137,11 +173,12 @@ describe('pinned Hexagon host SDK', () => {
     expect(() => _internal.verifySubset(root, pin)).toThrow(/links/);
   });
 
-  it('installs only whitelisted bytes from a pinned caller archive, reuses them, and preserves the archive', async () => {
+  it('installs only whitelisted bytes from a pinned caller archive, reuses them, and preserves the archive', withArchive(async context => {
+    const { root, archiveOptions } = context;
     const pin = createPin();
-    const archivePath = await createArchive(pin, [{ name: '6.4.0.2/unselected-large-file', contents: 'must not extract' }]);
+    const archivePath = await createArchive(context, pin, [{ name: '6.4.0.2/unselected-large-file', contents: 'must not extract' }]);
     const download = jest.fn();
-    const setupOptions = { ...options(), archivePath, openDownload: download };
+    const setupOptions = { ...archiveOptions, archivePath, openDownload: download };
     const result = await _internal.setupSdk(root, setupOptions, pin);
     expect(result.status).toBe('verified');
     expect(fs.existsSync(path.join(result.env.HEXAGON_SDK_ROOT, 'unselected-large-file'))).toBe(false);
@@ -149,36 +186,38 @@ describe('pinned Hexagon host SDK', () => {
     expect(fs.readdirSync(path.dirname(result.env.HEXAGON_SDK_ROOT))).toEqual(['6.4.0.2']);
     await expect(_internal.setupSdk(root, setupOptions, pin)).resolves.toEqual(result);
     expect(download).not.toHaveBeenCalled();
-  });
+  }), ARCHIVE_CASE_TIMEOUT_MS);
 
-  it('downloads at most once and removes its archive and staging after success', async () => {
+  it('downloads at most once and removes its archive and staging after success', withArchive(async context => {
+    const { root, archiveOptions } = context;
     const pin = createPin();
-    const archive = await createArchive(pin);
+    const archive = await createArchive(context, pin);
     const bytes = fs.readFileSync(archive);
     const download = jest.fn(async () => Readable.from([bytes]));
-    const config = { ...options(), openDownload: download };
+    const config = { ...archiveOptions, openDownload: download };
     const first = await _internal.setupSdk(root, config, pin);
     await _internal.setupSdk(root, config, pin);
     expect(download).toHaveBeenCalledTimes(1);
     expect(fs.readdirSync(path.dirname(first.env.HEXAGON_SDK_ROOT))).toEqual(['6.4.0.2']);
-  });
+  }), ARCHIVE_CASE_TIMEOUT_MS);
 
-  it('releases the setup lock even if staging cleanup reports an error', async () => {
+  it('releases the setup lock even if staging cleanup reports an error', withArchive(async context => {
+    const { root, archiveOptions } = context;
     const pin = createPin();
-    const archivePath = await createArchive(pin);
+    const archivePath = await createArchive(context, pin);
     const remove = fs.rmSync;
     const cleanup = jest.spyOn(fs, 'rmSync').mockImplementation((target, config) => {
       if (path.basename(target).startsWith('.setup-') && config?.recursive) throw new Error('cleanup failed');
       return remove(target, config);
     });
     try {
-      await expect(_internal.setupSdk(root, { ...options(), archivePath }, pin)).rejects.toThrow(/cleanup failed/);
+      await expect(_internal.setupSdk(root, { ...archiveOptions, archivePath }, pin)).rejects.toThrow(/cleanup failed/);
       const lock = path.join(root, 'node_modules', '.cache', 'pocket-ai-android', 'hexagon-sdk', '.setup-lock');
       expect(fs.existsSync(lock)).toBe(false);
     } finally {
       cleanup.mockRestore();
     }
-  });
+  }), ARCHIVE_CASE_TIMEOUT_MS);
 
   describe('atomic SDK publication', () => {
     let rename;
@@ -246,35 +285,38 @@ describe('pinned Hexagon host SDK', () => {
     ['absolute', { name: '/escaped', contents: 'bad' }],
     ['duplicate', { name: '6.4.0.2/incs/sample.h', contents: 'pinned header\n' }],
     ['link', { name: '6.4.0.2/incs/sample.h', link: '../outside' }],
-  ])('rejects %s archive entries and cleans staging', async (_name, member) => {
+  ])('rejects %s archive entries and cleans staging', withArchive(async (context, _name, member) => {
+    const { root, archiveOptions } = context;
     const pin = createPin();
-    const archivePath = await createArchive(pin, [member]);
-    await expect(_internal.setupSdk(root, { ...options(), archivePath }, pin)).rejects.toThrow(/extraction/);
+    const archivePath = await createArchive(context, pin, [member]);
+    await expect(_internal.setupSdk(root, { ...archiveOptions, archivePath }, pin)).rejects.toThrow(/extraction/);
     const cache = path.join(root, 'node_modules', '.cache', 'pocket-ai-android', 'hexagon-sdk');
     expect(fs.readdirSync(cache)).toEqual([]);
     expect(fs.existsSync(archivePath)).toBe(true);
-  });
+  }), ARCHIVE_CASE_TIMEOUT_MS);
 
-  it('rejects an archive missing a required header even when the archive hash is valid', async () => {
+  it('rejects an archive missing a required header even when the archive hash is valid', withArchive(async context => {
+    const { root, archiveOptions } = context;
     const pin = createPin();
     delete pin.contents['incs/sample.h'];
-    const archivePath = await createArchive(pin);
-    await expect(_internal.setupSdk(root, { ...options(), archivePath }, pin)).rejects.toThrow(/extraction/);
+    const archivePath = await createArchive(context, pin);
+    await expect(_internal.setupSdk(root, { ...archiveOptions, archivePath }, pin)).rejects.toThrow(/extraction/);
     expect(fs.readdirSync(path.join(root, 'node_modules', '.cache', 'pocket-ai-android', 'hexagon-sdk'))).toEqual([]);
     expect(fs.existsSync(archivePath)).toBe(true);
-  });
+  }), ARCHIVE_CASE_TIMEOUT_MS);
 
-  it('cleans owned setup state when a download is aborted', async () => {
+  it('cleans owned setup state when a download is aborted', withArchive(async context => {
+    const { root, childPids } = context;
     const pin = createPin();
-    const archive = await createArchive(pin);
+    const archive = await createArchive(context, pin);
     const controller = new AbortController();
-    const config = { ...options(), signal: controller.signal, openDownload: async () => {
+    const config = { ...options(childPids), signal: controller.signal, openDownload: async () => {
       controller.abort();
       return Readable.from([fs.readFileSync(archive)]);
     } };
     await expect(_internal.setupSdk(root, config, pin)).rejects.toThrow();
     expect(fs.readdirSync(path.join(root, 'node_modules', '.cache', 'pocket-ai-android', 'hexagon-sdk'))).toEqual([]);
-  });
+  }), ARCHIVE_CASE_TIMEOUT_MS);
 
   it('fails closed on drifted cache without downloading or overwriting it', async () => {
     const pin = createPin();
@@ -287,13 +329,29 @@ describe('pinned Hexagon host SDK', () => {
     expect(fs.readFileSync(path.join(cached, 'incs', 'sample.h'), 'utf8')).toBe('private changes');
   });
 
-  it('cleans setup after archive hash rejection and preserves the caller archive', async () => {
+  it('cleans setup after archive hash rejection and preserves the caller archive', withArchive(async context => {
+    const { root, archiveOptions } = context;
     const pin = createPin();
-    const archivePath = await createArchive(pin);
+    const archivePath = await createArchive(context, pin);
     pin.archiveSha256 = '0'.repeat(64);
-    await expect(_internal.setupSdk(root, { ...options(), archivePath }, pin)).rejects.toThrow(/SHA/);
+    await expect(_internal.setupSdk(root, { ...archiveOptions, archivePath }, pin)).rejects.toThrow(/SHA/);
     expect(fs.readdirSync(path.join(root, 'node_modules', '.cache', 'pocket-ai-android', 'hexagon-sdk'))).toEqual([]);
     expect(fs.existsSync(archivePath)).toBe(true);
+  }), ARCHIVE_CASE_TIMEOUT_MS);
+
+  it('drains interrupted archive work before removing its directory', async () => {
+    let finishedWithDirectory = false;
+    const done = withArchive(async ({ root, archiveOptions }) => {
+      try {
+        await _internal.runPython(['-c', 'import time; time.sleep(60)'], archiveOptions);
+      } finally {
+        finishedWithDirectory = fs.existsSync(root);
+      }
+    })();
+    await drainArchive();
+    expect(finishedWithDirectory).toBe(true);
+    expect(childPids).toHaveLength(1);
+    await expect(done).rejects.toThrow(/cancelled/);
   });
 
   it('drains the Python child after timeout and abort', async () => {
@@ -303,9 +361,10 @@ describe('pinned Hexagon host SDK', () => {
     await expect(_internal.runPython(['-c', 'import time; time.sleep(60)'], { ...options(), signal: controller.signal })).rejects.toThrow(/cancelled/);
   });
 
-  it.each(['SIGINT', 'SIGTERM'])('direct public setup owns %s cancellation and drains its real extractor', async signal => {
+  it.each(['SIGINT', 'SIGTERM'])('direct public setup owns %s cancellation and drains its real extractor', withArchive(async (context, signal) => {
+    const { root, childPids } = context;
     const pin = createPin();
-    const archivePath = await createArchive(pin);
+    const archivePath = await createArchive(context, pin);
     let publicSdk;
     jest.isolateModules(() => {
       jest.doMock('../../scripts/llama-hexagon-sdk-manifest.json', () => pin);
@@ -316,7 +375,7 @@ describe('pinned Hexagon host SDK', () => {
     let extractorPid;
     try {
       await expect(publicSdk.setupLlamaHexagonSdk(root, {
-        ...options(), archivePath,
+        ...options(childPids), archivePath,
         env: { ...pythonEnvironment, HEXAGON_SDK_ROOT: '', HEXAGON_TOOLS_ROOT: '' },
         onProcess: pid => {
           extractorPid = pid;
@@ -333,11 +392,12 @@ describe('pinned Hexagon host SDK', () => {
     } finally {
       jest.dontMock('../../scripts/llama-hexagon-sdk-manifest.json');
     }
-  });
+  }), ARCHIVE_CASE_TIMEOUT_MS);
 
-  it('direct public setup preserves caller signal ownership without adding process handlers', async () => {
+  it('direct public setup preserves caller signal ownership without adding process handlers', withArchive(async context => {
+    const { root, childPids } = context;
     const pin = createPin();
-    const archivePath = await createArchive(pin);
+    const archivePath = await createArchive(context, pin);
     let publicSdk;
     jest.isolateModules(() => {
       jest.doMock('../../scripts/llama-hexagon-sdk-manifest.json', () => pin);
@@ -349,7 +409,7 @@ describe('pinned Hexagon host SDK', () => {
     let observedListeners;
     try {
       await expect(publicSdk.setupLlamaHexagonSdk(root, {
-        ...options(), archivePath, signal: controller.signal,
+        ...options(childPids), archivePath, signal: controller.signal,
         env: { ...pythonEnvironment, HEXAGON_SDK_ROOT: '', HEXAGON_TOOLS_ROOT: '' },
         onProcess: pid => {
           childPids.push(pid);
@@ -364,7 +424,7 @@ describe('pinned Hexagon host SDK', () => {
     } finally {
       jest.dontMock('../../scripts/llama-hexagon-sdk-manifest.json');
     }
-  });
+  }), ARCHIVE_CASE_TIMEOUT_MS);
 
   it.each(['SIGINT', 'SIGTERM'])('CLI %s waits for the extractor close and owned cleanup', async signal => {
     const processRef = new (require('events').EventEmitter)();
@@ -398,7 +458,7 @@ describe('pinned Hexagon host SDK', () => {
   });
 
   it('offers CPU CLI JSON and sanitizes failing CLI diagnostics', () => {
-    const script = path.resolve(__dirname, '../../scripts/llama-hexagon-sdk.js');
+    const script = require.resolve('../../scripts/llama-hexagon-sdk.js');
     const success = spawnSync(process.execPath, [script, 'verify', '--abi', 'x86_64'], { encoding: 'utf8' });
     childPids.push(success.pid);
     expect(success.status).toBe(0);

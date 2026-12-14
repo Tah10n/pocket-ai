@@ -6,7 +6,7 @@ import type { ModelRole } from '../types/modelRoles';
 import { resolveActiveModelVariant } from './activeModelVariant';
 import { getModelRoleEvidence, getResourceArchitectureHint, getResourceNameHint, isChatModelEligibleWithEvidence, isDecisionOnlyModel } from './modelRoles';
 import { normalizeSha256Digest } from './sha256';
-import { hasSplitGgufSelection } from './splitGguf';
+import { hasNonStandaloneGgufSelection } from './ggufSelection';
 
 type AuxiliaryRole = Exclude<ModelRole, 'chat'>;
 
@@ -31,7 +31,7 @@ export function getPinnedResourceRole(sha256?: string): AuxiliaryRole | undefine
 }
 
 export function getModelDiscovery(model: ModelMetadata) {
-  if (hasSplitGgufSelection(model) || isDecisionOnlyModel(model)) return { chat: false, roles: new Set<AuxiliaryRole>() };
+  if (hasNonStandaloneGgufSelection(model) || isDecisionOnlyModel(model)) return { chat: false, roles: new Set<AuxiliaryRole>() };
   const variant = resolveActiveModelVariant(model);
   const pinned = getPinnedResourceRole(variant?.sha256 ?? model.sha256);
   const evidence = getModelRoleEvidence(model);

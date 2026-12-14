@@ -12,7 +12,7 @@ export function getChatCatalogModel(model: ModelMetadata): ModelMetadata | undef
   }
 
   const variants = getSelectableModelVariants(model);
-  if (!variants.length) return currentIsChat ? model : undefined;
+  if (!variants.length) return currentIsChat ? { ...model, variants: undefined } : undefined;
   // Most repositories contain many quantizations of the same model. Only
   // project a new file when a variant can change the purpose of the card.
   // A chat declaration on the selected file may override a repository hint
@@ -28,7 +28,7 @@ export function getChatCatalogModel(model: ModelMetadata): ModelMetadata | undef
     return isChatCatalogModel(applyModelVariantSelection(model, variant.variantId));
   });
   if (!visible.length) return undefined;
-  if (visible.length === variants.length && currentIsChat) return model;
+  if (visible.length === model.variants.length && currentIsChat) return model;
   const narrowed = { ...model, variants: visible };
   return currentIsChat ? narrowed : applyDefaultCatalogModelVariantSelection(narrowed);
 }

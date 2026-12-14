@@ -318,14 +318,17 @@ part of the production app surface.
 
 - Open `Models`.
 - Search the Hugging Face catalog while online.
-- Confirm `All Models` and `Downloaded` render as one segmented control inside the same page, not as two separate standalone buttons.
-- On first catalog open with no Hugging Face token configured, confirm guided discovery defaults to RAM-friendly public models and offers `Show full catalog`.
+- Confirm `All Models` and `Downloaded` share one segmented control and list chat models without a redundant chat badge.
+- Open `Settings` and confirm that `Document search` and `Read aloud` each offer their own model setup.
+- On first catalog open with no Hugging Face token configured, confirm guided discovery defaults to RAM-friendly public models and offers `Clear filters`.
 - Search for a public GGUF model whose list metadata does not expose a reliable size and confirm the card shows `Loading size…` while metadata is resolving, then a resolved size or `Unknown`, never `0.00 GB`.
 - Confirm size labels use decimal units (1 GB = 1,000,000,000 bytes).
 - For a model with multiple GGUF files, open the variant picker from a catalog card and confirm each option shows quantization, file name, size, and RAM-fit status.
+- Open a repository with a full model, LoRA adapters and split files. Confirm the picker lists only standalone files, even after a cold start. Check that a merged model remains selectable.
 - Select a non-default variant and confirm the catalog card updates its size and RAM-fit label without losing access state or jumping the list.
-- Open `Filter` and `Sort` and confirm both panels stay collapsed by default, open independently, use the compact trigger style, and do not permanently steal list height.
-- In `Filter`, confirm the visible criteria are limited to RAM, token, and size choices; do not show separate lifecycle categories such as `Available`, `Downloading`, or `Downloaded`.
+- Open the filter and sort controls separately. Both should start collapsed and release the space when closed.
+- Repeat with large text in a short window. Scroll to the last choice, apply it and reopen the panel to confirm the selection.
+- Check that filtering covers RAM, access tokens and file size. Use the segmented control for download status.
 - Apply `No token required` and confirm gated/private repositories are excluded.
 - Apply `Most downloaded` and `Most popular` and confirm the catalog order updates without breaking cursor pagination.
 - Scroll through at least three catalog pages and confirm autoload appends unique results without jumping back or duplicating model IDs.
@@ -395,7 +398,9 @@ part of the production app surface.
 - Confirm an unsupported model, missing or mismatched projector, or failed multimodal initialization keeps text-only chat available without exposing an attachment action that cannot succeed.
 - Relaunch after a successful attachment send and confirm the message preview and attachment metadata restore with the conversation.
 - Delete an attachment message or conversation and confirm its app-owned attachment file is removed when cleanup runs.
-- Confirm new video attachment is unavailable and the UI does not claim direct-video or sampled-frame support.
+- On Android with a loaded vision model, attach a [short H.264 MP4](./multimodal-attachments.md#video-attachments) with visible changes and a soundtrack. Confirm that the preview says sound is omitted, remove the clip and reattach it.
+- Send the clip, check for a response about the sampled frames and confirm the prepared file contains no audio track. Try a clip longer than two seconds and verify the error leaves the draft intact.
+- Load a text-only model and confirm that the video action is unavailable.
 - With an embedded-MTP model, confirm Model Controls exposes the MTP toggle, the model loads with MTP enabled, and a text response completes without affecting image/audio requests.
 - With a compatible Gemma model that uses a separate MTP draft GGUF, confirm the companion download, verification, storage accounting, and model-detail readiness state stay aligned.
 - Force a missing draft, failed draft download, or MTP initialization failure and confirm the base model remains usable through ordinary generation.
@@ -405,6 +410,7 @@ part of the production app surface.
 
 - Open `Chat` and send a prompt with a loaded model.
 - Confirm streaming, stop, and regenerate behavior.
+- On CPU, check [live prompt reuse](./parallel-requests.md#live-prompt-reuse) on a second text turn. Verify the native cached and fresh prompt counts. Switch chats and confirm the old prefix is no longer reused.
 - Switch to a different downloaded model from the chat header and confirm the current conversation stays open, the header updates to the selected model, and a `Model switched` system row appears in the transcript.
 - After switching models in chat, open Model Controls and confirm the active chat model shows `Apply & reload` instead of `Save load profile`.
 - Switch models more than once in the same conversation, then edit or regenerate an older user turn and confirm the rebuilt branch stays aligned with the intended active model.

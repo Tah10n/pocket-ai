@@ -7,7 +7,7 @@ import { selectModelProjectorLifecycleState, type ModelProjectorLifecycleState }
 import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../types/models';
 import type { ModelDownloadRequestOptions } from '../types/downloads';
 import { isChatCatalogModel } from './modelDiscovery';
-import { hasSplitGgufSelection } from './splitGguf';
+import { hasNonStandaloneGgufSelection } from './ggufSelection';
 import {
   getConfiguredMtpDraftArtifact,
   getSelectedMtpDraftArtifact,
@@ -155,7 +155,7 @@ export function startModelDownloadFlow({
 
       onResolvedModel?.(resolvedModel);
 
-      if (hasSplitGgufSelection(resolvedModel)) {
+      if (hasNonStandaloneGgufSelection(resolvedModel)) {
         Alert.alert(t('models.actionFailedTitle'), t('common.errors.downloadMetadataUnavailable'));
         return;
       }

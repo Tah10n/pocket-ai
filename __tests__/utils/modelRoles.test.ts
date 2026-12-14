@@ -22,7 +22,11 @@ function checked(subject: ModelMetadata): ModelRoleValidation {
 }
 
 describe('model purposes across catalog and persistence', () => {
-  it.each(['adapter_model.gguf', 'adapters/lora.gguf', 'codec.Q8_0.gguf', 'vocoder-f16.gguf'])
+  it.each([
+    'adapter_model.gguf', 'adapters/lora.gguf', 'codec.Q8_0.gguf', 'vocoder-f16.gguf',
+    'base-Repair-LoRA.gguf', 'recompute/gguf/base-LoRA.gguf', 'base_LORA.f16.GGUF',
+    'base.adapter-Q8_0.gguf', 'base.adapter_model.gguf', 'base.lora-adapter.gguf',
+  ])
     ('keeps companion %s out of standalone catalog variants and new chat selection', (fileName) => {
       const companion = { rfilename: fileName, size: 64 * 1024 * 1024 };
       const onlyCompanion = transformHFResponse([{ id: 'org/resources', tags: ['gguf'], siblings: [companion] }], null, null);
@@ -36,8 +40,24 @@ describe('model purposes across catalog and persistence', () => {
 
   it('does not classify full models with LoRA training names as adapter files', () => {
     expect(isChatModelEligible(model({ resolvedFileName: 'mistral-lora-merged-Q4_K_M.gguf' }))).toBe(true);
-    expect(isChatModelEligible(model({ resolvedFileName: 'unknown-specialized.gguf' }))).toBe(true);
+    for (const resolvedFileName of [
+      'unknown-specialized.gguf', 'merged-LoRA-Q4_K_M.gguf', 'chat-lora-instruct.gguf',
+      'floral.gguf', 'lora-adapter/complete.gguf',
+    ]) {
+      expect(isChatModelEligible(model({ resolvedFileName }))).toBe(true);
+    }
   });
+
+  it.each([{ 'general.type': 'adapter' }, { 'adapter.type': 'lora' }])(
+    'blocks declared adapters with generic names until a different file is selected (%#)', gguf => {
+      const base = 'full-Q4_K_M.gguf';
+      const current = model({
+        gguf: { ...gguf, 'general.task': 'text-generation' },
+        variants: [{ fileName: base, variantId: base, quantizationLabel: 'Q4_K_M', size: 100_000_000 }],
+      });
+      expect(isChatModelEligible(current)).toBe(false);
+      expect(isChatModelEligible(applyModelVariantSelection(current, base))).toBe(true);
+    });
 
   it('keeps legacy and unknown models chat eligible without claiming a role', () => {
     expect(getModelRoleEvidence(model())).toEqual([]);

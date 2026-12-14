@@ -1026,6 +1026,30 @@ describe('ModelCatalogService', () => {
     }
   });
 
+  it('rescues only remote adapter selections with a real standalone sibling', () => {
+    const service = new ModelCatalogService();
+    const file = 'old/Base-LoRA.gguf';
+    const base = 'complete-Q4_K_M.gguf';
+    const stale = {
+      ...makeStaleProjectorCacheModel('org/stale-lora'),
+      resolvedFileName: file, activeVariantId: file,
+      downloadUrl: 'https://huggingface.co/org/stale-lora/resolve/main/' + file,
+      variants: [file, base].map(fileName => ({
+        fileName, variantId: fileName, size: fileName === base ? 3_000_000_000 : 110_000_000,
+        quantizationLabel: fileName === base ? 'Q4_K_M' : 'GGUF',
+      })),
+    };
+    const sanitize = (input: ModelMetadata) => (service as any).sanitizeCachedCatalogModelResolvedFile(input);
+    const fixed = sanitize(stale);
+    expect(fixed.resolvedFileName).toBe(base);
+    expect(fixed.downloadUrl).toContain(base);
+    expect(fixed.size).toBe(3_000_000_000);
+    expect(fixed.variants).toHaveLength(1);
+    expect(sanitize({ ...stale, variants: undefined }).resolvedFileName).toBe(file);
+    const installed = { ...stale, lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'kept.gguf' };
+    expect(sanitize(installed)).toMatchObject({ localPath: 'kept.gguf', resolvedFileName: file });
+  });
+
   it('sanitizes stale projector filenames from in-memory cached search results', async () => {
     const service = new ModelCatalogService();
     const staleModel = makeStaleProjectorCacheModel('org/projector-cache-model');

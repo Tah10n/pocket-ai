@@ -68,7 +68,9 @@ import {
   isProjectorFileName,
   isSupportedGgufFileName,
 } from './ModelCatalogFileSelector';
-import { hasSplitGgufSelection, isSplitGgufDownloadUrl, isSplitGgufFileName } from '../utils/splitGguf';
+import {
+  hasSplitOrManagedGgufSelection, isSplitGgufDownloadUrl, isSplitGgufFileName, isSplitOrManagedGgufFileName,
+} from '../utils/ggufSelection';
 
 type PersistedModelMetadata = Partial<ModelMetadata> & {
   id: string;
@@ -737,14 +739,14 @@ export function normalizePersistedModelMetadata(
     ? LifecycleStatus.AVAILABLE
     : persistedLifecycleStatus;
   // Keep the rejected identity for catalog filtering. Replacing it with a
-  // generic download URL would turn a known split into a new chat candidate.
-  const splitRemote = !localPath && lifecycleStatus === LifecycleStatus.AVAILABLE && hasSplitGgufSelection(model);
-  const size = splitRemote ? null : normalizeSize(model.size);
-  const rawMetadataTrust = splitRemote ? undefined : normalizeMetadataTrust(model.metadataTrust);
+  // generic URL would present a known companion or shard as a chat model.
+  const blockedRemote = !localPath && lifecycleStatus === LifecycleStatus.AVAILABLE && hasSplitOrManagedGgufSelection(model);
+  const size = blockedRemote ? null : normalizeSize(model.size);
+  const rawMetadataTrust = blockedRemote ? undefined : normalizeMetadataTrust(model.metadataTrust);
   const normalizedSha256 = normalizeSha256Digest(model.sha256);
   const normalizedMemoryFitDecision = size === null ? undefined : normalizeMemoryFitDecision(model.memoryFitDecision);
   const normalizedMemoryFitConfidence = size === null ? undefined : normalizeMemoryFitConfidence(model.memoryFitConfidence);
-  const normalizedGguf = splitRemote ? undefined : normalizeGgufMetadata(model.gguf);
+  const normalizedGguf = blockedRemote ? undefined : normalizeGgufMetadata(model.gguf);
   const normalizedModelType = normalizeNonEmptyString(model.modelType);
   const normalizedArchitectures = normalizeStringArray(model.architectures);
   const normalizedTags = normalizeStringArray(model.tags);
@@ -759,7 +761,7 @@ export function normalizePersistedModelMetadata(
   );
   const normalizedActiveVariantId = normalizeNonEmptyString(model.activeVariantId);
   const normalizedResolvedFileName = normalizeNonEmptyString(model.resolvedFileName)
-    ?? (splitRemote && isSplitGgufFileName(normalizedActiveVariantId) ? normalizedActiveVariantId : undefined);
+    ?? (isSplitOrManagedGgufFileName(normalizedActiveVariantId) ? normalizedActiveVariantId : undefined);
   const normalizedVariantsBeforeProjectorCanonicalization = normalizeModelVariants(
     (model as PersistedModelMetadata & { variants?: unknown }).variants,
     {
@@ -1200,8 +1202,8 @@ export function normalizePersistedModelMetadata(
     author: normalizedAuthor,
     size,
     downloadUrl,
-    allowUnknownSizeDownload: !splitRemote && model.allowUnknownSizeDownload === true,
-    requiresTreeProbe: splitRemote || model.requiresTreeProbe === true,
+    allowUnknownSizeDownload: !blockedRemote && model.allowUnknownSizeDownload === true,
+    requiresTreeProbe: blockedRemote || model.requiresTreeProbe === true,
     hfRevision: normalizedRevision,
     resolvedFileName: normalizedResolvedFileName,
     localPath,

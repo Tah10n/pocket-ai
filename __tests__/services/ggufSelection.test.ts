@@ -8,7 +8,7 @@ import {
 import { normalizePersistedModelMetadata } from '../../src/services/ModelMetadataNormalizer';
 import { LifecycleStatus } from '../../src/types/models';
 import { getChatCatalogModel } from '../../src/utils/chatCatalog';
-import { isSplitGgufDownloadUrl, isSplitGgufFileName } from '../../src/utils/splitGguf';
+import { isSplitGgufDownloadUrl, isSplitGgufFileName } from '../../src/utils/ggufSelection';
 
 const id = 'org/flash-gguf';
 const first = 'UD-IQ4_XS/Flash-UD-IQ4_XS-00001-of-00004.gguf';
@@ -98,5 +98,88 @@ describe('numbered GGUF split files', () => {
       lifecycleStatus: LifecycleStatus.DOWNLOADED, downloadProgress: 1 });
     expect(local).toMatchObject({ localPath: 'downloaded.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED, size: stale.size });
     expect(getChatCatalogModel(local)).toBeUndefined();
+  });
+});
+
+describe('adapter names and remote selection identity', () => {
+  const adapter = 'nested/Base-Repair-LoRA.gguf';
+  const small = { rfilename: adapter, size: 110_000_000 };
+  const whole = { rfilename: complete, size: 3_000_000_000 };
+  const selected = {
+    ...stale, resolvedFileName: adapter, activeVariantId: adapter,
+    downloadUrl: 'https://cdn.example/nested%2FBase-Repair%2DLoRA%2Egguf?raw=1',
+    size: small.size,
+  };
+
+  it('never turns a cached adapter or its RAM estimate into a chat model', () => {
+    for (const record of [
+      selected, { ...selected, resolvedFileName: undefined, activeVariantId: undefined },
+      { ...selected, resolvedFileName: undefined, downloadUrl: 'https://cdn.example/download' },
+    ]) {
+      const model = normalizePersistedModelMetadata(record);
+      expect(isCatalogModelSupported(model)).toBe(false);
+      expect(getChatCatalogModel(model)).toBeUndefined();
+      expect(model).toMatchObject({ size: null, fitsInRam: null, allowUnknownSizeDownload: false });
+    }
+    expect(getChatCatalogModel({ ...selected, resolvedFileName: complete, activeVariantId: complete,
+      downloadUrl: 'https://cdn.example/' + complete + '?ref=' + adapter })).toBeDefined();
+    const local = normalizePersistedModelMetadata({
+      ...selected, localPath: 'kept.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED,
+    });
+    expect(getChatCatalogModel(local)).toBeUndefined();
+    expect(local).toMatchObject({ localPath: 'kept.gguf', size: small.size });
+  });
+
+  it('filters stale picker rows even when the selected file is already chat eligible', () => {
+    const [model] = transformHFResponse([{ id, siblings: [whole] }], null, null);
+    const variants = [...model.variants!, {
+      fileName: adapter, variantId: adapter, size: small.size, quantizationLabel: 'GGUF',
+    }];
+    expect(getChatCatalogModel({ ...model, variants })?.variants?.map(v => v.fileName)).toEqual([complete]);
+    expect(variants).toHaveLength(2);
+    expect(isPreferredQuantFileName('Base-LoRA-Q4_K_M.gguf')).toBe(false);
+  });
+
+  it('avoids using an adapter total or a stale selected file after refreshing details', () => {
+    const payload = { id, gated: true, siblings: [small], gguf: { total: small.size } };
+    expect(transformHFResponse([payload], null, null)).toEqual([]);
+    expect(buildModelMetadataFromPayload(payload, null, null, selected)).toMatchObject({
+      resolvedFileName: undefined, size: null, fitsInRam: null, requiresTreeProbe: true,
+    });
+    const mixed = { ...payload, siblings: [small, { rfilename: complete }] };
+    for (const model of [
+      transformHFResponse([mixed], null, null)[0],
+      buildModelMetadataFromPayload(mixed, null, null, selected),
+    ]) {
+      expect(model).toMatchObject({ resolvedFileName: complete, size: null, fitsInRam: null });
+      expect(model.downloadUrl).toContain(complete);
+      expect(model.variants?.map(v => v.fileName)).toEqual([complete]);
+    }
+  });
+
+  it.each([{ 'general.type': 'adapter' }, { 'adapter.type': 'lora' }])(
+    'applies a repository adapter declaration only to an unambiguous single file (%#)', declaration => {
+      const gguf = { ...declaration, total: whole.size };
+      const single = { id, gguf, siblings: [whole] };
+      const mixed = { ...single, siblings: [whole, small] };
+      for (const model of [
+        transformHFResponse([single], null, null)[0],
+        buildModelMetadataFromPayload(single, null, null, createFallbackModel(id)),
+      ]) {
+        expect(isCatalogModelSupported(model)).toBe(false);
+        expect(getChatCatalogModel(model)).toBeUndefined();
+      }
+      for (const model of [
+        transformHFResponse([mixed], null, null)[0],
+        buildModelMetadataFromPayload(mixed, null, null, createFallbackModel(id)),
+      ]) {
+        expect(getChatCatalogModel(model)?.resolvedFileName).toBe(complete);
+      }
+    });
+
+  it('compares a draft with the base model size without using a smaller adapter as the reference', () => {
+    const draft = { rfilename: 'Flash-MTP.gguf', size: 250_000_000 };
+    expect(getMtpDraftCompanionEntries([whole, small, draft])).toEqual([draft]);
+    expect(buildCatalogModelVariants([whole, small, draft]).map(v => v.fileName)).toEqual([complete]);
   });
 });

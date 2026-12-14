@@ -191,10 +191,14 @@ describe('ModelVariantPickerSheet', () => {
     ]);
   });
 
-  it('keeps embedded MTP variants while filtering projector companion files out of the picker rows', () => {
+  it('keeps embedded MTP variants while filtering projectors and LoRA adapters out of the picker rows', () => {
     const model = buildModel();
     model.variants = [
       ...model.variants!,
+      ...['recompute/gguf/Base-LoRA.gguf', 'Base-Repair-LoRA.gguf'].map(fileName => ({
+        variantId: fileName, fileName, quantizationLabel: 'GGUF', size: 110_000_000,
+        ramFit: 'fits_high_confidence' as const,
+      })),
       {
         variantId: 'model.mmproj.gguf',
         fileName: 'model.mmproj.gguf',

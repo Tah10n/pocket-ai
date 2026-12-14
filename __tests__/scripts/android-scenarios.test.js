@@ -60,6 +60,7 @@ const {
   dumpUiHierarchy,
   dismissTransientSurfaceWithBack,
   findCatalogRiskModelCard,
+  assertStandalonePickerRows,
   findVisibleVariantSelector,
   findBlockingSystemDialogAction,
   findChatResourceWithScroll,
@@ -2373,6 +2374,19 @@ describe('android-scenarios UI snapshot matching', () => {
     expect(isBoundsClearOfBottomOverlay(bottomLanguage.node.bounds, snapshot.viewportBounds)).toBe(false);
     expect(safeLanguage.node.bounds.centerY).toBe(1702);
     expect(isBoundsClearOfBottomOverlay(safeLanguage.node.bounds, snapshot.viewportBounds)).toBe(true);
+  });
+
+  it('fails the catalog smoke when a standalone adapter row is offered or no file is shown', () => {
+    function picker(fileName) {
+      return parseUiSnapshot(`<hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node resource-id="test.qa:id/model-variant-org/model-${fileName}" clickable="true" bounds="[0,10][800,200]" />
+      </hierarchy>`);
+    }
+    expect(() => assertStandalonePickerRows(picker('recompute/Base-Repair-LoRA.gguf'))).toThrow(/adapter/iu);
+    expect(() => assertStandalonePickerRows(picker('merged-LoRA-Q5_K_M.gguf'))).not.toThrow();
+    expect(() => assertStandalonePickerRows(picker('Base-LoRA-merged-Q4_K_M.gguf'))).not.toThrow();
+    expect(() => assertStandalonePickerRows(picker(''))).toThrow(/no visible/iu);
   });
 
   it('skips variant buttons underneath the floating search and sort controls', () => {

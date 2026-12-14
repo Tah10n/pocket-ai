@@ -4021,6 +4021,7 @@ function buildScenarios() {
         await openFirstVisibleVariantPicker(ctx);
         await ctx.expectAnyText(VARIANT_PICKER_TITLE_LABELS, { timeoutMs: 15_000 });
         const screenshotPath = ctx.captureScreenshot("variant-picker-smoke.png");
+        assertStandalonePickerRows(createUiSnapshot(resolveAdbPath(), ctx.serial));
 
         const adbPath = resolveAdbPath();
         await dismissTransientSurfaceWithBack(
@@ -8309,6 +8310,21 @@ const catalogTopControlIds = [
   MODELS_FILTER_TOGGLE_RESOURCE_ID, MODELS_SORT_TOGGLE_RESOURCE_ID,
 ];
 
+function assertStandalonePickerRows(snapshot) {
+  // Exercise the rendered rows. The sheet title alone can hide an empty list
+  // or a small adapter with a misleading positive RAM badge.
+  const rows = snapshot.nodes.filter(node =>
+    /^(?:[^:]+:id\/)?model-variant-.*\.gguf$/iu.test(node.resourceId)
+    && isBoundsInViewport(node.bounds, snapshot.viewportBounds));
+  if (!rows.length) throw new Error("No visible GGUF file rows in variant picker.");
+  for (const row of rows) {
+    if (/[._ -](?:lora|adapter(?:[._ -]model)?)\.gguf$/iu.test(row.resourceId)
+      && !/[._ -](?:merged|full)[._ -]lora\.gguf$/iu.test(row.resourceId)) {
+      throw new Error("An adapter was offered as a standalone model in the variant picker.");
+    }
+  }
+}
+
 function findVisibleVariantSelector(snapshot) {
   // Android reports recycled cards behind the floating search bar as clickable.
   // Measure the current controls on every scan, including wrapped sort labels.
@@ -12102,6 +12118,7 @@ module.exports = {
   dismissTransientSurfaceWithBack,
   findCatalogRiskModelCard,
   findChatResourceWithScroll,
+  assertStandalonePickerRows,
   findVisibleVariantSelector,
   openFirstVisibleVariantPicker,
   prepareCatalogForUnfilteredResults,

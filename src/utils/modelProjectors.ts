@@ -103,8 +103,10 @@ export function isManagedCompanionFileName(fileName: string): boolean {
   if (!GGUF_EXTENSION_PATTERN.test(normalized)) return false;
   const stem = normalized.replace(GGUF_EXTENSION_PATTERN, '')
     .replace(/[._-](?:q\d(?:_[a-z0-9]+)*|iq\d(?:_[a-z0-9]+)*|f16|fp16|bf16|f32)$/iu, '');
-  return /^(?:adapter(?:[-_]model)?|lora(?:[-_]adapter)?|(?:tts[-_]|audio[-_])?codec|vocoder)$/u.test(stem)
-    || /(?:^|[-_.])(?:adapter[-_]model|lora[-_]adapter|codec|vocoder)$/u.test(stem)
+  // Only a terminal, delimited token is evidence. Many full models use a
+  // LoRA training name, including explicitly merged weights in either order.
+  if (/(?:^|[._ -])(?:merged|full)[._ -]lora$/u.test(stem)) return false;
+  return /(?:^|[._ -])(?:lora|adapter(?:[._ -]model)?|codec|vocoder)$/u.test(stem)
     || /^(?:wavtokenizer|encodec)(?:[-_.]|$)/u.test(stem);
 }
 

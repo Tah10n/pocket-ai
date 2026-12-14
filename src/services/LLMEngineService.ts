@@ -15,6 +15,7 @@ import { exactPromptTokenCache } from './ExactPromptTokenCache';
 import { getCompanionBindingIdentity } from '../utils/modelArtifacts';
 import { PreparedLlamaRequestCache } from './PreparedLlamaRequest';
 import { admitComparisonMemory, buildComparisonNativeProfile, type ComparisonMemoryProfile } from './LLMEngineService.parallel';
+import { getAdapterGguf } from '../utils/ggufSelection';
 import { getDecisionOnlyGguf, getNativeDecisionOnlyMarker } from '../utils/modelRoles';
 import { ChatPromptSession, getReusedPromptTokens } from './ChatPromptSession';
 import { startParallelCompletion, enableParallelContext, disableParallelContext,
@@ -7617,6 +7618,9 @@ class LLMEngineService {
       if (getDecisionOnlyGguf(modelInfo)) rejectDecisionOnly();
       const ggufArchitecture = getModelInfoString(modelInfo, 'general.architecture')?.toLowerCase() ?? null;
       const ggufType = getModelInfoString(modelInfo, 'general.type')?.toLowerCase() ?? null;
+      if (getAdapterGguf(modelInfo)) {
+        throw new AppError('model_incompatible', 'An adapter requires a separate base model.');
+      }
       if (ggufType === 'mmproj' || ggufArchitecture === 'clip') {
         // mmproj/CLIP projector GGUFs need a separate multimodal lifecycle. Never load them as
         // the primary language model context.

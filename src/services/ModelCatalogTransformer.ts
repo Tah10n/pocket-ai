@@ -1,5 +1,5 @@
 import { estimateFastMemoryFit } from '../memory/estimator';
-import { isSplitGgufFileName } from '../utils/splitGguf';
+import { getAdapterGguf, hasNonStandaloneGgufSelection, isSplitGgufFileName } from '../utils/ggufSelection';
 import { filterModelRoleEvidenceForFile, getDecisionOnlyGguf, getModelFileIdentity, hasStaleModelGgufRoleEvidence, inferModelRoleEvidence, mergeModelRoleEvidence, withoutModelGgufRoleMetadata } from '../utils/modelRoles';
 import {
   LifecycleStatus,
@@ -793,10 +793,18 @@ function createTreeProbeCandidate(
   };
 }
 
-function isSplitPrimaryEntry(entry: HuggingFaceSibling | HuggingFaceTreeEntry): boolean {
+function makesSummaryAmbiguous(entry: HuggingFaceSibling | HuggingFaceTreeEntry): boolean {
   const name = getFileName(entry);
-  return isSplitGgufFileName(name) && !isProjectorFileName(name)
-    && !isMtpDraftCompanionFileName(name) && !isManagedCompanionFileName(name);
+  return isManagedCompanionFileName(name)
+    || (isSplitGgufFileName(name) && !isProjectorFileName(name) && !isMtpDraftCompanionFileName(name));
+}
+
+function getSingleFileDeclaration(item: HuggingFaceModelSummary) {
+  const adapter = getAdapterGguf(item.gguf);
+  if (adapter && item.siblings?.filter(entry => /\.gguf$/iu.test(getFileName(entry).trim())).length === 1) {
+    return adapter;
+  }
+  return getDecisionOnlyGguf(item.gguf);
 }
 
 function hasOnlyCompanionsOrSplitParts(
@@ -872,11 +880,11 @@ export function transformHFResponse(
     }
 
     const selectedEntrySize = getFileSize(ggufSibling);
-    const hasSplitFiles = siblings.some(isSplitPrimaryEntry);
-    const size = selectedEntrySize ?? (hasSplitFiles ? null : item.gguf?.total ?? null);
+    const ambiguousSummary = siblings.some(makesSummaryAmbiguous);
+    const size = selectedEntrySize ?? (ambiguousSummary ? null : item.gguf?.total ?? null);
     const metadataTrust = typeof selectedEntrySize === 'number' && Number.isFinite(selectedEntrySize) && selectedEntrySize > 0
       ? 'trusted_remote' as const
-      : !hasSplitFiles && typeof item.gguf?.total === 'number' && Number.isFinite(item.gguf.total) && item.gguf.total > 0
+      : !ambiguousSummary && typeof item.gguf?.total === 'number' && Number.isFinite(item.gguf.total) && item.gguf.total > 0
         ? 'inferred' as const
         : undefined;
     const maxContextTokens = resolveSummaryMaxContextTokens(item);
@@ -887,7 +895,7 @@ export function transformHFResponse(
     ]);
     const gguf = {
       // A repository summary does not identify a particular file in a mixed repository.
-      ...(rankedGgufSiblings.length === 1 && !hasSplitFiles ? getDecisionOnlyGguf(item.gguf) : undefined),
+      ...(rankedGgufSiblings.length === 1 && !ambiguousSummary ? getSingleFileDeclaration(item) : undefined),
       ...(typeof size === 'number' && Number.isFinite(size) && size > 0 ? { totalBytes: Math.round(size) } : {}),
       ...(typeof item.gguf?.context_length === 'number' && Number.isFinite(item.gguf.context_length) && item.gguf.context_length > 0
         ? { contextLengthTokens: Math.round(item.gguf.context_length) }
@@ -1021,8 +1029,8 @@ export function buildModelMetadataFromPayload(
     hfRevision,
   });
   const rankedGgufSiblings = rankCatalogGgufEntries(siblings);
-  const hasSplitFiles = siblings.some(isSplitPrimaryEntry);
-  if (!rankedGgufSiblings.length && hasSplitFiles && hasOnlyCompanionsOrSplitParts(siblings)
+  const ambiguousSummary = siblings.some(makesSummaryAmbiguous);
+  if (!rankedGgufSiblings.length && ambiguousSummary && hasOnlyCompanionsOrSplitParts(siblings)
     && !fallbackModel.localPath && fallbackModel.lifecycleStatus === LifecycleStatus.AVAILABLE) {
     // A stale detail snapshot must not reintroduce a file the repository no longer offers.
     return normalizePersistedModelMetadata({
@@ -1093,14 +1101,17 @@ export function buildModelMetadataFromPayload(
     }
     : {});
   const shouldPreserveFallbackVerifiedLocal = fallbackShaCompatibility.canUseLocalVerifiedMetadata;
-  const canUseFallbackVerifiedDerivedMetadata = !fallbackShaCompatibility.shouldResetLocalDownloadState
+  const replacingCompanion = selectedEntryFileName !== undefined
+    && selectedEntryFileName !== fallbackModel.resolvedFileName && hasNonStandaloneGgufSelection(fallbackModel);
+  const canUseFallbackVerifiedDerivedMetadata = !replacingCompanion
+    && !fallbackShaCompatibility.shouldResetLocalDownloadState
     && (fallbackModel.metadataTrust !== 'verified_local' || shouldPreserveFallbackVerifiedLocal);
   const localDownloadStatePatch = getCompatibleLocalDownloadStatePatch(fallbackModel, fallbackShaCompatibility);
   const fallbackMetadataTrust = canUseFallbackVerifiedDerivedMetadata
     ? fallbackModel.metadataTrust
     : undefined;
   const resolvedFileName = selectedEntryFileName ?? fallbackModel.resolvedFileName;
-  const remotePayloadSize = selectedEntrySize ?? (hasSplitFiles ? undefined : payload.gguf?.total);
+  const remotePayloadSize = selectedEntrySize ?? (ambiguousSummary ? undefined : payload.gguf?.total);
   const size = shouldPreserveFallbackVerifiedLocal
     ? fallbackModel.size ?? remotePayloadSize ?? null
     : remotePayloadSize ?? (canUseFallbackVerifiedDerivedMetadata ? fallbackModel.size : null);
@@ -1122,7 +1133,7 @@ export function buildModelMetadataFromPayload(
     ? 'verified_local' as const
     : typeof selectedEntrySize === 'number' && Number.isFinite(selectedEntrySize) && selectedEntrySize > 0
       ? 'trusted_remote' as const
-      : !hasSplitFiles && typeof payload.gguf?.total === 'number' && Number.isFinite(payload.gguf.total) && payload.gguf.total > 0
+      : !ambiguousSummary && typeof payload.gguf?.total === 'number' && Number.isFinite(payload.gguf.total) && payload.gguf.total > 0
         ? 'inferred' as const
         : fallbackMetadataTrust;
   const slidingWindowTokens = resolveLargestContextTokenValue([
@@ -1131,7 +1142,7 @@ export function buildModelMetadataFromPayload(
     payload.config?.text_config?.sliding_window,
   ]);
   const ggufFromPayload = {
-    ...(rankedGgufSiblings.length === 1 && !hasSplitFiles ? getDecisionOnlyGguf(payload.gguf) : undefined),
+    ...(rankedGgufSiblings.length === 1 && !ambiguousSummary ? getSingleFileDeclaration(payload) : undefined),
     ...(typeof size === 'number' && Number.isFinite(size) && size > 0 ? { totalBytes: Math.round(size) } : {}),
     ...(typeof payload.gguf?.context_length === 'number' && Number.isFinite(payload.gguf.context_length) && payload.gguf.context_length > 0
       ? { contextLengthTokens: Math.round(payload.gguf.context_length) }

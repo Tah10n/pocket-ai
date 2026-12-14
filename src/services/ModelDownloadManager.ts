@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as RNFS from 'react-native-fs';
 import { useDownloadStore } from '../store/downloadStore';
-import { hasSplitGgufSelection, isSplitGgufDownloadUrl, isSplitGgufFileName } from '../utils/splitGguf';
+import { hasNonStandaloneGgufSelection, isSplitGgufDownloadUrl, isSplitGgufFileName } from '../utils/ggufSelection';
 import {
   ModelAccessState,
   type ModelMemoryFitConfidence,
@@ -1431,7 +1431,7 @@ export class ModelDownloadManager {
       }
 
       if ((model.requiresTreeProbe && !model.resolvedFileName)
-        || hasSplitGgufSelection(model)
+        || hasNonStandaloneGgufSelection(model)
         || isSplitGgufFileName(selectedProjector?.fileName)
         || isSplitGgufDownloadUrl(selectedProjector?.downloadUrl)
         || isSplitGgufFileName(selectedSpeculativeDraft?.remoteFileName)

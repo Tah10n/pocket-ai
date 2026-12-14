@@ -9957,6 +9957,17 @@ describe('LLMEngineService', () => {
     expect(updateSettings).toHaveBeenCalledWith({ activeModelId: 'test/model' });
   });
 
+  it.each([{ 'general.type': 'adapter' }, { 'adapter.type': 'LoRA' }])(
+    'rejects renamed adapters as primary models before native initialization (%#)', async metadata => {
+      (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValueOnce({
+        'general.architecture': 'llama', ...metadata,
+      });
+
+      await expect(llmEngineService.load('test/model', { forceReload: true }))
+        .rejects.toMatchObject({ code: 'model_incompatible' });
+      expect(llamaRn.initLlama).not.toHaveBeenCalled();
+    });
+
   it('rejects mmproj / CLIP projector GGUF files before initializing the engine', async () => {
     (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValueOnce({
       'general.type': 'mmproj',

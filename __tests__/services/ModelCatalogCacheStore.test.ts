@@ -6,6 +6,7 @@ import {
   type ModelMetadata,
 } from '../../src/types/models';
 import { createStorage } from '../../src/services/storage';
+import { getChatCatalogModel } from '../../src/utils/chatCatalog';
 import {
   MODEL_CATALOG_CACHE_MAX_PAYLOAD_BYTES,
   MODEL_CATALOG_CACHE_PERSISTED_VERSION,
@@ -1118,6 +1119,21 @@ describe('ModelCatalogCacheStore', () => {
     expect(raw).toContain('org/small-cache-model');
     expect(raw).not.toContain('org/oversized-cache-model');
     expect(store.getSearch(largeScope, 1000)?.models[0]?.id).toBe('org/oversized-cache-model');
+  });
+
+  it('retains remote adapter declarations for generic names across cold search and snapshot reads', () => {
+    const model = buildModel({
+      id: 'org/neutral', resolvedFileName: 'weights.gguf', size: 110_000_000,
+      downloadUrl: 'https://huggingface.co/org/neutral/resolve/main/weights.gguf',
+      lifecycleStatus: LifecycleStatus.AVAILABLE,
+      gguf: { 'adapter.type': 'lora', 'adapter.description': 'discard this' },
+    });
+    expect(getChatCatalogModel(model)).toBeUndefined();
+    for (const cached of roundTripAnonymousModel(model)) {
+      expect(cached.gguf?.['adapter.type']).toBe('lora');
+      expect(cached.gguf?.['adapter.description']).toBeUndefined();
+      expect(getChatCatalogModel(cached)).toBeUndefined();
+    }
   });
 
   it('persists a compact GGUF digest instead of raw tokenizer metadata', () => {

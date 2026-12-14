@@ -5945,7 +5945,11 @@ describe('ModelDownloadManager Basic', () => {
     { resolvedFileName: 'nested/flash-00001-of-00004.gguf' },
     { resolvedFileName: 'whole.gguf', downloadUrl: 'https://cdn.example/flash%2D00004-of-00004%2Egguf?download=1' },
     { resolvedFileName: undefined, downloadUrl: 'https://example.org/flash-00002-of-00004.gguf' },
-  ])('rejects direct single-part downloads before creating a transfer (%#)', async overrides => {
+    { resolvedFileName: 'variant/Base-Repair-LoRA.gguf' },
+    { resolvedFileName: 'whole.gguf', downloadUrl: 'https://cdn.example/Base%2DLoRA%2Egguf?raw=1' },
+    { resolvedFileName: undefined, activeVariantId: 'Base-LoRA.gguf' },
+    { resolvedFileName: 'generic.gguf', gguf: { 'general.type': 'adapter' } },
+  ])('rejects direct downloads of shards or adapters as primary files before creating a transfer (%#)', async overrides => {
     useDownloadStore.setState({ queue: [], activeDownloadId: null });
     await expect(runDownloadModel({ ...overrides, allowUnknownSizeDownload: true }))
       .rejects.toThrow('MODEL_METADATA_UNAVAILABLE');

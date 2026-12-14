@@ -15,7 +15,7 @@ import {
   isMtpGgufFileName,
 } from '../utils/modelSpeculativeDecoding';
 import { normalizeSha256Digest } from '../utils/sha256';
-import { hasSplitGgufSelection, isSplitGgufFileName } from '../utils/splitGguf';
+import { hasNonStandaloneGgufSelection, isSplitGgufFileName } from '../utils/ggufSelection';
 
 export { isProjectorFileName } from '../utils/modelProjectors';
 
@@ -132,8 +132,7 @@ export function isCatalogSummarySupported(item: HuggingFaceModelSummary): boolea
 }
 
 export function isCatalogModelSupported(model: ModelMetadata): boolean {
-  if (hasSplitGgufSelection(model)) return false;
-  if (model.resolvedFileName && isManagedCompanionFileName(model.resolvedFileName)) return false;
+  if (hasNonStandaloneGgufSelection(model)) return false;
   return !hasUnsupportedCatalogSignals({
     identifiers: [model.id, model.name, model.resolvedFileName, model.activeVariantId],
     tags: model.tags,
@@ -217,7 +216,7 @@ export function selectPreferredGgufEntry<T extends HuggingFaceSibling | HuggingF
 }
 
 export function isPreferredQuantFileName(fileName: string): boolean {
-  if (isSplitGgufFileName(fileName)) return false;
+  if (!isSupportedGgufFileName(fileName)) return false;
   const label = resolveQuantizationLabel(fileName);
   return label !== null && getDefaultQuantizationRank(label) <= DEFAULT_TREE_STOP_MAX_RANK;
 }
@@ -440,6 +439,7 @@ export function isMtpDraftCompanionEntry<T extends HuggingFaceSibling | HuggingF
       !candidateFileName.toLowerCase().endsWith('.gguf')
       || isSplitGgufFileName(candidateFileName)
       || isProjectorFileName(candidateFileName)
+      || isManagedCompanionFileName(candidateFileName)
       || isMtpGgufFileName(candidateFileName)
     ) {
       return [];

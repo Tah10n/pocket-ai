@@ -12,6 +12,7 @@ import type {
   ModelInputCapabilitySnapshot,
   NativeInputModality,
 } from '../types/modelInputCapabilities';
+import { getAdapterGguf } from '../utils/ggufSelection';
 import { getDecisionOnlyGguf } from '../utils/modelRoles';
 import type { ProjectorArtifact, ProjectorMatchStatus, VisionCapabilitySource } from '../types/multimodal';
 import {
@@ -187,7 +188,7 @@ function compactPersistedGgufMetadata(
     }
   });
 
-  if (keepRemoteDeclaration) Object.assign(compact, getDecisionOnlyGguf(gguf));
+  if (keepRemoteDeclaration) Object.assign(compact, getDecisionOnlyGguf(gguf), getAdapterGguf(gguf));
   return Object.keys(compact).length > 0 ? compact : undefined;
 }
 

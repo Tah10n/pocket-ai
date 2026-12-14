@@ -5,7 +5,7 @@ import type { ModelGgufMetadata, ModelMetadata } from '../types/models';
 import { resolveActiveModelVariant } from './activeModelVariant';
 import { resolveHuggingFaceResolveIdentity } from './huggingFaceUrls';
 import { normalizeSha256Digest } from './sha256';
-import { isManagedCompanionFileName } from './modelProjectors';
+import { hasNonStandaloneGgufSelection } from './ggufSelection';
 
 export const MODEL_ROLES: readonly ModelRole[] = ['chat', 'embedding', 'reranker', 'tts'];
 const sources = new Set<ModelRoleEvidence['source']>([
@@ -194,7 +194,8 @@ function nameRole(value: string): Exclude<ModelRole, 'chat'> | undefined {
 export function withoutModelGgufRoleMetadata(gguf: ModelGgufMetadata | undefined): ModelGgufMetadata | undefined {
   if (!gguf) return undefined;
   return Object.fromEntries(Object.entries(gguf).filter(([key, value]) => (
-    key !== 'general.task' && key !== 'general.finetune' && !key.endsWith('.pooling_type') && !key.endsWith('.decision.type')
+    key !== 'general.type' && !key.startsWith('adapter.')
+    && key !== 'general.task' && key !== 'general.finetune' && !key.endsWith('.pooling_type') && !key.endsWith('.decision.type')
     && !((key === 'architecture' || key === 'general.architecture')
       && typeof value === 'string' && (nameRole(value) || getResourceArchitectureHint(value)))
   )));
@@ -273,7 +274,7 @@ export function isChatModelEligibleWithEvidence(
   evidence: readonly ModelRoleEvidence[],
 ): boolean {
   if (isDecisionOnlyModel(model) || model.artifactRole === 'projector_companion') return false;
-  if (model.resolvedFileName && isManagedCompanionFileName(model.resolvedFileName)) return false;
+  if (hasNonStandaloneGgufSelection(model)) return false;
   if (evidence.some((entry) => entry.role === 'chat' && entry.confidence === 'declared')) return true;
   return !evidence.some((entry) => entry.role !== 'chat' && entry.confidence === 'declared');
 }

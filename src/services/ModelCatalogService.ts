@@ -67,7 +67,7 @@ import {
   HF_BASE_URL,
 } from '../utils/huggingFaceUrls';
 import { applyDefaultCatalogModelVariantSelection, applyModelVariantSelectionIfAvailable } from '../utils/modelVariants';
-import { hasSplitGgufSelection, isSplitGgufFileName } from '../utils/splitGguf';
+import { hasSplitOrManagedGgufSelection, isSplitOrManagedGgufFileName } from '../utils/ggufSelection';
 import { resolveActiveModelVariant } from '../utils/activeModelVariant';
 import { dedupeModelVariantsByIdentity } from '../utils/modelVariantIdentity';
 import {
@@ -1242,15 +1242,16 @@ export class ModelCatalogService {
     model: ModelMetadata,
     fallbackModel?: ModelMetadata,
   ): ModelMetadata {
-    if (model.variants?.some(variant => isSplitGgufFileName(variant.fileName))) {
+    if (model.variants?.some(variant => isSplitOrManagedGgufFileName(variant.fileName))) {
       model = normalizePersistedModelMetadata(model);
     }
-    if (hasSplitGgufSelection(model)
+    const rejectedSelection = hasSplitOrManagedGgufSelection(model);
+    if (rejectedSelection && (model.localPath || model.lifecycleStatus !== LifecycleStatus.AVAILABLE)) return model;
+    if (rejectedSelection
       && !this.isSupportedResolvedCatalogFileName(model.resolvedFileName)
       && !this.isSupportedResolvedCatalogFileName(fallbackModel?.resolvedFileName)) {
       // Preserve registry ownership of installed files. A cached remote choice
       // can switch only to a real standalone sibling, never a fabricated path.
-      if (model.localPath || model.lifecycleStatus !== LifecycleStatus.AVAILABLE) return model;
       return applyDefaultCatalogModelVariantSelection(model);
     }
     const resolvedFileName = model.resolvedFileName?.trim();

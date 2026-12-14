@@ -162,9 +162,26 @@ between the chat's adapter snapshot and the model default. Other chats, other mo
 and old message snapshots remain unchanged. A partial programmatic update preserves
 untouched fields; an explicit `undefined` clears an optional override. Failed or
 cancelled reloads do not persist the replacement.
+
 ### LoRA profiles
 
-The existing Resources card selects one or more installed `lora_adapter` artifacts and individual scales (-16..16, including 0), then explicitly applies or removes them. Selection, local download and native-confirmed application are separate states. No editor accepts filesystem paths. Resolver checks exact base/variant and artifact identities, managed paths, size, GGUF header, SHA-256 and architecture/adapter metadata; native loading remains the final tensor compatibility check.
+Open the base model in **Models** and expand **LoRA adapters and model files**.
+A model with several roles shows these controls alongside its other resources.
+
+1. Enter the direct HTTPS download link to a single GGUF adapter and the exact
+   file size in bytes. Include the SHA-256 digest when available. The form
+   accepts remote download links only.
+2. Choose **Bind LoRA adapter**. Download the base model if needed, then use
+   **Prepare / retry** for the adapter.
+3. Load the base model. Choose **Select for application** for each prepared
+   adapter, set each scale between −16 and 16 (including zero), and choose
+   **Apply selection**. Check the list of confirmed loaded adapters.
+4. Use **Remove all adapters** to return to the base model.
+
+Binding, downloading and applying an adapter are separate steps. Pocket AI
+checks the base model and variant, file identity and location, size, GGUF
+header, SHA-256 and architecture metadata. Native loading checks the actual
+tensor compatibility.
 
 Live changes call `applyLoraAdapters`, `removeLoraAdapters` and `getLoadedLoraAdapters` under the context lifecycle lease. Only verified readback followed by cache invalidation commits the effective list. A settled partial failure reloads the previous confirmed profile; a timeout retains original and uncertain paths until native settlement and confirmed release. Applied files cannot be removed even when registry selection has changed. Independent files remain removable when lifecycle ownership permits it.
 

@@ -1,13 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Keyboard } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Box } from '../ui/box';
 import { Text } from '../ui/text';
 import { Button, ButtonText } from '../ui/button';
 import { Input, InputField } from '../ui/input';
 import { ScreenCard } from '../ui/ScreenShell';
+import { MaterialSymbols } from '../ui/MaterialSymbols';
+import { Pressable } from '../ui/pressable';
 import type { ModelArtifactKind, ModelMetadata } from '../../types/models';
 import { LifecycleStatus } from '../../types/models';
 import { normalizeSha256Digest } from '../../utils/sha256';
+import { isSplitGgufFileName } from '../../utils/ggufSelection';
+import { resolveRemoteFilePathFromDownloadUrl } from '../../utils/huggingFaceUrls';
 import { MODEL_ROLES, getModelFileIdentity, getModelRoleEvidence } from '../../utils/modelRoles';
 import { getModelDiscovery } from '../../utils/modelDiscovery';
 import {
@@ -22,6 +27,14 @@ import { AuxiliaryModelError, checkAuxiliaryModel, getAuxiliarySelection, select
 import { useDownloadStore } from '../../store/downloadStore';
 import { ttsService } from '../../services/TtsService';
 import { TtsError } from '../../types/tts';
+
+function bindingProblem(url: string, size: string, sha256: string) {
+  const path = /^https:\/\//iu.test(url) && !url.includes('#') ? resolveRemoteFilePathFromDownloadUrl(url) : null;
+  if (!path?.toLowerCase().endsWith('.gguf') || isSplitGgufFileName(path)) return 'invalidUrl';
+  if (!/^\d+$/u.test(size) || !Number.isSafeInteger(Number(size)) || Number(size) < 1) return 'invalidSize';
+  if (sha256 && !normalizeSha256Digest(sha256)) return 'invalidSha';
+  return undefined;
+}
 
 export function ModelResourcesSection({ model }: { model: ModelMetadata }) {
   const { chat, roles } = getModelDiscovery(model);
@@ -40,6 +53,7 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
   const [settings, setSettings] = useState(getSettings);
   const [messageKey, setMessageKey] = useState<string>();
   const [editingCodec, setEditingCodec] = useState(false);
+  const [filesExpanded, setFilesExpanded] = useState<boolean>();
   const [checkingAuxiliary, setChecking] = useState(false);
   const [loraBusy, setLoraBusy] = useState(false);
   const [checkingTtsFiles, setCheckingTtsFiles] = useState(false);
@@ -47,6 +61,7 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
   const checking = checkingAuxiliary || loraBusy || checkingTtsFiles;
   const [url, setUrl] = useState('');
   const [sha256, setSha256] = useState('');
+  const [problem, setProblem] = useState<ReturnType<typeof bindingProblem>>();
   const [size, setSize] = useState('');
   const abort = useRef<AbortController | null>(null);
   const queued = useDownloadStore((state) => state.queue.find((entry) => entry.id === model.id));
@@ -74,6 +89,9 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
   const voiceReady = baseReady && selectedFiles.some(artifact =>
     artifact.kind === 'tts_codec' && artifact.installState === 'installed' && artifact.localPath);
   const compactVoice = !canChat && voiceReady && !settings.showAdvancedInferenceControls;
+  const compactChat = canChat && !canBindCodec && resourceRoles.length === 0;
+  const keepVisible = checking || Boolean(companionQueued);
+  const expanded = !compactChat || keepVisible || filesExpanded === true;
   const needsFileRepair = messageKey === 'tts.errors.integrity_failed' || messageKey === 'tts.errors.files_missing';
 
   const runAction = async (action: () => unknown | Promise<unknown>) => {
@@ -104,20 +122,32 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
   useEffect(() => () => {
     if (ttsFileCheck.current) void ttsService.cancelAndClear().catch(() => undefined); // Service persists cleanup errors.
   }, []);
-  const bind = (kind: 'tts_codec' | 'lora_adapter') => runAction(() => {
-    if (!size || !Number.isFinite(Number(size)) || Number(size) <= 0) throw new Error('invalid_size');
-    const latest = resolveModelForResourceEdit(model);
-    registry.updateModel(bindManagedCompanion(latest, {
-      kind, downloadUrl: url.trim(), ...(size ? { sizeBytes: Number(size) } : {}),
-      ...(sha256.trim() ? { sha256: sha256.trim() } : {}),
-    }));
-    setUrl(''); setSha256(''); setSize('');
-  });
+  // Keep a form opened by download progress visible if the user starts editing.
+  const keepFormOpen = () => { if (compactChat) setFilesExpanded(true); };
+  const editField = (update: (text: string) => void) => (text: string) => {
+    setProblem(undefined);
+    update(text);
+  };
+  const bind = (kind: 'tts_codec' | 'lora_adapter') => {
+    const invalid = bindingProblem(url.trim(), size.trim(), sha256.trim());
+    setProblem(invalid);
+    if (invalid) {
+      Keyboard.dismiss();
+      return;
+    }
+    return runAction(() => {
+      const latest = resolveModelForResourceEdit(model);
+      registry.updateModel(bindManagedCompanion(latest, {
+        kind, downloadUrl: url.trim(), sizeBytes: Number(size),
+        ...(sha256.trim() ? { sha256: sha256.trim() } : {}),
+      }));
+      setUrl(''); setSha256(''); setSize('');
+    });
+  };
 
-  return (
-    <ScreenCard testID="model-resources-section" className="gap-3">
-      <Text colorRole="primary" className="text-lg font-semibold">{t('resources.title')}</Text>
-      {canChat || settings.showAdvancedInferenceControls || !resourceRoles.length ? <>
+  const controls = (
+    <>
+      {settings.showAdvancedInferenceControls || (!compactChat && !resourceRoles.length) ? <>
         <Text colorRole="secondary">{t('resources.separation')}</Text>
         {evidence.length ? evidence.map((entry, index) => (
           <Text colorRole="primary" key={`${entry.role}-${entry.source}-${index}`}>
@@ -165,7 +195,7 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
         <ModelLoraControls model={model}
           disabled={checking || Boolean(queued)} onBusyChange={setLoraBusy} />
       ) : null}
-      {canChat || canBindCodec || artifacts.length > 0 ? <>
+      {canBindCodec || artifacts.length > 0 ? <>
         <Text colorRole="primary" className="font-semibold">{t('resources.companions')}</Text>
         {canChat && canBindCodec ? <Text colorRole="secondary">{t('resources.companionScope')}</Text> : null}
         {(canChat || canBindCodec) && diskPlan.selectedDownloadBytes !== 0 ? (
@@ -208,10 +238,23 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
         </Button>
       ) : null}
       {canChat || (canBindCodec && (!compactVoice || editingCodec)) ? <>
-        <Text colorRole="secondary">{t('resources.bindDescription')}</Text>
-        <Input><InputField value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} accessibilityLabel={t('resources.url')} placeholder={t('resources.url')} /></Input>
-        <Input><InputField value={size} onChangeText={setSize} keyboardType="numeric" accessibilityLabel={t('resources.size')} placeholder={t('resources.size')} /></Input>
-        <Input><InputField value={sha256} onChangeText={setSha256} autoCapitalize="none" autoCorrect={false} accessibilityLabel={t('resources.sha')} placeholder={t('resources.sha')} /></Input>
+        <Text colorRole="secondary" className="text-sm">{t('resources.bindDescription')}</Text>
+        <Box className="gap-1">
+          <Text colorRole="primary" className="text-sm font-medium">{t('resources.url')}</Text>
+          <Input><InputField value={url} onFocus={keepFormOpen} onChangeText={editField(setUrl)} autoCapitalize="none" autoCorrect={false}
+            keyboardType="url" accessibilityLabel={t('resources.url')} placeholder="https://…" /></Input>
+          {problem === 'invalidUrl' ? <Text colorRole="danger" accessibilityRole="alert" className="text-sm">{t('resources.invalidUrl')}</Text> : null}
+        </Box>
+        <Box className="gap-1">
+          <Text colorRole="primary" className="text-sm font-medium">{t('resources.size')}</Text>
+          <Input><InputField value={size} onFocus={keepFormOpen} onChangeText={editField(setSize)} keyboardType="numeric" accessibilityLabel={t('resources.size')} /></Input>
+          {problem === 'invalidSize' ? <Text colorRole="danger" accessibilityRole="alert" className="text-sm">{t('resources.invalidSize')}</Text> : null}
+        </Box>
+        <Box className="gap-1">
+          <Text colorRole="primary" className="text-sm font-medium">{t('resources.sha')}</Text>
+          <Input><InputField value={sha256} onFocus={keepFormOpen} onChangeText={editField(setSha256)} autoCapitalize="none" autoCorrect={false} accessibilityLabel={t('resources.sha')} /></Input>
+          {problem === 'invalidSha' ? <Text colorRole="danger" accessibilityRole="alert" className="text-sm">{t('resources.invalidSha')}</Text> : null}
+        </Box>
         <Box className="flex-row flex-wrap gap-2">
           {canBindCodec ? <Button size="sm" action="secondary" disabled={!url || !size || checking || Boolean(queued)} onPress={() => void bind('tts_codec')}><ButtonText>{t('resources.bindCodec')}</ButtonText></Button> : null}
           {canChat ? <Button size="sm" action="secondary" disabled={!url || !size || checking || Boolean(queued)} onPress={() => void bind('lora_adapter')}><ButtonText>{t('resources.bindLora')}</ButtonText></Button> : null}
@@ -224,6 +267,47 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
           registry.updateModel({ ...current, roleEvidence: [...(current.roleEvidence ?? []), { role, source: 'manual', confidence: 'inferred' }] });
         })}><ButtonText>{t(`resources.roles.${role}`)}</ButtonText></Button>)}</Box>
       </Box> : null}
+    </>
+  );
+
+  if (!compactChat) {
+    return (
+      <ScreenCard testID="model-resources-section" className="gap-3">
+        <Text colorRole="primary" className="text-lg font-semibold">{t('resources.title')}</Text>
+        {controls}
+      </ScreenCard>
+    );
+  }
+
+  return (
+    <ScreenCard testID="model-resources-section" padding="compact">
+      <Pressable
+        testID="model-resources-toggle"
+        accessibilityRole="button"
+        accessibilityLabel={t('resources.chatFiles')}
+        accessibilityState={{ expanded, disabled: keepVisible }}
+        disabled={keepVisible}
+        className="min-h-12 flex-row items-center gap-3"
+        onPress={() => {
+          if (expanded) Keyboard.dismiss();
+          setFilesExpanded(!expanded);
+        }}
+      >
+        <MaterialSymbols name="extension" size={20} colorRole="accent" />
+        <Text colorRole="primary" className="flex-1 font-semibold">{t('resources.chatFiles')}</Text>
+        {!keepVisible ? <MaterialSymbols name={expanded ? 'expand-less' : 'expand-more'} colorRole="secondary" /> : null}
+      </Pressable>
+      {/* Defer native subscriptions until first use. Folding must preserve edits and adapter scales. */}
+      {expanded || filesExpanded !== undefined ? (
+        <Box
+          accessibilityElementsHidden={!expanded}
+          importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
+          style={{ display: expanded ? 'flex' : 'none' }}
+          className="gap-3 pt-2"
+        >
+          {controls}
+        </Box>
+      ) : null}
     </ScreenCard>
   );
 }

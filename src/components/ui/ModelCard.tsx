@@ -7,6 +7,7 @@ import { Text, composeTextRole } from './text';
 import { ValueSelectorRow } from './ValueSelectorRow';
 import { ModelAccessState, type ModelMetadata } from '../../types/models';
 import { getModelDiscovery } from '../../utils/modelDiscovery';
+import { getModelDisplayTitle } from '../../utils/modelLabel';
 import type { ProjectorArtifact } from '../../types/multimodal';
 import {
   getModelAudioCapabilityBadgePresentation,
@@ -58,7 +59,7 @@ const ModelCardComponent = ({
 }: ModelCardProps) => {
   const { t, i18n } = useTranslation();
   const title = model.name || model.id;
-  const displayTitle = model.name?.replace(/-gguf$/i, '') || title;
+  const displayTitle = getModelDisplayTitle(model);
   const activeVariant = getActiveModelVariant(model);
   const fileSize = getModelDisplayFileSizeBytes(model, activeVariant);
   const displaySize = getModelDisplayArtifactSizeBytes(model, fileSize);

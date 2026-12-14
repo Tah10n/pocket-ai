@@ -564,6 +564,24 @@ describe('ModelDetailsScreen', () => {
     expect(screen.queryByText('models.ramFitYes')).toBeNull();
   });
 
+  it('opens ordinary chat details with one file identity and no setup form in the reading path', async () => {
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Llama-3.1-8B-Instruct')).toBeTruthy();
+    expect(screen.getAllByText('org/model')).toHaveLength(1);
+    expect(screen.getByText('A compact GGUF model.')).toBeTruthy();
+    expect(screen.queryByText('resources.bindLora')).toBeNull();
+    expect(screen.queryByTestId('model-lora-controls')).toBeNull();
+    const toggle = screen.getByTestId('model-resources-toggle');
+    expect(toggle.props.accessibilityState.expanded).toBe(false);
+    fireEvent.press(toggle);
+    expect(toggle.props.accessibilityState.expanded).toBe(true);
+    expect(screen.getByText('resources.bindLora')).toBeTruthy();
+    expect(screen.queryByText('resources.unknown')).toBeNull();
+    fireEvent.press(toggle);
+    expect(screen.queryByText('resources.bindLora')).toBeNull();
+  });
+
   it('uses the shared compact rhythm for the details content', async () => {
     render(<ModelDetailsScreen />);
 

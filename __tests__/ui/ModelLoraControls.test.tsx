@@ -52,6 +52,15 @@ describe('ModelLoraControls', () => {
     mockEngineState = { status: EngineStatus.READY, activeModelId: model.id, loadProgress: 1 };
     mockProfile = defaultProfile();
   });
+  it('omits empty adapter actions but keeps an applied profile removable without the file list', () => {
+    const empty = { ...model, artifacts: [] };
+    const view = render(<ModelLoraControls model={empty} onBusyChange={jest.fn()} />);
+    expect(view.queryByTestId('model-lora-controls')).toBeNull();
+    mockProfile = { ...defaultProfile(), loraAdapters: [profileAdapter('first', 1)] };
+    view.rerender(<ModelLoraControls model={empty} onBusyChange={jest.fn()} />);
+    expect(view.getByTestId('lora-remove-all')).toBeEnabled();
+  });
+
   it('selects multiple prepared adapters and applies zero scale only on explicit action', async () => {
     const onBusy = jest.fn();
     const pending = deferred<LoraProfileAdapter[]>();

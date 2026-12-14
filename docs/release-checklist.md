@@ -339,6 +339,8 @@ part of the production app surface.
 - Save a valid Hugging Face token and confirm a newly accessible gated model leaves the locked state without restarting the app.
 - Save an invalid or insufficient Hugging Face token and confirm the affected model shows `Access denied` with a recovery path.
 - Open model details from a catalog card and confirm description, tags, popularity metrics, and the `Open on HF` action render without breaking list navigation.
+- On an ordinary chat model, open **LoRA adapters and model files**. Check the direct link, file size and checksum errors. Confirm that closing and reopening the panel preserves a draft and changing variants clears it.
+- Verify the pause and cancel actions during an adapter download. Start filling in the next file and make sure the form stays open when the first download finishes.
 - Open the variant picker from model details and confirm the selected variant matches the catalog card, including file name, size, and RAM-fit status.
 - Change the Hugging Face token state, then reopen a gated or private model from the catalog and confirm the card plus detail screen agree on `Locked`, `Access denied`, or authorized access instead of showing stale access labels.
 - Download the selected GGUF variant and wait for verification to finish.

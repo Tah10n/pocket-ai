@@ -38,6 +38,7 @@ import {
 } from '@/utils/modelCapabilities';
 import { getVariantMemoryBadgePresentation } from '@/utils/modelMemoryBadgePresentation';
 import { isChatCatalogModel } from '@/utils/modelDiscovery';
+import { getModelDisplayTitle } from '@/utils/modelLabel';
 import {
   formatModelFileSize,
   formatModelSizeBreakdown,
@@ -227,7 +228,7 @@ export function ModelDetailsScreen() {
       >
         <HeaderBar
           title={t('models.detailTitle')}
-          subtitle={displayModel?.id ?? modelId}
+          subtitle={displayModel ? undefined : modelId}
           onBack={handleBack}
           backAccessibilityLabel={t('chat.headerBackAccessibilityLabel')}
         />
@@ -253,7 +254,7 @@ export function ModelDetailsScreen() {
           </ScreenContent>
         ) : null}
 
-        <ScrollView className="flex-1">
+        <ScrollView className="flex-1" keyboardShouldPersistTaps="handled">
           <ScreenContent
             testID="model-details-content"
             className="flex-1"
@@ -313,7 +314,7 @@ export function ModelDetailsScreen() {
                       ) : null}
                     </>
                   )}
-                  title={displayModel.name}
+                  title={getModelDisplayTitle(displayModel)}
                   modelId={displayModel.id}
                   actions={(
                     <ModelLifecycleActionRow
@@ -373,7 +374,7 @@ export function ModelDetailsScreen() {
                   }
                 />
 
-                <ModelResourcesSection model={displayModel} />
+                {!canChat ? <ModelResourcesSection model={displayModel} /> : null}
                 <Box className="flex-row flex-wrap gap-2.5">
                   {heroMetrics.map((item) => (
                     <DetailValueCard
@@ -386,12 +387,14 @@ export function ModelDetailsScreen() {
                   ))}
                 </Box>
 
+                {canChat ? <ModelResourcesSection model={displayModel} /> : null}
+
                 <SectionCard
                   title={t('models.descriptionLabel')}
                   iconName="description"
                   tone="info"
                 >
-                  <Text colorRole="secondary" className="text-sm leading-6  ">
+                  <Text colorRole="secondary" selectable className="text-sm leading-6">
                     {modelDescription ?? t('models.descriptionUnavailable')}
                   </Text>
                 </SectionCard>

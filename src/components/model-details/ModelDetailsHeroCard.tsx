@@ -1,7 +1,7 @@
 import React from 'react';
 import { Box } from '../ui/box';
 import { Text, composeTextRole } from '../ui/text';
-import { ScreenStack, ScreenSurface } from '../ui/ScreenShell';
+import { ScreenStack } from '../ui/ScreenShell';
 import { SectionCard } from './ModelDetailsPrimitives';
 
 export interface ModelDetailsHeroCardProps {
@@ -44,11 +44,9 @@ export function ModelDetailsHeroCard({
           {title}
         </Text>
 
-        <ScreenSurface material={{ role: 'control', variant: 'inline' }} shape="full" className="self-start px-3 py-1.5">
-          <Text colorRole="secondary" className={composeTextRole('chip', 'font-medium')}>
-            {modelId}
-          </Text>
-        </ScreenSurface>
+        <Text colorRole="secondary" selectable className="text-sm">
+          {modelId}
+        </Text>
 
         {variantSelector}
 

@@ -75,6 +75,10 @@ export function ModelLoraControls({ model, disabled = false, onBusyChange }: {
       onBusyChange(false);
     }
   };
+  // A profile can still be active after the corresponding file was removed.
+  if (!artifacts.length && !selection.length && !applied?.length && !busy && !message) {
+    return null;
+  }
   return <Box className="gap-3" testID="model-lora-controls">
     <Text colorRole="primary" className="font-semibold">{t('loraControls.title')}</Text>
     <Text colorRole="secondary" className="text-sm">{t('loraControls.scope')}</Text>

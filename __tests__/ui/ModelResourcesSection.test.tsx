@@ -4,6 +4,7 @@ import { ModelResourcesSection } from '../../src/components/model-details/ModelR
 import { AppError } from '../../src/services/AppError';
 import { checkAuxiliaryModel, selectAuxiliaryModel } from '../../src/services/AuxiliaryModelService';
 import { getModelDownloadManager } from '../../src/services/ModelDownloadManager';
+import { registry } from '../../src/services/LocalStorageRegistry';
 import { ttsService } from '../../src/services/TtsService';
 import type { AppSettings, AuxiliaryModelRole } from '../../src/services/SettingsStore';
 import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../src/types/models';
@@ -226,11 +227,92 @@ it.each(['embedding', 'reranker'] as const)('retains the native load check for %
   expect(ttsService.checkFiles).not.toHaveBeenCalled();
 });
 
-it.each(['file', 'role'] as const)('clears the manual binding draft on a %s change', change => {
-  const model: ModelMetadata = { ...preparedModel('tts'), id: 'org/generic', name: 'Generic',
+function chatModel(): ModelMetadata {
+  return { ...preparedModel('tts'), id: 'org/generic', name: 'Generic',
     artifacts: [], downloadUrl: 'https://example.test/chat.gguf', resolvedFileName: 'chat.gguf',
     roleEvidence: [{ role: 'chat', source: 'model_card', confidence: 'declared' }] };
+}
+
+it('keeps chat adapter controls compact and preserves an unfinished form across folding', () => {
+  const view = render(<ModelResourcesSection model={chatModel()} />);
+  const toggle = view.getByRole('button', { name: 'resources.chatFiles' });
+  expect(toggle.props.accessibilityState.expanded).toBe(false);
+  expect(view.queryByLabelText('resources.url')).toBeNull();
+  fireEvent.press(toggle);
+  const url = 'https://example.test/base-Repair-LoRA.gguf';
+  fireEvent.changeText(view.getByLabelText('resources.url'), url);
+  fireEvent.press(toggle);
+  expect(view.queryByLabelText('resources.url')).toBeNull();
+  fireEvent.press(toggle);
+  expect(view.getByLabelText('resources.url').props.value).toBe(url);
+});
+
+it('makes interrupted companion downloads actionable even on a compact chat card', async () => {
+  const model = bindManagedCompanion(chatModel(), {
+    kind: 'lora_adapter', downloadUrl: 'https://example.test/adapter.gguf', sizeBytes: 100,
+  });
+  mockQueue = [{ ...model, lifecycleStatus: LifecycleStatus.PAUSED,
+    artifacts: model.artifacts!.map(file => ({ ...file, installState: 'paused' })) }];
+  const cancelDownload = jest.fn().mockResolvedValue(undefined);
+  jest.mocked(getModelDownloadManager).mockReturnValue({ cancelDownload } as never);
   const view = render(<ModelResourcesSection model={model} />);
+  expect(view.getByTestId('model-resources-toggle').props.accessibilityState.expanded).toBe(true);
+  await act(async () => { fireEvent.press(view.getByText('models.cancel')); });
+  expect(cancelDownload).toHaveBeenCalledWith(model.id);
+});
+
+it.each(['url', 'size', 'sha'])('keeps the focused %s input on screen when a download finishes', field => {
+  const model = bindManagedCompanion(chatModel(), {
+    kind: 'lora_adapter', downloadUrl: 'https://example.test/first.gguf', sizeBytes: 100,
+  });
+  mockQueue = [{ ...model, lifecycleStatus: LifecycleStatus.DOWNLOADING,
+    artifacts: model.artifacts!.map(file => ({ ...file, installState: 'downloading' })) }];
+  const view = render(<ModelResourcesSection model={model} />);
+  fireEvent(view.getByLabelText(`resources.${field}`), 'focus');
+  mockQueue = [];
+  view.rerender(<ModelResourcesSection model={model} />);
+  expect(view.getByTestId('model-resources-toggle').props.accessibilityState.expanded).toBe(true);
+  expect(view.getByLabelText(`resources.${field}`)).toBeVisible();
+});
+
+it('explains each invalid field and waits for a valid direct link, byte count and optional checksum', async () => {
+  const view = render(<ModelResourcesSection model={chatModel()} />);
+  fireEvent.press(view.getByTestId('model-resources-toggle'));
+  const type = (field: string, value: string) => fireEvent.changeText(view.getByLabelText('resources.' + field), value);
+  const submit = async () => { await act(async () => { fireEvent.press(view.getByText('resources.bindLora')); }); };
+  type('size', '10');
+  for (const invalid of [
+    'https://huggingface.co/org/demo/blob/main/adapter.gguf', 'http://example.test/file.gguf',
+    'https://example.test/file-00001-of-00002.gguf', 'https://example.test/file.gguf#part',
+  ]) {
+    type('url', invalid);
+    await submit();
+    expect(view.getByText('resources.invalidUrl')).toBeTruthy();
+  }
+  type('url', 'https://huggingface.co/org/demo/resolve/main/adapter.gguf?download=true');
+  expect(view.queryByText('resources.invalidUrl')).toBeNull();
+  for (const invalid of ['0', '0.5', '1e3', '9007199254740992']) {
+    type('size', invalid);
+    await submit();
+    expect(view.getByText('resources.invalidSize')).toBeTruthy();
+  }
+  type('size', '1234');
+  type('sha', 'invalid');
+  await submit();
+  expect(view.getByText('resources.invalidSha')).toBeTruthy();
+  expect(registry.updateModel).not.toHaveBeenCalled();
+  type('sha', '');
+  await submit();
+  expect(view.queryByText('resources.invalidSha')).toBeNull();
+  expect(registry.updateModel).toHaveBeenCalledWith(expect.objectContaining({
+    artifacts: expect.arrayContaining([expect.objectContaining({ sizeBytes: 1234, kind: 'lora_adapter' })]),
+  }));
+});
+
+it.each(['file', 'role'] as const)('clears the manual binding draft on a %s change', change => {
+  const model = chatModel();
+  const view = render(<ModelResourcesSection model={model} />);
+  fireEvent.press(view.getByTestId('model-resources-toggle'));
   fireEvent.changeText(view.getByLabelText('resources.url'), 'https://example.test/adapter.gguf');
   fireEvent.changeText(view.getByLabelText('resources.size'), '1000');
   fireEvent.changeText(view.getByLabelText('resources.sha'), 'e'.repeat(64));
@@ -241,6 +323,10 @@ it.each(['file', 'role'] as const)('clears the manual binding draft on a %s chan
     ? { ...model, resolvedFileName: 'other.gguf', sha256: 'c'.repeat(64) }
     : { ...model, roleEvidence: [{ role: 'tts', source: 'model_card', confidence: 'declared' }] };
   view.rerender(<ModelResourcesSection model={next} />);
+  if (change === 'file') {
+    expect(view.queryByLabelText('resources.url')).toBeNull();
+    fireEvent.press(view.getByTestId('model-resources-toggle'));
+  }
   expect(view.getByText(change === 'file' ? 'resources.bindLora' : 'resources.bindCodec')).toBeDisabled();
   for (const label of ['resources.url', 'resources.size', 'resources.sha']) {
     expect(view.getByLabelText(label).props.value).toBe('');

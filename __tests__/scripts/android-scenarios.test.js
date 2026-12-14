@@ -157,6 +157,16 @@ const {
   waitForSettledAttachImageAction,
 } = require('../../scripts/android-scenarios');
 
+describe('Android runtime failure evidence', () => {
+  it.each(['runtime-stage3', 'runtime-inference-lifecycle', 'runtime-local-tools'])(
+    'does not photograph the launcher after %s has stopped the isolated app', id => {
+      const captureScreenshot = jest.fn();
+      expect(captureFailedScenarioEvidence({ scenario: { id }, context: { captureScreenshot } })).toEqual({ screenshotPath: null });
+      expect(captureScreenshot).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe('chat keyboard geometry on the primary Android display', () => {
   const app = 'com.example.qa';
   const focus = 'Display: mDisplayId=0\n  init=1080x2400 cur=1080x2400\nmCurrentFocus=Window{123 u0 com.example.qa/.MainActivity}\n';

@@ -48,6 +48,14 @@ describe('Stage 3 native evidence boundary', () => {
     Object.assign(evidence.steps[2], patch);
     expect(() => validateStage3Evidence(evidence)).toThrow(/isolation/);
   });
+  it('keeps only known boolean termination flags on a failed cold replay', () => {
+    const evidence = fixture();
+    Object.assign(evidence.steps[2], { status: 'failed', coldStoppedEos: true, coldStoppedLimit: false,
+      coldInterrupted: 'PRIVATE', coldContextFull: false, coldTruncated: false, coldAnswer: 'PRIVATE' });
+    const step = sanitizeStage3Evidence(evidence).steps[2];
+    expect(step).toMatchObject({ coldStoppedEos: true, coldStoppedLimit: false, coldContextFull: false, coldTruncated: false });
+    expect(JSON.stringify(step)).not.toContain('PRIVATE');
+  });
   it('retains only bounded counts and flags from the session probe', () => {
     const evidence = fixture();
     Object.assign(evidence.steps[2], { threadId: 'PRIVATE', promptTurn: { assistantId: 'PRIVATE' },

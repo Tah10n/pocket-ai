@@ -33,6 +33,8 @@ type Step = { id: StepId; status: 'passed' | 'failed' | 'not_run';
   callbacks?: number; tokensPredicted?: number; tokensEvaluated?: number; outputCharacters?: number;
   initialCacheTokens?: number; warmCacheTokens?: number; warmPromptTokens?: number; coldCacheTokens?: number;
   coldPromptTokens?: number; coldTokensEvaluated?: number; coldCallbacks?: number; coldOutputCharacters?: number;
+  coldStoppedLimit?: boolean; coldStoppedEos?: boolean; coldStoppedWord?: boolean;
+  coldInterrupted?: boolean; coldTruncated?: boolean; coldContextFull?: boolean;
   answersMatched?: boolean;
   adapterCount?: number; scale?: number; sharedTokens?: number; maxDelta?: number; baselineDelta?: number;
   threshold?: number; scaleDelta?: number; tokenCount?: number; dimensions?: number;
@@ -274,9 +276,11 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     phase('session_resume');
     const previousAnswer = firstResult.content || firstResult.text;
     const initialCacheTokens = getReusedPromptTokens(firstResult);
+    pendingStepReceipt = { initialCacheTokens };
     check(previousAnswer && previousAnswer.trim() && initialCacheTokens === 0);
     const history = JSON.stringify(useChatStore.getState().threads[threadId]);
-    check(history && useChatStore.getState().activeThreadId === threadId);
+    pendingStepReceipt.historyUnchanged = Boolean(history) && useChatStore.getState().activeThreadId === threadId;
+    check(pendingStepReceipt.historyUnchanged);
     const next = request({}, 4, 'Count from one to ten in English, separated by commas. Start with one.');
     const messages: LlmChatCompletionOptions['messages'] = [
       ...first.messages, { role: 'assistant', content: previousAnswer }, ...next.messages,
@@ -287,31 +291,35 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
         onToken: token => { if ((typeof token === 'string' ? token : token.token).length > 0) callbacks += 1; },
       }), operationTimeoutMs);
       const receipt = getAndroidQaCompletionReceipt(result, callbacks, !llmEngineService.hasActiveCompletion());
+      // Report early termination on the device where it occurred, even if the
+      // next assertion aborts the probe before both responses can be compared.
+      const reused = getReusedPromptTokens(result);
+      const evaluated = reused === undefined ? undefined : result.timings?.prompt_n;
+      pendingStepReceipt = promptTurn.threadId === threadId
+        ? { ...receipt, initialCacheTokens, warmCacheTokens: reused, warmPromptTokens: evaluated }
+        : { ...pendingStepReceipt, coldCacheTokens: reused, coldPromptTokens: evaluated,
+          coldTokensEvaluated: receipt.tokensEvaluated, coldCallbacks: receipt.callbacks,
+          coldOutputCharacters: receipt.outputCharacters, repeatedTokensPredicted: receipt.tokensPredicted,
+          coldStoppedLimit: receipt.stoppedLimit, coldStoppedEos: receipt.stoppedEos, coldStoppedWord: receipt.stoppedWord,
+          coldInterrupted: receipt.interrupted, coldTruncated: receipt.truncated, coldContextFull: receipt.contextFull };
       assertAndroidQaGeneratedReceipt(receipt);
       check(receipt.stoppedLimit === true && receipt.interrupted === false && receipt.truncated === false
         && receipt.contextFull === false && (receipt.tokensPredicted === 3 || receipt.tokensPredicted === 4));
-      return { result, receipt };
+      return { result, receipt, reused };
     };
     const warm = await complete({ threadId, previousAssistantId: 'qa-first', assistantId: 'qa-next' });
     // Deliberately collide the previous assistant ID across owners. Only the chat
     // boundary should prevent reuse. No second conversation is persisted.
     const cold = await complete({ threadId: threadId + '-isolated', previousAssistantId: 'qa-next', assistantId: 'qa-cold' });
-    const warmCacheTokens = getReusedPromptTokens(warm.result);
-    const coldCacheTokens = getReusedPromptTokens(cold.result);
     const state = useChatStore.getState();
     const historyUnchanged = state.activeThreadId === threadId && JSON.stringify(state.threads[threadId]) === history;
     const answersMatched = Boolean(warm.result.text?.trim()) && warm.result.text === cold.result.text
       && warm.result.content === cold.result.content;
-    pendingStepReceipt = { ...warm.receipt, initialCacheTokens, warmCacheTokens, coldCacheTokens,
-      warmPromptTokens: warmCacheTokens === undefined ? undefined : warm.result.timings?.prompt_n,
-      coldPromptTokens: coldCacheTokens === undefined ? undefined : cold.result.timings?.prompt_n,
-      coldTokensEvaluated: cold.receipt.tokensEvaluated, coldCallbacks: cold.receipt.callbacks,
-      coldOutputCharacters: cold.receipt.outputCharacters, repeatedTokensPredicted: cold.receipt.tokensPredicted,
-      historyUnchanged, answersMatched };
+    pendingStepReceipt = { ...pendingStepReceipt, historyUnchanged, answersMatched };
     // A shared BOS or template header alone does not prove that the first turn was reused.
     const firstPromptTokens = firstResult.tokens_evaluated ?? 0;
-    check(warmCacheTokens !== undefined && firstPromptTokens > 0
-      && warmCacheTokens >= firstPromptTokens && coldCacheTokens === 0
+    check(warm.reused !== undefined && firstPromptTokens > 0
+      && warm.reused >= firstPromptTokens && cold.reused === 0
       && warm.receipt.tokensEvaluated === cold.receipt.tokensEvaluated
       && (warm.receipt.tokensEvaluated ?? 0) > firstPromptTokens
       && warm.receipt.tokensPredicted === cold.receipt.tokensPredicted && historyUnchanged && answersMatched);

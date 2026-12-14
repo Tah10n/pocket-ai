@@ -307,6 +307,20 @@ describe('Stage 3 QA lifecycle contract (unit tests are not native acceptance)',
     expect(evidence.steps[3]).toMatchObject({ id: 'stop', status: 'not_run' });
     expect(JSON.stringify(evidence)).not.toMatch(/PRIVATE|qa-owned|tokens_cached/);
   });
+  it.each([
+    [1, { timings: { cache_n: 1, prompt_n: 11 } }, { initialCacheTokens: 1 }],
+    [2, { stopped_eos: true, stopped_limit: false, tokens_predicted: 1 },
+      { initialCacheTokens: 0, warmCacheTokens: 14, warmPromptTokens: 10, tokensPredicted: 1, stoppedEos: true, stoppedLimit: false }],
+    [3, { stopped_eos: true, stopped_limit: false, tokens_predicted: 2 },
+      { warmCacheTokens: 14, coldCacheTokens: 0, coldPromptTokens: 24, repeatedTokensPredicted: 2, coldStoppedEos: true, coldStoppedLimit: false }],
+  ] as const)('keeps safe diagnostics when session turn %s fails before comparison', async (target, patch, metrics) => {
+    sessionFixture((turn, result) => { if (turn === target) Object.assign(result, patch); });
+    await runAndroidQaStage3();
+    const evidence = getAndroidQaStage3Evidence();
+    expect(evidence.steps[2]).toMatchObject({ id: 'session_resume', status: 'failed', ...metrics });
+    expect(mockCompletion).toHaveBeenCalledTimes(target);
+    expect(JSON.stringify(evidence)).not.toMatch(/PRIVATE|qa-owned|qa-first|qa-next|qa-cold|messages|tokens_cached/);
+  });
   it('does not accept a successful cache comparison if the probe modified persisted history', async () => {
     sessionFixture(turn => { if (turn === 3) mockHistory.push('PRIVATE'); });
     await runAndroidQaStage3();

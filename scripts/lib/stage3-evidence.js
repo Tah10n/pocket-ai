@@ -15,6 +15,8 @@ const NUMERIC_FIELDS = ['callbacks', 'tokensPredicted', 'tokensEvaluated', 'outp
   'templateGenerationTokensEvaluated', 'templateGenerationCallbacks', 'templateGenerationOutputCharacters', 'probabilityBefore', 'probabilityAfter'];
 const SESSION_COUNTS = ['initialCacheTokens', 'warmCacheTokens', 'warmPromptTokens', 'coldCacheTokens', 'coldPromptTokens',
   'coldTokensEvaluated', 'coldCallbacks', 'coldOutputCharacters'];
+const SESSION_FLAGS = ['answersMatched', 'coldStoppedLimit', 'coldStoppedEos', 'coldStoppedWord',
+  'coldInterrupted', 'coldTruncated', 'coldContextFull'];
 const BOOLEAN_FIELDS = ['nativeErrorMatched', 'contextReleased', 'probabilitiesValidated', 'structuredIncomplete', 'supportMatched', 'valid', 'stopped', 'historyUnchanged', 'profileRestored', 'loadedListConfirmed', 'deletionRejected', 'finite',
   'hasContent', 'hasReasoning', 'stoppedLimit', 'stoppedEos', 'stoppedWord', 'interrupted', 'truncated', 'contextFull', 'completionDrained', 'exactConstraintMatch', 'eosConfirmed', 'resetEosConfirmed'];
 function sanitizeStage3Evidence(input) {
@@ -35,7 +37,7 @@ function sanitizeStage3Evidence(input) {
       ...(step?.id === 'session_resume' ? {
         ...Object.fromEntries(SESSION_COUNTS.filter(field => Number.isSafeInteger(step[field])
           && step[field] >= 0 && step[field] <= 512).map(field => [field, step[field]])),
-        answersMatched: typeof step.answersMatched === 'boolean' ? step.answersMatched : undefined,
+        ...Object.fromEntries(SESSION_FLAGS.filter(field => typeof step[field] === 'boolean').map(field => [field, step[field]])),
       } : {}),
     })) : [],
     notRun: Array.isArray(input?.notRun) ? input.notRun.slice(0, 4).map(item => ({

@@ -1203,6 +1203,11 @@ function captureFailedScenarioEvidence({
     if (scenario.evidencePolicy === DOCUMENT_EVIDENCE_POLICY) {
       return { evidencePolicy: DOCUMENT_EVIDENCE_POLICY };
     }
+    // The runtime checks force-stop their package on error. The next window
+    // can be the user's launcher. Keep the sanitized step report only.
+    if (scenario.id.startsWith("runtime-")) {
+      return { screenshotPath: null };
+    }
     if (!scenario.captureFullEvidence) {
       return { screenshotPath: context.captureScreenshot(`${scenario.id}-failed.png`) };
     }

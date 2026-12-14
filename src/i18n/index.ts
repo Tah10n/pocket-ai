@@ -1,3 +1,5 @@
+// Hermes can lack Intl.PluralRules, which makes i18next use just one/other for Russian.
+import 'intl-pluralrules';
 import * as i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import enLocale from './locales/en.json';

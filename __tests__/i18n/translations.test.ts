@@ -98,6 +98,34 @@ async function createI18n(language: 'en' | 'ru'): Promise<i18next.i18n> {
 }
 
 describe('i18n locale parity', () => {
+  it('uses Russian count forms after app startup on runtimes without Intl.PluralRules', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Intl, 'PluralRules');
+    try {
+      Reflect.deleteProperty(Intl, 'PluralRules');
+      await jest.isolateModulesAsync(async () => {
+        const { default: app } = jest.requireActual<typeof import('../../src/i18n')>('../../src/i18n');
+        await app.changeLanguage('ru');
+        expect([0, 1, 2, 5, 6, 11, 12, 14, 21, 22, 25, 101, 111].map(
+          count => app.t('chat.messageCount', { count }),
+        )).toEqual([
+          '0 сообщений', '1 сообщение', '2 сообщения', '5 сообщений', '6 сообщений',
+          '11 сообщений', '12 сообщений', '14 сообщений', '21 сообщение', '22 сообщения',
+          '25 сообщений', '101 сообщение', '111 сообщений',
+        ]);
+        expect(app.t('storageManager.clearQuarantineMeta', { count: 0, size: '0 МБ' })).toBe('0 файлов | 0 МБ');
+        expect(app.t('conversations.updated.days', { count: 23 })).toBe('23 дня назад');
+        await app.changeLanguage('en');
+        expect(app.t('chat.messageCount', { count: 1 })).toBe('1 message');
+        expect(app.t('chat.messageCount', { count: 2 })).toBe('2 messages');
+        await app.changeLanguage('ru');
+        expect(app.t('home.activeModelDownloadedCount', { count: 5 })).toBe('5 загруженных моделей');
+      });
+    } finally {
+      if (descriptor) Object.defineProperty(Intl, 'PluralRules', descriptor);
+      else Reflect.deleteProperty(Intl, 'PluralRules');
+    }
+  });
+
   it('keeps en and ru locales in sync', () => {
     const enPath = path.resolve(__dirname, '../../src/i18n/locales/en.json');
     const ruPath = path.resolve(__dirname, '../../src/i18n/locales/ru.json');

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState, Modal, useWindowDimensions } from 'react-native';
+import { formatAudioClock } from '../../utils/audioDuration';
 import { useTranslation } from 'react-i18next';
 import { Box } from './box';
 import { Text } from './text';
@@ -23,11 +24,6 @@ export interface AudioRecordingSheetProps {
 }
 let sheetSequence = 0;
 const capturePhases = ['requesting-permission', 'preparing', 'starting', 'recording'];
-
-function recordingTime(durationMillis: number): string {
-  const seconds = Math.floor(Number.isFinite(durationMillis) ? Math.max(0, durationMillis) / 1000 : 0);
-  return `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}`;
-}
 
 /** Shared recorder UI; selecting reference purpose never requires a chat-audio model. */
 export function AudioRecordingSheet({ ownerKey, purpose, isCurrent, onAttach, onClose, onCleanupFailure }: AudioRecordingSheetProps) {
@@ -216,7 +212,7 @@ export function AudioRecordingSheet({ ownerKey, purpose, isCurrent, onAttach, on
                 <MaterialSymbols name={ready ? 'check' : 'mic'} size="lg" colorRole={phase === 'recording' ? 'danger' : 'accent'} />
               </Box>
               <Text colorRole="primary" testID="audio-recording-timer" className="text-4xl font-semibold">
-                {recordingTime(ownsRecording ? recorder.durationMillis : 0)}
+                {formatAudioClock(ownsRecording ? recorder.durationMillis : 0)}
               </Text>
               <Text colorRole="secondary" className="text-xs">{t('audioRecording.limit', { seconds: maxSeconds })}</Text>
               <Text testID="audio-recording-phase" accessibilityLiveRegion="polite"

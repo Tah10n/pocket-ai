@@ -12,6 +12,7 @@ import { getSettings, subscribeSettings } from './SettingsStore';
 import { assertPrivateStorageWritable, isPrivateStorageWritable } from './storage';
 import {
   DEFAULT_TTS_PROFILE as recommended, DEFAULT_TTS_PROFILE_ID, RECOMMENDED_TTS_MODEL_ID, TTS_EXECUTION_PROFILES,
+  getTtsSetupModelId, RUSSIAN_TTS_PROFILE_ID,
   type TtsExecutionProfile, type TtsSourceIdentity,
 } from './TtsExecutionProfiles';
 
@@ -35,6 +36,7 @@ export class TtsModelSetupError extends Error {
 type OwnedJob = { modelId: string; fileIdentity: string; companionArtifactId?: string; removed: boolean };
 type Request = {
   profile: TtsExecutionProfile;
+  remainingDownloadBytes?: number;
   binding: string; isCurrent: () => boolean; deadline: number; owned: OwnedJob[];
   cancelled?: 'cancelled' | 'selection_changed'; committing?: boolean; wake?: () => void;
 };
@@ -51,15 +53,16 @@ export function getTtsSetupModelMetadata(profile: TtsExecutionProfile): ModelMet
   const isDefault = profile.id === DEFAULT_TTS_PROFILE_ID;
   const names: Record<string, string> = {
     outetts: isDefault ? 'OuteTTS 1.0 (0.6B)' : 'OuteTTS 0.3 (500M)',
+    chatterbox: 'Chatterbox Multilingual',
     neutts: 'NeuTTS Nano', qwen3_tts: 'Qwen3-TTS (0.6B)', bluemagpie: 'BlueMagpie Barbet (1B)',
   };
-  return { id: isDefault ? RECOMMENDED_TTS_MODEL_ID : profile.backbone.repository,
+  return { id: getTtsSetupModelId(profile),
     name: names[profile.family] ?? profile.backbone.filename, author: profile.backbone.repository.split('/')[0],
     size: profile.backbone.bytes, sha256: profile.backbone.sha256, downloadUrl: sourceUrl(profile.backbone),
     resolvedFileName: profile.backbone.filename, hfRevision: profile.backbone.revision,
     lifecycleStatus: LifecycleStatus.AVAILABLE, fitsInRam: null, downloadProgress: 0, metadataTrust: 'trusted_remote',
     accessState: ModelAccessState.PUBLIC, isPrivate: false, isGated: false,
-    languages: [...profile.languages], ...(isDefault ? { parameterSizeLabel: '0.6B', license: 'apache-2.0' } : {}),
+    languages: [...profile.languages], ...(profile.family === 'chatterbox' ? { license: 'mit' } : {}), ...(isDefault ? { parameterSizeLabel: '0.6B', license: 'apache-2.0' } : {}),
     roleEvidence: [{ role: 'tts', source: 'model_card', confidence: 'declared' }] };
 }
 function verifiedBackbone(model: ModelMetadata, profile: TtsExecutionProfile): boolean {
@@ -78,12 +81,27 @@ function selectedCodec(model: ModelMetadata): ModelArtifactMetadata | undefined 
 }
 /** Installed metadata lookup only; TtsService still verifies files and admits memory. */
 export function getInstalledRecommendedTtsModel(): ModelMetadata | undefined {
-  return getInstalledTtsProfileModel(recommended);
+  return getTtsProfileFiles(recommended).installed;
 }
-function getInstalledTtsProfileModel(profile: TtsExecutionProfile): ModelMetadata | undefined {
-  if (!isPrivateStorageWritable()) return undefined;
-  return registry.getModels().filter(model => verifiedBackbone(model, profile) && verifiedCodec(selectedCodec(model), profile))
-    .sort((left, right) => left.id.localeCompare(right.id))[0];
+function getTtsProfileFiles(profile: TtsExecutionProfile) {
+  const models = isPrivateStorageWritable() ? registry.getModels().filter(model => verifiedBackbone(model, profile))
+    .sort((left, right) => left.id.localeCompare(right.id)) : [];
+  const installed = models.find(model => verifiedCodec(selectedCodec(model), profile));
+  const backbone = models[0];
+  const totalBytes = profile.backbone.bytes + profile.codec.bytes;
+  return { installed, backbone, totalBytes, downloadBytes: installed ? 0 : backbone ? profile.codec.bytes : totalBytes };
+}
+
+/** Only the two pinned, sample-free profiles are offered for first use. */
+export function getTtsVoiceRecommendation(language: 'en' | 'ru') {
+  const profile = language === 'ru'
+    ? TTS_EXECUTION_PROFILES.find(entry => entry.id === RUSSIAN_TTS_PROFILE_ID) : recommended;
+  if (!profile?.languages.includes(language)) return undefined;
+  const { totalBytes, downloadBytes } = getTtsProfileFiles(profile);
+  return {
+    profileId: profile.id, language, name: getTtsSetupModelMetadata(profile).name,
+    downloadBytes, sizeMiB: Math.round((downloadBytes || totalBytes) / (1024 * 1024)),
+  };
 }
 function withTtsEvidence(model: ModelMetadata): ModelMetadata {
   return { ...model, roleEvidence: mergeModelRoleEvidence(
@@ -107,14 +125,15 @@ export class TtsModelSetupService {
   startRecommended(isCurrent: () => boolean): Promise<void> {
     return this.startProfile(DEFAULT_TTS_PROFILE_ID, isCurrent);
   }
-  startProfile(profileId: string, isCurrent: () => boolean): Promise<void> {
+  startProfile(profileId: string, isCurrent: () => boolean, downloadLimitBytes?: number): Promise<void> {
     const profile = TTS_EXECUTION_PROFILES.find(entry => entry.id === profileId);
     if (!profile || (this.active && this.request?.profile.id !== profileId)) {
       return Promise.reject(new TtsModelSetupError('conflict'));
     }
     if (this.active) return this.active;
     if (this.state.errorCode === 'cleanup_failed') return Promise.reject(new TtsModelSetupError('cleanup_failed'));
-    const request: Request = { profile, binding: bindingIdentity(), isCurrent, deadline: Date.now() + SETUP_TIMEOUT_MS, owned: [] };
+    const request: Request = { profile, remainingDownloadBytes: downloadLimitBytes, binding: bindingIdentity(), isCurrent,
+      deadline: Date.now() + SETUP_TIMEOUT_MS, owned: [] };
     this.request = request;
     this.publish({ phase: 'checking', progress: 0 });
     const work = Promise.resolve().then(() => this.execute(request));
@@ -175,6 +194,12 @@ export class TtsModelSetupService {
   private claim(request: Request, model: ModelMetadata, companionArtifactId?: string): boolean {
     this.assertCurrent(request);
     if (this.matchingQueue(model, companionArtifactId)) return false;
+    // Check again after joining an existing job: it may have replaced the installed companion.
+    if (request.remainingDownloadBytes !== undefined) {
+      const bytes = companionArtifactId ? request.profile.codec.bytes : request.profile.backbone.bytes;
+      if (bytes > request.remainingDownloadBytes) throw new TtsModelSetupError('selection_changed');
+      request.remainingDownloadBytes -= bytes;
+    }
     request.owned.push({ modelId: model.id, fileIdentity: getModelFileIdentity(model), companionArtifactId, removed: false });
     return true;
   }
@@ -209,9 +234,14 @@ export class TtsModelSetupService {
     });
     try {
       this.assertCurrent(request);
+      const { installed, backbone, downloadBytes } = getTtsProfileFiles(profile);
+      // A tap on Use must never turn into a download if a file vanished while audio drained.
+      if (request.remainingDownloadBytes !== undefined && (!Number.isSafeInteger(request.remainingDownloadBytes)
+        || downloadBytes > request.remainingDownloadBytes)) {
+        throw new TtsModelSetupError('selection_changed');
+      }
       const manager = getModelDownloadManager(); // Start the ordinary queue consumer before adding a backbone.
-      let model = getInstalledTtsProfileModel(profile)
-        ?? registry.getModels().filter(entry => verifiedBackbone(entry, profile)).sort((left, right) => left.id.localeCompare(right.id))[0];
+      let model = installed ?? backbone;
       if (!model) {
         const desired = getTtsSetupModelMetadata(profile);
         const persisted = registry.getModel(desired.id);

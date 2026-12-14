@@ -1,5 +1,6 @@
 import { AppState, Platform, type AppStateStatus, type NativeEventSubscription } from 'react-native';
-import BackgroundService from 'react-native-background-actions';
+import BackgroundEvents from 'react-native-background-actions';
+import BackgroundService from './ForegroundActions';
 
 import {
     notificationService,
@@ -76,8 +77,7 @@ function applyStartRequirement(
 }
 
 class BackgroundTaskService {
-    private activeTaskTypes = new Set<NotificationTaskType>();
-    private startedAtByTask: Partial<Record<NotificationTaskType, number>> = {};
+    private activeTasks = new Map<NotificationTaskType, { startedAt: number }>();
     private latestNotificationUpdateByTask: Partial<Record<NotificationTaskType, NotificationUpdate>> = {};
     private appState: AppStateStatus = normalizeAppState(AppState.currentState);
 
@@ -103,7 +103,7 @@ class BackgroundTaskService {
         this.appStateSub = AppState.addEventListener('change', this.handleAppStateChange);
 
         try {
-            BackgroundService.on('expiration', this.handleExpiration);
+            BackgroundEvents.on('expiration', this.handleExpiration);
         } catch {
             // ignore
         }
@@ -119,14 +119,14 @@ class BackgroundTaskService {
         this.appStateSub = undefined;
 
         try {
-            BackgroundService.off('expiration', this.handleExpiration);
+            BackgroundEvents.off('expiration', this.handleExpiration);
         } catch {
             // ignore
         }
     }
 
     get isActive() {
-        return BackgroundService.isRunning();
+        return !this.foregroundServiceStartPromise && BackgroundService.isRunning();
     }
 
     get taskType() {
@@ -139,52 +139,32 @@ class BackgroundTaskService {
             return null;
         }
 
-        return this.startedAtByTask[primaryTaskType] ?? null;
+        return this.activeTasks.get(primaryTaskType)?.startedAt ?? null;
     }
 
     isTaskActive(taskType: NotificationTaskType) {
-        return this.activeTaskTypes.has(taskType);
+        return this.activeTasks.has(taskType);
     }
 
     async startBackgroundDownload(
         notificationUpdate?: Extract<NotificationUpdate, { type: 'downloadProgress' | 'downloadPaused' }>,
         options: BackgroundTaskStartOptions = {},
     ): Promise<ForegroundServiceStartOutcome> {
-        this.start();
-        this.setTaskActive('download');
-        if (notificationUpdate) {
-            this.latestNotificationUpdateByTask.download = notificationUpdate;
-        }
-        const outcome = applyStartRequirement(
-            await this.maybeStartForegroundService(),
-            options.requireServiceStart === true,
-        );
-        await this.applyCurrentNotificationUpdate();
-        return outcome;
+        return this.startTask('download', notificationUpdate, options);
     }
 
     async startBackgroundInference(
         modelName?: string,
         options: BackgroundTaskStartOptions = {},
     ): Promise<ForegroundServiceStartOutcome> {
-        this.start();
-        this.setTaskActive('inference');
-        if (modelName) {
-            this.latestNotificationUpdateByTask.inference = { type: 'inferenceProgress', modelName };
-        }
-        const outcome = applyStartRequirement(
-            await this.maybeStartForegroundService(),
-            options.requireServiceStart === true,
-        );
-        await this.applyCurrentNotificationUpdate();
-        return outcome;
+        return this.startTask('inference', modelName ? { type: 'inferenceProgress', modelName } : undefined, options);
     }
 
     async stopBackgroundTask(taskType?: NotificationTaskType) {
         this.start();
         if (taskType) {
             this.clearTask(taskType);
-            if (this.activeTaskTypes.size === 0) {
+            if (this.activeTasks.size === 0) {
                 await this.stopAllTasksAndService();
                 return;
             }
@@ -195,8 +175,7 @@ class BackgroundTaskService {
             return;
         }
 
-        this.activeTaskTypes.clear();
-        this.startedAtByTask = {};
+        this.activeTasks.clear();
         this.latestNotificationUpdateByTask = {};
 
         await this.stopAllTasksAndService();
@@ -212,7 +191,7 @@ class BackgroundTaskService {
                 await this.foregroundServiceStartPromise;
             }
             // A replacement task may have joined the pending native start.
-            if (this.activeTaskTypes.size > 0) {
+            if (this.activeTasks.size > 0) {
                 return;
             }
             if (BackgroundService.isRunning()) {
@@ -224,7 +203,7 @@ class BackgroundTaskService {
             }
             // Starts arriving during native stop keep their AppState subscription
             // and wait for this stop before starting a new service.
-            if (this.activeTaskTypes.size === 0) {
+            if (this.activeTasks.size === 0) {
                 this.stop();
             }
         })();
@@ -247,29 +226,35 @@ class BackgroundTaskService {
         };
     }
 
-    private setTaskActive(taskType: NotificationTaskType) {
-        if (this.activeTaskTypes.has(taskType)) {
-            return;
-        }
-
-        this.activeTaskTypes.add(taskType);
-        this.startedAtByTask[taskType] = Date.now();
+    private async startTask(taskType: NotificationTaskType, update: NotificationUpdate | undefined,
+        options: BackgroundTaskStartOptions): Promise<ForegroundServiceStartOutcome> {
+        this.start();
+        const owner = this.activeTasks.get(taskType) ?? { startedAt: Date.now() };
+        this.activeTasks.set(taskType, owner);
+        if (update) this.latestNotificationUpdateByTask[taskType] = update;
+        const attempt = await this.maybeStartForegroundService();
+        if (this.activeTasks.get(taskType) === owner) await this.applyCurrentNotificationUpdate();
+        // A native start or notification update may outlive the requesting job.
+        // The replacement can share the service without reviving the old owner.
+        const current = this.activeTasks.get(taskType) === owner;
+        return applyStartRequirement(current ? attempt : {
+            status: 'skipped_no_active_task', serviceRunning: false, degraded: true,
+        }, options.requireServiceStart === true);
     }
 
     private clearTask(taskType: NotificationTaskType) {
-        this.activeTaskTypes.delete(taskType);
-        delete this.startedAtByTask[taskType];
+        this.activeTasks.delete(taskType);
         delete this.latestNotificationUpdateByTask[taskType];
     }
 
     private getPrimaryTaskType(): NotificationTaskType | null {
         // Prefer downloads when both types are active, so the persistent notification
         // stays relevant for long-running background work.
-        if (this.activeTaskTypes.has('download')) {
+        if (this.activeTasks.has('download')) {
             return 'download';
         }
 
-        if (this.activeTaskTypes.has('inference')) {
+        if (this.activeTasks.has('inference')) {
             return 'inference';
         }
 
@@ -288,7 +273,7 @@ class BackgroundTaskService {
         if (normalized === 'active') {
             // Keep the foreground service running while work is active.
             // Starting it from a backgrounded Android app can crash on Android 12+.
-            if (this.activeTaskTypes.size === 0) {
+            if (this.activeTasks.size === 0) {
                 void this.stopForegroundServiceIfRunning();
                 return;
             }
@@ -317,7 +302,7 @@ class BackgroundTaskService {
     };
 
     private handleExpiration = () => {
-        if (!this.activeTaskTypes.has('inference')) {
+        if (!this.activeTasks.has('inference')) {
             return;
         }
 
@@ -339,6 +324,10 @@ class BackgroundTaskService {
             await this.foregroundServiceStopPromise;
         }
 
+        if (this.foregroundServiceStartPromise) {
+            return this.foregroundServiceStartPromise;
+        }
+
         if (BackgroundService.isRunning()) {
             return {
                 status: 'already_running',
@@ -346,11 +335,6 @@ class BackgroundTaskService {
                 degraded: false,
             };
         }
-
-        if (this.foregroundServiceStartPromise) {
-            return this.foregroundServiceStartPromise;
-        }
-
         if (Platform.OS === 'android' && this.appState !== 'active') {
             return {
                 status: 'skipped_android_background',

@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as RNFS from 'react-native-fs';
 import { useDownloadStore } from '../store/downloadStore';
+import { hasSplitGgufSelection, isSplitGgufDownloadUrl, isSplitGgufFileName } from '../utils/splitGguf';
 import {
   ModelAccessState,
   type ModelMemoryFitConfidence,
@@ -1429,7 +1430,12 @@ export class ModelDownloadManager {
         return;
       }
 
-      if (model.requiresTreeProbe && !model.resolvedFileName) {
+      if ((model.requiresTreeProbe && !model.resolvedFileName)
+        || hasSplitGgufSelection(model)
+        || isSplitGgufFileName(selectedProjector?.fileName)
+        || isSplitGgufDownloadUrl(selectedProjector?.downloadUrl)
+        || isSplitGgufFileName(selectedSpeculativeDraft?.remoteFileName)
+        || isSplitGgufDownloadUrl(selectedSpeculativeDraft?.downloadUrl)) {
         throw new AppError('download_metadata_unavailable', 'MODEL_METADATA_UNAVAILABLE', {
           details: { modelId: model.id },
         });

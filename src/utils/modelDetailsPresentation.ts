@@ -260,6 +260,7 @@ export function getModelDetailsAccessBadge(
 export function buildModelDetailsHeroMetrics(
   model: ModelMetadata,
   t: Translate,
+  language?: string,
 ): ModelDetailsMetricItem[] {
   const fileSize = getModelDisplayFileSizeBytes(model, getActiveModelVariant(model));
   const displaySize = getModelDisplayArtifactSizeBytes(model, fileSize);
@@ -267,6 +268,7 @@ export function buildModelDetailsHeroMetrics(
     fileSize,
     displaySize,
     t('models.sizeUnknown'),
+    language,
   );
   const accessStateLabel = getModelDetailsAccessStateLabel(model.accessState, t);
   const accessTone: ModelDetailsTone = model.accessState === ModelAccessState.ACCESS_DENIED

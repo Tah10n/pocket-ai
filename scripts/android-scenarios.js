@@ -5,7 +5,7 @@ const { sanitizeDocumentRetrievalEvidence, waitForDocumentRetrievalEvidence } = 
 const { sanitizeDocumentIndexPublicationEvidence, waitForDocumentIndexPublicationEvidence } = require("./lib/document-index-publication-evidence");
 const { sanitizeTtsEvidence, validateTtsEvidence, validateTtsPlaybackEvidence } = require("./lib/tts-evidence");
 const { validateStage7CopiedClips, sanitizeAudioStage7Evidence, validateAudioStage7Evidence, validateStage7MicInjectionReceipt } = require('./lib/audio-stage7-evidence');
-const { createTtsPublicSnapshotReader, getTtsControlTap, runTtsPublicControls } = require("./lib/tts-public-controls");
+const { createTtsPublicSnapshotReader, getTtsControlIds, getTtsControlTap, runTtsPublicControls } = require("./lib/tts-public-controls");
 const { resolveExternalTtsDirectory, exportLocalTtsClip, assertTtsPrivateFileAccess } = require("./lib/tts-local-export");
 const { normalizeAndroidQaInstance } = require("./android-qa-application-id");
 
@@ -3181,6 +3181,99 @@ async function runNativeGlassThemeMatrix(ctx, options = {}) {
   return result;
 }
 
+function readKeyboardFrame(displayDump, densityOutput, packageName) {
+  // A dialog and its activity can have different root sizes. Read the real
+  // display edge, independently of the app's own inset bookkeeping.
+  const primary = displayDump.split(/^\s*Display: mDisplayId=[1-9]\d*\b/mu, 1)[0];
+  const focus = primary.match(/mCurrentFocus=Window\{[^\r\n]*?\bu\d+\s+([\w.]+)\//u);
+  if (!packageName || focus?.[1] !== packageName) {
+    throw new Error("The isolated app must own the focused window for the keyboard check.");
+  }
+  const screenDensity = [...densityOutput.matchAll(/(?:Physical|Override) density:\s*(\d+)/gu)];
+  const density = Number(screenDensity.at(-1)?.[1]) / 160;
+  const source = primary.match(/\bm?type=(?:itype_)?ime\b[^\r\n]*?\bm?frame=\[\s*(-?\d+),\s*(-?\d+)\]\[\s*(\d+),\s*(\d+)\][^\r\n]*?\bm?visible=(true|false)\b/iu);
+  if (!source || !(density > 0)) {
+    throw new ScenarioPreconditionFailureError("Android did not report the IME frame and display density.");
+  }
+  const [, left, top, right, bottom, visible] = source;
+  const screen = primary.match(/\bcur=(\d+)x(\d+)\b/u)
+    ?? primary.match(/mDisplayFrame=Rect\(0,\s*0\s*-\s*(\d+),\s*(\d+)\)/u)
+    ?? primary.match(/DisplayFrames[^\r\n]*?\bw=(\d+)\s+h=(\d+)/u);
+  const docked = Boolean(screen) && Number(left) === 0 && Number(top) > 0
+    && Number(right) === Number(screen?.[1]) && Number(bottom) === Number(screen?.[2])
+    && Number(bottom) > Number(top);
+  return { density, top: Number(top), visible: visible.toLowerCase() === "true", docked };
+}
+
+function measureKeyboardGap(snapshot, frame, kind) {
+  if (!frame.visible || !frame.docked) {
+    throw new ScenarioPreconditionFailureError("Enable a docked software keyboard on the primary display.");
+  }
+  const bounds = id => findResourceIdInSnapshot(snapshot, id, { visibleOnly: true })?.bounds;
+  const chat = kind === "chat";
+  const input = bounds(chat ? CHAT_MESSAGE_INPUT_RESOURCE_ID : "tts-text-input");
+  const action = chat ? bounds("chat-input-bar-row")
+    : bounds("tts-synthesize") ?? bounds("tts-finish-editing") ?? bounds("tts-use-recommended-voice") ?? bounds("tts-choose-model");
+  if (!input || !action || input.bottom - input.top < 24 * frame.density
+    || action.bottom - action.top < 32 * frame.density
+    || Math.max(input.bottom, action.bottom) > frame.top) {
+    throw new Error(kind + " input or action is missing, clipped or covered by the keyboard.");
+  }
+  const gapPx = frame.top - action.bottom;
+  const maxGapDp = chat ? 14 : 18;
+  if (gapPx > maxGapDp * frame.density) {
+    throw new Error(kind + " keyboard gap exceeds " + maxGapDp + " dp (" + gapPx + " px).");
+  }
+  // A docked action alone can conceal a far-away text field. Allow room
+  // for the primary action and larger text in the speech editor.
+  const inputGapPx = frame.top - input.bottom;
+  const maxInputGapDp = chat ? 24 : 144;
+  if (inputGapPx > maxInputGapDp * frame.density) {
+    throw new Error(kind + " text field gap exceeds " + maxInputGapDp + " dp (" + inputGapPx + " px).");
+  }
+  return { topPx: frame.top, gapPx, gapDp: Number((gapPx / frame.density).toFixed(2)),
+    inputGapPx, inputGapDp: Number((inputGapPx / frame.density).toFixed(2)) };
+}
+
+async function runKeyboardCheck(ctx) {
+  const adbPath = resolveAdbPath();
+  const capture = () => createUiSnapshot(adbPath, ctx.serial);
+  const display = () => runCapture(adbPath, ["-s", ctx.serial, "shell", "dumpsys", "window", "displays"]);
+  const density = runCapture(adbPath, ["-s", ctx.serial, "shell", "wm", "density"]);
+  const frame = () => readKeyboardFrame(display(), density, appPackageName);
+
+  await goToHome(ctx);
+  await waitForModelWarmupToSettleIfPresent(adbPath, ctx.serial);
+  await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+  await hideOptionalChatQaControls(ctx, adbPath);
+  const composer = await waitForResourceId(adbPath, ctx.serial, CHAT_MESSAGE_INPUT_RESOURCE_ID, { visibleOnly: true });
+  if (!composer.enabled || !composer.bounds || frame().visible) {
+    throw new ScenarioPreconditionFailureError("Start with a loaded chat model and a closed keyboard.");
+  }
+  const check = async (kind, inputId) => {
+    await tapVisibleResource(ctx, inputId, { afterTapDelayMs: 750 });
+    const snapshot = capture();
+    const geometry = measureKeyboardGap(snapshot, frame(), kind);
+    await ctx.pressBack();
+    const restored = await waitForResourceId(adbPath, ctx.serial, inputId, { visibleOnly: true, timeoutMs: 5_000 });
+    const after = frame();
+    if (after.visible) throw new Error("Back did not dismiss the " + kind + " keyboard.");
+    if (kind === "chat" && Math.abs(restored.bounds.bottom - composer.bounds.bottom) > 4 * after.density) {
+      throw new Error("The composer did not return to its resting position.");
+    }
+    return geometry;
+  };
+
+  const chat = await check("chat", CHAT_MESSAGE_INPUT_RESOURCE_ID);
+  await tapVisibleResource(ctx, "chat-header-actions");
+  await tapVisibleResource(ctx, "chat-speech-preview");
+  const speech = await check("speech", "tts-text-input");
+  await ctx.pressBack();
+  await waitForNoResourceId(adbPath, ctx.serial, "tts-preview-sheet");
+  await waitForResourceId(adbPath, ctx.serial, CHAT_MESSAGE_INPUT_RESOURCE_ID, { visibleOnly: true });
+  return { details: { chat, speech } };
+}
+
 function buildScenarios() {
   return [
     {
@@ -3217,6 +3310,14 @@ function buildScenarios() {
           timeoutMs: HOME_ROUTE_TIMEOUT_MS,
         });
       },
+    },
+    {
+      id: "chat-keyboard",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Check chat and speech spacing with a loaded model and an on-screen keyboard. Verify Android Back.",
+      run: runKeyboardCheck,
     },
     {
       id: "runtime-inference-lifecycle",
@@ -6137,15 +6238,7 @@ async function runTtsPlaybackAcceptanceScenario(ctx) {
     if (result.error || result.status !== 0 || !digest) throw new Error('Could not verify the retained private clip identity.');
     return digest;
   };
-  const rawSnapshot = () => {
-    const snapshot = createUiSnapshot(adbPath, ctx.serial);
-    const marker = findResourceIdInSnapshot(snapshot, 'chat-qa-tts-playback-state');
-    let state; try { state = marker ? JSON.parse(marker.contentDesc || marker.text) : null; } catch { state = null; }
-    return { state, viewport: snapshot.viewportBounds, controls: Object.fromEntries(
-      ['tts-play', 'tts-pause', 'tts-replay', 'tts-stop'].map(id => [id,
-        findResourceIdInSnapshot(snapshot, id, { visibleOnly: true })])),
-      previewOpen: Boolean(findResourceIdInSnapshot(snapshot, 'tts-preview-sheet', { visibleOnly: true })) };
-  };
+  const rawSnapshot = () => readTtsPublicSnapshot(createUiSnapshot(adbPath, ctx.serial));
   const readSnapshot = createTtsPublicSnapshotReader({ readSnapshot: rawSnapshot,
     bringControlsIntoView: () => scrollTtsPublicControlsIntoView(ctx) });
   const tap = point => runChecked(adbPath, ['-s', ctx.serial, 'shell', 'input', 'tap', `${point.x}`, `${point.y}`], { stdio: 'ignore' });
@@ -6164,9 +6257,8 @@ async function runTtsPlaybackAcceptanceScenario(ctx) {
     if (prepared.mode !== 'playback_start' || prepared.synthesisCount !== 1) throw new Error('Expected exactly one real synthesis.');
     const before = readClipHash();
     await tapVisibleResource(ctx, 'chat-qa-open-tts-preview', { timeoutMs: 30000 });
-    await waitForResourceId(adbPath, ctx.serial, 'tts-exact-preview', { timeoutMs: 30000, visibleOnly: true });
-    await scrollTtsPublicControlsIntoView(ctx);
-    const ready = rawSnapshot();
+    await waitForResourceId(adbPath, ctx.serial, 'tts-preview-sheet', { timeoutMs: 30000, visibleOnly: true });
+    const ready = readTtsPublicSnapshot(await scrollTtsPublicControlsIntoView(ctx));
     if (ready.state?.phase !== 'ready' || ready.state.errorCode) throw new Error('Generated clip is not ready for explicit Play.');
     tap(getTtsControlTap(ready.controls['tts-play'], ready.viewport));
     const publicControls = await runTtsPublicControls({ readSnapshot, tap, captureScreenshot: fastCapture, delay,
@@ -6210,6 +6302,36 @@ async function runTtsPlaybackAcceptanceScenario(ctx) {
   } catch (error) { forceStopScenarioApp(adbPath, ctx.serial); throw error; }
 }
 
+function readTtsPublicSnapshot(snapshot) {
+  const contains = (outer, inner) => outer && inner && outer.left >= 0 && outer.top >= 0
+    && outer.right > outer.left && outer.bottom > outer.top
+    && ['left', 'top', 'right', 'bottom'].every(key => Number.isSafeInteger(outer[key]) && Number.isSafeInteger(inner[key]))
+    && inner.left >= outer.left && inner.top >= outer.top
+    && inner.right <= outer.right && inner.bottom <= outer.bottom
+    && inner.right > inner.left && inner.bottom > inner.top;
+  const marker = findResourceIdInSnapshot(snapshot, 'chat-qa-tts-playback-state');
+  let state; try { state = JSON.parse(marker?.contentDesc || marker?.text); } catch { state = null; }
+  const sheet = findResourceIdInSnapshot(snapshot, 'tts-preview-sheet', { visibleOnly: true });
+  const viewport = snapshot.viewportBounds;
+  // Android can expose a short, non-scrolling ScrollView as a generic ViewGroup.
+  const tagged = snapshot.nodes.filter(node => isResourceId(node, 'tts-preview-scroll'));
+  const views = tagged.length ? tagged : snapshot.nodes.filter(node =>
+    /ScrollView$/u.test(node.className) && contains(sheet?.bounds, node.bounds));
+  const scroll = contains(viewport, sheet?.bounds) && views.length === 1 && views[0].enabled
+    && contains(sheet.bounds, views[0].bounds) ? views[0].bounds : null;
+  const controls = {};
+  if (scroll) {
+    for (const id of getTtsControlIds(state?.phase)) {
+      const node = findResourceIdInSnapshot(snapshot, id, { visibleOnly: true });
+      // Stop is fixed below the scroll area. Offscreen content can sit behind it.
+      if (id === 'tts-stop'
+        ? contains(sheet.bounds, node?.bounds) && node.bounds.top >= scroll.bottom
+        : contains(scroll, node?.bounds)) controls[id] = node;
+    }
+  }
+  return { state, viewport, controls, scroll, previewOpen: Boolean(sheet) };
+}
+
 async function scrollTtsPublicControlsIntoView(ctx, options = {}) {
   const adbPath = options.adbPath ?? resolveAdbPath();
   const createSnapshot = options.createSnapshot ?? createUiSnapshot;
@@ -6220,32 +6342,21 @@ async function scrollTtsPublicControlsIntoView(ctx, options = {}) {
       `${gesture.startX}`, `${gesture.startY}`, `${gesture.endX}`, `${gesture.endY}`, '250']);
     await delay(900);
   });
-  const contains = (outer, inner) => outer && inner && outer.left >= 0 && outer.top >= 0
-    && outer.right > outer.left && outer.bottom > outer.top
-    && ['left', 'top', 'right', 'bottom'].every(key => Number.isSafeInteger(outer[key]) && Number.isSafeInteger(inner[key]))
-    && inner.left >= outer.left && inner.top >= outer.top
-    && inner.right <= outer.right && inner.bottom <= outer.bottom
-    && inner.right > inner.left && inner.bottom > inner.top;
   for (let attempt = 0; attempt <= 4 && now() < deadline; attempt += 1) {
     const snapshot = await createSnapshot(adbPath, ctx.serial);
-    const marker = findResourceIdInSnapshot(snapshot, 'chat-qa-tts-playback-state');
-    let state; try { state = JSON.parse(marker?.contentDesc || marker?.text); } catch { state = null; }
+    const { state, controls, scroll: b, viewport } = readTtsPublicSnapshot(snapshot);
     if (!['ready', 'paused', 'stopped'].includes(state?.phase) || state.errorCode
       || !Number.isSafeInteger(state.sampleCount) || state.sampleCount < 1 || state.sampleCount > 768000) {
       throw new Error('TTS controls scrolling requires a static generated clip.');
     }
-    const sheet = findResourceIdInSnapshot(snapshot, 'tts-preview-sheet', { visibleOnly: true });
-    if (!contains(snapshot.viewportBounds, sheet?.bounds)) throw new Error('TTS Modal viewport is missing or clipped.');
-    const views = snapshot.nodes.filter(node => /ScrollView$/u.test(node.className)
-      && node.enabled && contains(sheet.bounds, node.bounds));
-    if (views.length !== 1 || !contains(snapshot.viewportBounds, views[0].bounds)
-      || views[0].bounds.right - views[0].bounds.left < 100
-      || views[0].bounds.bottom - views[0].bounds.top < 200) {
+    if (!b || b.right - b.left < 100 || b.bottom - b.top < 200) {
       throw new Error('TTS Modal scroll viewport is missing, ambiguous, or clipped.');
     }
-    const b = views[0].bounds;
-    const controls = ['tts-play', 'tts-replay', 'tts-stop'].map(id => findResourceIdInSnapshot(snapshot, id));
-    if (controls.every(node => node?.enabled && node.clickable && contains(b, node.bounds))) return snapshot;
+    // A swipe cannot repair a missing or occluded fixed footer.
+    if (state.phase === 'paused') getTtsControlTap(controls['tts-stop'], viewport);
+    if (getTtsControlIds(state.phase).every(id => {
+      try { getTtsControlTap(controls[id], viewport); return true; } catch { return false; }
+    })) return snapshot;
     if (attempt === 4) break;
     const inset = Math.floor((b.bottom - b.top) / 4);
     const centerX = Math.floor((b.left + b.right) / 2);
@@ -6258,17 +6369,10 @@ async function scrollTtsPublicControlsIntoView(ctx, options = {}) {
 async function runTtsPublicControlsAndColdRestart(ctx) {
   const adbPath = resolveAdbPath();
   await tapVisibleResource(ctx, 'chat-qa-open-tts-preview', { timeoutMs: 30000 });
-  await waitForResourceId(adbPath, ctx.serial, 'tts-exact-preview', { timeoutMs: 30000, visibleOnly: true });
-  await tapVisibleResource(ctx, 'tts-synthesize', { timeoutMs: 30000, allowScroll: true });
+  await waitForResourceId(adbPath, ctx.serial, 'tts-preview-sheet', { timeoutMs: 30000, visibleOnly: true });
+  await tapVisibleResource(ctx, 'tts-synthesize', { timeoutMs: 30000 });
   const readSnapshot = createTtsPublicSnapshotReader({
-    readSnapshot: () => {
-      const snapshot = createUiSnapshot(adbPath, ctx.serial);
-      const marker = findResourceIdInSnapshot(snapshot, 'chat-qa-tts-playback-state');
-      let state; try { state = marker ? JSON.parse(marker.contentDesc || marker.text) : null; } catch { state = null; }
-      return { state, viewport: snapshot.viewportBounds, controls: Object.fromEntries(
-        ['tts-play', 'tts-pause', 'tts-replay', 'tts-stop'].map(id => [id,
-          findResourceIdInSnapshot(snapshot, id, { visibleOnly: true })])) };
-    },
+    readSnapshot: () => readTtsPublicSnapshot(createUiSnapshot(adbPath, ctx.serial)),
     bringControlsIntoView: () => scrollTtsPublicControlsIntoView(ctx),
   });
   const publicControls = await runTtsPublicControls({
@@ -7694,6 +7798,7 @@ function selectScenarios(scenarios, options) {
       ...DOCUMENT_SCENARIOS,
       ...DOCUMENT_BENCHMARK_SCENARIOS,
       ...STATE_MUTATING_CATALOG_SCENARIOS,
+      "chat-keyboard",
       "runtime-inference-lifecycle",
       "runtime-model-resources",
       "runtime-stage3",
@@ -7784,7 +7889,7 @@ async function ensureLoadedModelTextFallbackPrecondition(ctx) {
   }
 }
 
-async function sendTextOnlyFallbackSmokeMessage(ctx, adbPath, prompt) {
+async function hideOptionalChatQaControls(ctx, adbPath) {
   // A fast reply can push the sent bubble above the viewport under the QA controls.
   // Some QA builds expose only markers and have no hide action.
   const hide = findResourceIdInSnapshot(
@@ -7795,7 +7900,10 @@ async function sendTextOnlyFallbackSmokeMessage(ctx, adbPath, prompt) {
   if (hide?.enabled && hide.clickable && matchesLabel(hide, CHAT_QA_HIDE_EVIDENCE_ACCESSIBILITY_LABEL)) {
     await hideChatQaEvidenceForVisualCapture(ctx, { adbPath });
   }
+}
 
+async function sendTextOnlyFallbackSmokeMessage(ctx, adbPath, prompt) {
+  await hideOptionalChatQaControls(ctx, adbPath);
   await ctx.tapAnyText(CHAT_INPUT_LABELS, {
     allowBottomOverlay: true,
     timeoutMs: 5_000,
@@ -11935,6 +12043,8 @@ function sleepSync(ms) {
 }
 
 module.exports = {
+  readKeyboardFrame,
+  measureKeyboardGap,
   findReadyThemeModeOption,
   readSelectedThemeMode,
   grantStage7MicrophoneAfterExplicitRecord,
@@ -12038,6 +12148,7 @@ module.exports = {
   pickClosestNodePair,
   selectScenarios,
   scrollTtsPublicControlsIntoView,
+  readTtsPublicSnapshot,
   scrollToResourceId,
   scrollToSettingsLabel,
   parseCliOptions,

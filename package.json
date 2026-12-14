@@ -43,7 +43,7 @@
     "open-source"
   ],
   "scripts": {
-    "postinstall": "node ./patches/llama-rn-0.13.0-rc.3.js && node ./patches/expo-audio-55.0.18.js && node ./patches/phonemize-2.0.1.js && node ./patches/llama-rn-neu-assets.js && node ./modules/pocket-phonemizer/scripts/verify-data.mjs",
+    "postinstall": "node ./patches/llama-rn-0.13.0.js && node ./patches/expo-audio-55.0.18.js && node ./patches/phonemize-2.0.1.js && node ./patches/verify-llama-voices.js && node ./modules/pocket-phonemizer/scripts/verify-data.mjs",
     "start": "expo start",
     "reset-project": "node ./scripts/reset-project.js",
     "android": "node ./scripts/run-android-dev.js",
@@ -157,7 +157,7 @@
     "expo-web-browser": "~55.0.20",
     "i18next": "^26.4.0",
     "jest": "~29.7.0",
-    "llama.rn": "0.13.0-rc.3",
+    "llama.rn": "0.13.0",
     "nativewind": "^4.2.6",
     "pako": "^3.0.1",
     "phonemize": "2.0.1",
@@ -165,7 +165,7 @@
     "react-dom": "19.2.0",
     "react-i18next": "^17.0.12",
     "react-native": "0.83.10",
-    "react-native-background-actions": "^4.1.0",
+    "react-native-background-actions": "4.1.0",
     "react-native-device-info": "^15.0.2",
     "react-native-fs": "^2.20.0",
     "react-native-gesture-handler": "~2.30.0",

@@ -130,7 +130,7 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
         const selected = resolvedSelection?.id === model.id
           && getModelFileIdentity(resolvedSelection) === getModelFileIdentity(model);
         const verified = model.roleValidation?.some((entry) => entry.role === role
-          && entry.fileIdentity === getModelFileIdentity(model) && entry.runtimeVersion === '0.13.0-rc.3');
+          && entry.fileIdentity === getModelFileIdentity(model) && entry.runtimeVersion === '0.13.0');
         const showLoadStatus = role !== 'tts' || settings.showAdvancedInferenceControls;
         return <Box key={role} className="gap-2">
           <Text colorRole="primary" className="font-semibold">

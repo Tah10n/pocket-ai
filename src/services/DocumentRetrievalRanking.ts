@@ -64,7 +64,7 @@ export function mapDocumentRerankResults(
   const ranked = results.map(result => {
     if (!Number.isSafeInteger(result.index) || result.index < 0 || result.index >= candidates.length
       || seen.has(result.index) || !Number.isFinite(result.score)) throw new DocumentRetrievalError('invalid_ranking');
-    // rc.3 serial rerank represents a failed pair with a finite sentinel, not an exception.
+    // Serial reranking returns a finite sentinel for a failed pair.
     if (result.score === -1_000_000) throw new DocumentRetrievalError('invalid_ranking');
     seen.add(result.index);
     return { candidate: candidates[result.index], index: result.index, score: result.score };

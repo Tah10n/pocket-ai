@@ -44,7 +44,7 @@ export interface VerifiedRetrievalProfile {
   readonly runtimeContract: string;
 }
 
-const RUNTIME_CONTRACT = 'llama.rn/0.13.0-rc.3/nonparallel-retrieval-v1';
+const RUNTIME_CONTRACT = 'llama.rn/0.13.0/bounded-retrieval-v2';
 const languages = Object.freeze(['en', 'ru']);
 
 export const VERIFIED_RETRIEVAL_PROFILES: readonly VerifiedRetrievalProfile[] = Object.freeze([

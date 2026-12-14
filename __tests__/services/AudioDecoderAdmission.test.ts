@@ -86,6 +86,17 @@ describe('short managed PCM input on Android', () => {
       expect(read).toHaveBeenCalledWith(url, { encoding: 'base64', position: 0, length: 44 });
       expect(memory).toHaveBeenCalledTimes(1);
     });
+  it('keeps clip memory reserved through the managed WAV fast path and Android reclaim retry', async () => {
+    const video = 72 * mib;
+    memory.mockResolvedValueOnce(snapshot({ freeBytes: video + reserve - 1 }))
+      .mockResolvedValueOnce(snapshot({ freeBytes: video + reserve }));
+    await expect(assertAudioDecoderAdmission(wav, jest.fn(), video)).resolves.toBeUndefined();
+    expect(memory.mock.calls).toEqual([[0], [0]]);
+    expect(read).toHaveBeenCalledTimes(2);
+    memory.mockResolvedValueOnce(snapshot({ freeBytes: video + reserve, processAvailableBytes: video + fileReserve - 1 }));
+    await expect(assertAudioDecoderAdmission(wav, jest.fn(), video))
+      .rejects.toMatchObject({ code: 'video_decoder_memory_insufficient' });
+  });
   it('resamples below the exact bound and rejects a file modified during the wait', async () => {
     memory.mockResolvedValueOnce(snapshot({ freeBytes: reserve - 1 }));
     info.mockResolvedValueOnce(file).mockResolvedValueOnce(file).mockResolvedValueOnce({ ...file, modificationTime: 2 });

@@ -20,29 +20,30 @@ verifies its complete bundled data manifest; `npm run phonemizer:verify` checks 
 - Install Rust through `rustup`. The document module pins Rust 1.97.1, Android NDK
   27.1.12297006, Android API 24, and `cargo-ndk` 4.1.2.
 
-`llama.rn` upgrades require a new native binary; Expo OTA updates are explicitly
-disabled. Its postinstall downloads version-specific Android and iOS artifacts
-and verifies their archive SHA-256. If your npm installation gates lifecycle
-scripts, explicitly run the same installer before building:
+The app pins **llama.rn 0.13.0**. Rebuild the native binary after changing
+the runtime, its source patches or a local native module. Expo updates are
+disabled. The package installer downloads the matching Android and iOS
+artifacts and checks the archive SHA-256. If lifecycle scripts were disabled,
+run the installer and the application's full postinstall before building.
 
 ```bash
 node node_modules/llama.rn/install/download-native-artifacts.js
-node patches/llama-rn-0.13.0-rc.3.js
-node patches/llama-rn-neu-assets.js
-npm run phonemizer:verify
+npm run postinstall
 npm run verify:native-config
 ```
 
-The verifier checks the exact manifest/lock/installed package version, download
-receipts and required payloads. Receipts and JavaScript `BuildInfo` are not proof
-of the embedded binary; retain artifact provenance and native smoke checks.
-Do not reuse an old generated native project after changing the runtime pin.
+The verifier checks the manifest, lockfile, installed package, artifact
+receipts and required files. It also checks the [llama.rn source patch](../patches/llama-rn-0.13.0.js),
+the audio and phonemizer patches and the [speech files](../patches/verify-llama-voices.js).
+A stale voice asset or a source hash mismatch calls for a clean dependency install.
+Regenerate the Android project after changing the runtime pin.
 
-The pinned rc.3 includes [local native corrections](./validation/llama-rn-stage3/native-probability-patch.md).
-The Expo source-build plugin generates `rnllamaBuildFromSource=true`, so Gradle
-compiles the corrected core instead of packaging the vendor core. The build wrapper
-rejects external overrides of this property. A clean first build takes longer;
-reuse the same build directory and cache for subsequent verification.
+The [Expo plugin](../plugins/withLlamaSourceBuild.js) sets
+`rnllamaBuildFromSource=true`. Gradle builds the corrected core, including
+the vendored llama.cpp and codec.cpp sources. The wrapper rejects overrides.
+Keep the native build provenance and verify the packaged binary on a device.
+Download receipts and JavaScript `BuildInfo` alone cannot establish which
+native code ran.
 
 ARM64/universal wrappers also prepare a hash-pinned Hexagon **host** SDK subset to
 preserve the existing NPU backend during source compilation. The first setup downloads
@@ -244,24 +245,47 @@ pair and does not reserve the next upload code.
 
 ## Current-head release APK QA
 
-The branch-regeneration pack is the strongest current-head Android check:
+To check the keyboard layout, load a small chat model in the isolated app
+and enable a docked software keyboard on the primary display. Start with
+the keyboard closed. Use the same QA instance and ABI as the installed APK.
+
+```bash
+npm run android:scenarios -- --scenario chat-keyboard --isolated-qa-install --apk-variant release --serial <device-serial> --fail-on-skip
+```
+
+This opt-in check focuses the chat and Read aloud editors without typing,
+sending a message or generating speech. It compares the input and action
+bounds with the keyboard reported by Android, checks that Back dismisses
+the keyboard before closing the sheet, and records the gap to each field
+and its action separately. The chat field must be within 24 dp of the IME.
+Read aloud allows 144 dp for padding, validation and the action. While typing, the character counter sits above the editor.
+A floating or hardware-only keyboard cannot establish the docked spacing.
+
+Use the branch-regeneration pack to check conversation history replacement.
 
 ```bash
 npm run android:scenarios:branch-regeneration -- --serial <device-serial> --fail-on-skip
 ```
 
-For document routing, parsing, session reuse, cleanup, or `PocketAnydoc` changes, run the
-purpose-built all-format release pack as well:
+For document routing, parsing, parser session reuse, cleanup or `PocketAnydoc`
+changes, also run the all-format release pack.
 
 ```bash
 npm run android:scenarios:documents -- --serial <device-serial>
 ```
 
 It applies the same fail-closed build/install provenance policy and additionally proves every
-supported document extension plus one-prepare/two-selection session reuse. Use
-`--isolated-qa-install` when the installed production package or its data must be preserved;
-see [Document QA and Benchmarks](./document-qa-benchmarks.md) for exact preconditions and
-cleanup rules.
+supported document extension plus two selections from one prepared document.
+This is independent of [live chat prompt reuse](parallel-requests.md#live-prompt-reuse).
+Use `--isolated-qa-install` to preserve the production package and its data.
+See [Document QA and Benchmarks](./document-qa-benchmarks.md) for preconditions
+and cleanup.
+
+For a runtime change, record the Stage 3 continuation and cross-chat checks
+separately. Video import and speech also need their own device checks. Verify
+a short silent MP4 with a compatible vision model and assess Russian Chatterbox
+output independently of file installation and player activity. Earlier
+acceptance reports cover only the binaries and fixtures named in them.
 
 For a separate named QA instance, use `--isolated-qa-install --qa-instance stage7`
 and set `POCKET_AI_ANDROID_QA_INSTANCE=stage7` for the build environment. The default

@@ -77,7 +77,7 @@ async function changeConfiguration(context: LlamaContext, config?: ParallelConfi
     && state.configuration.n_batch === config.n_batch) return;
   state.changing = true;
   try {
-    // rc.3 getStatus rejects while disabled. The first enable is performed
+    // getStatus rejects while disabled. The first enable is performed
     // under the engine's exclusive owner; later mutations also prove native idle.
     if (state.configuration) {
       const status = await getParallelContextStatus(context);

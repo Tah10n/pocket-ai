@@ -224,7 +224,7 @@ export async function checkAuxiliaryModel(
     if (current && getModelFileIdentity(current) === identity) {
       registry.updateModel({ ...current, roleValidation: [
         ...(current.roleValidation ?? []).filter((entry) => entry.role !== role),
-        { role, fileIdentity: identity, runtimeVersion: '0.13.0-rc.3', checkedAt: Date.now(),
+        { role, fileIdentity: identity, runtimeVersion: '0.13.0', checkedAt: Date.now(),
           operation: result.operation, status: 'passed' },
       ] });
     }

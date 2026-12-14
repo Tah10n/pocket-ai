@@ -1,9 +1,11 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+// The stage 6 corpus still supplies the PCM limits and texts. Runtime identity and
+// patch digest below must match the current build, independently of that historical record.
 const fixtures = require('../../docs/validation/llama-rn-stage6/tts-fixtures.json');
 const patchSha256 = crypto.createHash('sha256').update(fs.readFileSync(
-  path.resolve(__dirname, '../../patches/llama-rn-0.13.0-rc.3.js'), 'utf8').replace(/\r\n/gu, '\n')).digest('hex');
+  path.resolve(__dirname, '../../patches/llama-rn-0.13.0.js'), 'utf8').replace(/\r\n/gu, '\n')).digest('hex');
 const FLOWS = ['tokens', 'continuous_embd'];
 const PHASES = ['idle', 'prepare', 'awaiting_clip_copy', 'awaiting_public_controls', 'stop_drain', 'chat_after', 'cleanup', 'complete',
   ...FLOWS.flatMap(flow => ['1', '2', 'retry'].map(suffix => `${flow}-${suffix}`))];
@@ -14,6 +16,7 @@ const FAILURE_CODES = ['selection_missing', 'selection_changed', 'files_missing'
   'download_failed', 'codec_binding', 'codec_download_timeout', 'codec_download_failed', 'clip_copy_timeout',
   'chat_selection_changed', 'stage3_adapter_missing', 'profile_restore', 'history_changed', 'codec_missing',
   'decode_receipt', 'codec_delete_guard', 'playback_position', 'playback_pause', 'playback_replay', 'stop_drain',
+  'stop_not_settled', 'stop_not_interrupted', 'stop_not_cancelled',
   'chat_after', 'cache_unavailable', 'clip_cleanup', 'cleanup_failed', 'qa_assertion', 'synthesis_count',
   'public_controls_timeout', 'background_clip_cleanup', 'background_playback_missing', 'audio_focus_failed', 'audio_focus_delayed', 'playback_start_timeout'];
 const STEP_FIELDS = ['flow', 'nativeSynthesis', 'decode', 'playback', 'contentVerification', 'sampleRate', 'sampleCount',
@@ -34,7 +37,7 @@ function sanitizeTtsEvidence(value) {
   if (typeof safe.clipId !== 'string' || !/^(tokens|continuous_embd)-(1|2|retry)$/u.test(safe.clipId)) delete safe.clipId;
   if (!FAILURE_CODES.includes(safe.failureCode)) delete safe.failureCode;
   if (safe.backend !== 'cpu') safe.backend = 'unknown';
-  if (safe.runtimeVersion !== '0.13.0-rc.3') safe.runtimeVersion = 'unknown';
+  if (safe.runtimeVersion !== '0.13.0') safe.runtimeVersion = 'unknown';
   if (typeof safe.patchSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(safe.patchSha256)) delete safe.patchSha256;
   safe.contentVerification = 'not_run'; // Native/player receipts cannot prove linguistic content.
   safe.requiresForceStop = source.requiresForceStop !== false;
@@ -55,12 +58,12 @@ function validateTtsEvidence(evidence, flow) {
   const fail = () => { throw new Error('Incomplete native TTS/decode/playback/lifecycle evidence.'); };
   if (!evidence || typeof evidence !== 'object' || !FLOWS.includes(flow)
     || evidence.schemaVersion !== 1 || evidence.status !== 'native_passed' || evidence.phase !== 'complete' || evidence.flow !== flow
-    || evidence.requiresForceStop !== false || evidence.backend !== 'cpu' || evidence.runtimeVersion !== '0.13.0-rc.3'
+    || evidence.requiresForceStop !== false || evidence.backend !== 'cpu' || evidence.runtimeVersion !== '0.13.0'
     || evidence.patchSha256 !== patchSha256 || evidence.contentVerification !== 'not_run'
     || !Array.isArray(evidence.steps)) fail();
   const fixture = fixtures.fixtures.find(item => item.flow === flow);
   const maxElements = fixture.mapping.maxAudioCodeElementsPolicy ?? fixture.mapping.maxLatentElementsPolicy;
-  const elementsPerFrame = fixture.mapping.codesPerFrame ?? fixture.mapping.embeddingDim;
+  const elementBlock = fixture.mapping.codesPerFrame ?? fixture.mapping.elementsPerGenerationStep;
   const expectedIds = ['1', '2', 'retry'].map(suffix => `${flow}-${suffix}`).concat(['stop_drain', 'chat_after', 'cleanup']);
   if (evidence.steps.length !== expectedIds.length || evidence.steps.some(step => !step || typeof step !== 'object'
     || !expectedIds.includes(step.id)) || new Set(evidence.steps.map(step => step.id)).size !== expectedIds.length) fail();
@@ -72,7 +75,7 @@ function validateTtsEvidence(evidence, flow) {
       || step.sampleRate !== fixture.mapping.sampleRate || !Number.isSafeInteger(step.sampleCount) || step.sampleCount < 1
       || step.sampleCount > 768000 || step.duration !== step.sampleCount / step.sampleRate
       || step.duration > 16 || !Number.isSafeInteger(step.elementCount) || step.elementCount < 1
-      || step.elementCount > maxElements || step.elementCount % elementsPerFrame) fail();
+      || step.elementCount > maxElements || step.elementCount % elementBlock) fail();
   }
   const stopped = evidence.steps.find(item => item.id === 'stop_drain');
   const chat = evidence.steps.find(item => item.id === 'chat_after');
@@ -125,7 +128,7 @@ function validateTtsPlaybackEvidence(value) {
   const background = value?.background;
   if (!native || native.schemaVersion !== 1 || native.status !== 'native_passed' || native.phase !== 'complete'
     || native.flow !== 'tokens' || native.mode !== 'playback_start' || native.synthesisCount !== 1
-    || native.requiresForceStop !== false || native.backend !== 'cpu' || native.runtimeVersion !== '0.13.0-rc.3'
+    || native.requiresForceStop !== false || native.backend !== 'cpu' || native.runtimeVersion !== '0.13.0'
     || native.patchSha256 !== patchSha256 || native.contentVerification !== 'not_run') fail();
   const ids = ['tokens-1', 'background_cleanup', 'chat_after', 'cleanup'];
   if (!Array.isArray(native.steps) || native.steps.length !== ids.length

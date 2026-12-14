@@ -1,17 +1,20 @@
+const { VERSION } = require('../../patches/llama-rn-0.13.0');
 const fixture = require('../../docs/validation/llama-rn-stage3/lora-fixture.json');
 const { AUXILIARY_FAILURE_CODES } = require('./model-resources-evidence');
-const STEP_IDS = ['cpu_load', 'text', 'stop', 'json_object', 'json_schema', 'gbnf', 'template_prefill',
+const STEP_IDS = ['cpu_load', 'text', 'session_resume', 'stop', 'json_object', 'json_schema', 'gbnf', 'template_prefill',
   'token_diagnostics', 'invalid_schema', 'invalid_grammar', 'unsupported_grammar', 'ordinary_after_unsupported', 'gbnf_literal', 'truncated_json', 'structured_cancel', 'ordinary_after_failure',
   'prepare_adapter', 'probability_baseline', 'logit_bias', 'ignore_eos', 'invalid_logit_bias', 'sampling_reset',
   'lora_apply', 'lora_scale', 'lora_remove', 'lora_restore_baseline',
   'prepare_embedding', 'lora_auxiliary_restore', 'lora_delete_guard', 'native_disabled_grammar', 'cleanup'];
-const IDENTITIES = { runtimeVersion: fixture.runtimeVersion, backend: 'cpu', baseRevision: fixture.base.revision,
+const IDENTITIES = { runtimeVersion: VERSION, backend: 'cpu', baseRevision: fixture.base.revision,
   baseSha256: fixture.base.sha256, adapterRevision: fixture.adapter.revision, adapterSha256: fixture.adapter.sha256 };
 const FAILURE_CODES = ['timeout', 'precondition', 'assertion', 'download', 'operation_failed', 'cleanup_failed'];
 const NUMERIC_FIELDS = ['callbacks', 'tokensPredicted', 'tokensEvaluated', 'outputCharacters', 'adapterCount', 'scale',
   'sharedTokens', 'maxDelta', 'baselineDelta', 'threshold', 'scaleDelta', 'tokenCount', 'dimensions',
   'contentCharacters', 'sampledTokens', 'repeatedTokensPredicted', 'repeatedSampledTokens',
   'templateGenerationTokensEvaluated', 'templateGenerationCallbacks', 'templateGenerationOutputCharacters', 'probabilityBefore', 'probabilityAfter'];
+const SESSION_COUNTS = ['initialCacheTokens', 'warmCacheTokens', 'warmPromptTokens', 'coldCacheTokens', 'coldPromptTokens',
+  'coldTokensEvaluated', 'coldCallbacks', 'coldOutputCharacters'];
 const BOOLEAN_FIELDS = ['nativeErrorMatched', 'contextReleased', 'probabilitiesValidated', 'structuredIncomplete', 'supportMatched', 'valid', 'stopped', 'historyUnchanged', 'profileRestored', 'loadedListConfirmed', 'deletionRejected', 'finite',
   'hasContent', 'hasReasoning', 'stoppedLimit', 'stoppedEos', 'stoppedWord', 'interrupted', 'truncated', 'contextFull', 'completionDrained', 'exactConstraintMatch', 'eosConfirmed', 'resetEosConfirmed'];
 function sanitizeStage3Evidence(input) {
@@ -29,6 +32,11 @@ function sanitizeStage3Evidence(input) {
       status: ['passed', 'failed', 'not_run'].includes(step?.status) ? step.status : 'unknown',
       ...Object.fromEntries(NUMERIC_FIELDS.filter(field => Number.isFinite(step?.[field])).map(field => [field, step[field]])),
       ...Object.fromEntries(BOOLEAN_FIELDS.filter(field => typeof step?.[field] === 'boolean').map(field => [field, step[field]])),
+      ...(step?.id === 'session_resume' ? {
+        ...Object.fromEntries(SESSION_COUNTS.filter(field => Number.isSafeInteger(step[field])
+          && step[field] >= 0 && step[field] <= 512).map(field => [field, step[field]])),
+        answersMatched: typeof step.answersMatched === 'boolean' ? step.answersMatched : undefined,
+      } : {}),
     })) : [],
     notRun: Array.isArray(input?.notRun) ? input.notRun.slice(0, 4).map(item => ({
       backend: ['ios', 'gpu', 'npu', 'mtp'].includes(item?.backend) ? item.backend : 'unknown',
@@ -78,6 +86,16 @@ function validateStage3Evidence(input) {
     if (step.id === 'unsupported_grammar') requireValue(step.completionDrained === true, 'Rejected grammar did not drain.');
     if (step.id === 'truncated_json') requireValue(step.stoppedLimit === true, 'Missing token-limit structured output evidence.');
     if (step.id === 'text') requireValue(positive(step.tokenCount) && step.tokensEvaluated === step.tokenCount, 'Default prompt count differs from completion.');
+    if (step.id === 'session_resume') requireValue(realOutput(step) && step.initialCacheTokens === 0
+      && positive(step.warmCacheTokens) && step.warmCacheTokens >= steps.text.tokenCount && positive(step.warmPromptTokens)
+      && step.warmCacheTokens + step.warmPromptTokens === step.tokensEvaluated
+      && step.tokensEvaluated > steps.text.tokenCount && step.tokensEvaluated === step.coldTokensEvaluated
+      && step.coldCacheTokens === 0 && step.coldPromptTokens === step.coldTokensEvaluated
+      && positive(step.coldCallbacks) && step.coldOutputCharacters === step.outputCharacters
+      && [3, 4].includes(step.tokensPredicted) && step.repeatedTokensPredicted === step.tokensPredicted
+      && step.stoppedLimit === true && step.interrupted === false && step.truncated === false && step.contextFull === false
+      && step.historyUnchanged === true && step.answersMatched === true,
+    'Same-chat prompt reuse or cross-chat isolation is unproven.');
     if (step.id === 'template_prefill') requireValue(positive(step.tokenCount) && step.tokensEvaluated === step.tokenCount
       && step.templateGenerationTokensEvaluated === step.tokenCount && positive(step.templateGenerationCallbacks)
       && positive(step.templateGenerationOutputCharacters)

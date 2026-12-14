@@ -19,8 +19,9 @@ import {
 } from '@/components/ui/ScreenShell';
 import { ScrollView } from '@/components/ui/scroll-view';
 import { Text } from '@/components/ui/text';
+import { confirmActiveModelUnload } from '../../hooks/useChatModelSwitchGuard';
 import { useDeviceMetrics } from '../../hooks/useDeviceMetrics';
-import { useFloatingScrollInsets } from '../../hooks/useTabBarContentInset';
+import { useTabListInsets } from '../../hooks/useTabBarContentInset';
 import { useLLMEngine } from '../../hooks/useLLMEngine';
 import { useTheme } from '../../providers/ThemeProvider';
 import { ThemeStyleSelector } from '../../design-system/components/ThemeStyleSelector';
@@ -102,27 +103,26 @@ function SettingsNavCard({
     onPress: () => void;
 }) {
     return (
-        <ScreenPressableCard testID={testID} onPress={onPress} padding="compact">
+        <ScreenPressableCard
+            testID={testID}
+            onPress={onPress}
+            padding="compact"
+            accessibilityLabel={trailingText ? `${title}, ${trailingText}` : title}
+            accessibilityHint={description}
+        >
             <Box className="flex-row items-center gap-3">
                 <ScreenIconTile iconName={iconName} tone={iconTone} iconClassName={iconClassName} />
 
                 <Box className="min-w-0 flex-1">
-                    <Text colorRole="primary" className="text-base font-semibold  ">
-                        {title}
-                    </Text>
-                    <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                        {description}
-                    </Text>
+                    <Box className="flex-row flex-wrap items-center justify-between gap-x-2">
+                        <Text textRole="sectionTitle">{title}</Text>
+                        {trailingText ? (
+                            <Text textRole="action" colorRole="accent">{trailingText}</Text>
+                        ) : null}
+                    </Box>
+                    <Text textRole="bodyMuted" className="mt-1">{description}</Text>
                 </Box>
-
-                <Box className="shrink-0 flex-row items-center gap-1">
-                    {trailingText ? (
-                        <Text colorRole="accent" className="text-sm font-semibold ">
-                            {trailingText}
-                        </Text>
-                    ) : null}
-                    <MaterialSymbols colorRole="tertiary" name="chevron-right" size="lg" className=" " />
-                </Box>
+                <MaterialSymbols colorRole="tertiary" name="chevron-right" size="lg" />
             </Box>
         </ScreenPressableCard>
     );
@@ -244,7 +244,7 @@ const SettingsScreenContent = () => {
     const router = useRouter();
     const isFocused = useIsFocused();
     const { mode, themeId, resolvedMode, setTheme, setThemeId, colors } = useTheme();
-    const { paddingTop: headerInset, paddingBottom: tabBarInset } = useFloatingScrollInsets();
+    const { paddingTop: headerInset, paddingBottom, marginBottom } = useTabListInsets();
     const { metrics, refresh } = useDeviceMetrics({ enabled: isFocused, refreshIntervalMs: 5000 });
     const { state: engineState, isReady: isEngineReady } = useLLMEngine();
     const [settings, setSettings] = useState(() => getSettings());
@@ -345,7 +345,8 @@ const SettingsScreenContent = () => {
     const storageUsedPercentage = metrics?.storage.usedPercentage ?? (storageTotalBytes > 0 ? (storageUsedBytes / storageTotalBytes) * 100 : 0);
     const appFilesBytes = appStorageMetrics?.appFilesBytes ?? 0;
     const appStoragePercentage = storageTotalBytes > 0 ? (appFilesBytes / storageTotalBytes) * 100 : 0;
-    const canForceUnloadModel = isEngineReady && Boolean(engineState.activeModelId);
+    const canForceUnloadModel = isEngineReady && Boolean(engineState.activeModelId)
+        && engineState.autotuneOwnerModelId === undefined;
     const ramPrimaryValue = formatSystemCapacity(isSystemRamSource ? ramUsedBytes : ramAppUsedBytes);
     const ramPrimaryLabel = isSystemRamSource
         ? t('settings.memoryInUseOf', { total: formatSystemCapacity(ramTotalBytes) })
@@ -404,8 +405,9 @@ const SettingsScreenContent = () => {
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={{
                     paddingTop: headerInset,
-                    paddingBottom: tabBarInset,
+                    paddingBottom,
                 }}
+                style={{ marginBottom }}
             >
                 <ScreenContent
                     testID="settings-screen-content"
@@ -415,164 +417,23 @@ const SettingsScreenContent = () => {
                 >
                     <ScreenStack gap="default">
                         <Box>
-                            <ScreenSectionLabel>{t('settings.resources')}</ScreenSectionLabel>
+                            <ScreenSectionLabel>{t('settings.chatFeatures')}</ScreenSectionLabel>
                             <ScreenStack className="mt-2" gap="compact">
-                                <ScreenCard padding="compact">
-                                    <Box className="flex-row items-start gap-3">
-                                        <ScreenIconTile iconName="memory" tone="accent" />
-                                        <Box className="min-w-0 flex-1">
-                                            <Text colorRole="primary" className="text-base font-semibold  ">
-                                                {t('settings.memoryTitle')}
-                                            </Text>
-                                            <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                                                {t(isSystemRamSource ? 'settings.memoryDescription' : 'settings.memoryDescriptionFallback')}
-                                            </Text>
-                                        </Box>
-                                    </Box>
-
-                                    <Box className="mt-4 flex-row items-start justify-between gap-3">
-                                        <Box className="min-w-0 flex-1">
-                                            <Text colorRole="primary" className="text-2xl font-extrabold tracking-tight  ">
-                                                {ramPrimaryValue}
-                                            </Text>
-                                            <Text colorRole="tertiary" className="mt-0.5 text-xs leading-4  ">
-                                                {ramPrimaryLabel}
-                                            </Text>
-                                        </Box>
-
-                                        <ScreenCard
-                                            padding="none"
-                                            className="self-start shrink-0 px-3 py-2.5"
-                                        >
-                                            <Text colorRole="tertiary" className="text-2xs font-semibold uppercase tracking-wide  ">
-                                                {ramAsideLabel}
-                                            </Text>
-                                            <Text colorRole="accent" className="mt-1 text-sm font-extrabold ">
-                                                {ramAsideValue}
-                                            </Text>
-                                        </ScreenCard>
-                                    </Box>
-
-                                    <ScreenStack className="mt-4" gap="compact">
-                                        {isSystemRamSource ? (
-                                            <LayeredUsageMeter
-                                                rows={[
-                                                    {
-                                                        label: t('settings.systemUsage'),
-                                                        value: ramSystemUsageSummary,
-                                                        color: memoryAccent,
-                                                    },
-                                                    {
-                                                        label: t('settings.appMemory'),
-                                                        value: ramAppUsageSummary,
-                                                        color: memoryAccentSoft,
-                                                    },
-                                                ]}
-                                                basePercentage={ramUsedTrackPercentage}
-                                                baseFillColor={memoryAccent}
-                                                overlayPercentage={ramAppTrackPercentage}
-                                                overlayFillColor={memoryAccentSoft}
-                                                trackBackground={trackBackground}
-                                                labelColor={colors.textSecondary}
-                                                valueColor={colors.text}
-                                                trackTestID="settings-memory-track"
-                                                baseTestID="settings-memory-used-fill"
-                                                overlayTestID="settings-memory-app-fill"
-                                            />
-                                        ) : (
-                                            <UsageMeter
-                                                label={t('settings.appMemory')}
-                                                value={ramAppUsageSummary}
-                                                percentage={ramAppUsedPercentage}
-                                                fillColor={memoryAccentSoft}
-                                                trackBackground={trackBackground}
-                                                labelColor={colors.textSecondary}
-                                                valueColor={colors.text}
-                                                testID="settings-memory-app-fill"
-                                            />
-                                        )}
-                                    </ScreenStack>
-
-                                    {canForceUnloadModel ? (
-                                        <Box className="mt-4 border-t pt-3" style={{ borderColor: colors.divider }}>
-                                            <Button
-                                                onPress={unloadActiveModel}
-                                                accessibilityRole="button"
-                                                disabled={false}
-                                                action="softDestructive"
-                                                size="sm"
-                                                className="self-start"
-                                            >
-                                                <MaterialSymbols colorRole="danger" name="close" size="lg" className="" />
-                                                <ButtonText>{t('settings.forceUnloadModel')}</ButtonText>
-                                            </Button>
-                                        </Box>
-                                    ) : null}
-                                </ScreenCard>
-
-                                <ScreenCard padding="compact">
-                                    <Box className="flex-row items-start gap-3">
-                                        <ScreenIconTile iconName="storage" tone="success" />
-                                        <Box className="min-w-0 flex-1">
-                                            <Text colorRole="primary" className="text-base font-semibold  ">
-                                                {t('settings.storageTitle')}
-                                            </Text>
-                                            <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                                                {t('settings.storageDescription')}
-                                            </Text>
-                                        </Box>
-                                    </Box>
-
-                                    <Box className="mt-4 flex-row items-start justify-between gap-3">
-                                        <Box className="min-w-0 flex-1">
-                                            <Text colorRole="primary" className="text-2xl font-extrabold tracking-tight  ">
-                                                {formatSystemCapacity(storageUsedBytes)}
-                                            </Text>
-                                            <Text colorRole="tertiary" className="mt-0.5 text-xs leading-4  ">
-                                                {t('settings.storageUsedOf', { total: formatSystemCapacity(storageTotalBytes) })}
-                                            </Text>
-                                        </Box>
-
-                                        <ScreenCard
-                                            padding="none"
-                                            className="self-start shrink-0 px-3 py-2.5"
-                                        >
-                                            <Text colorRole="tertiary" className="text-2xs font-semibold uppercase tracking-wide  ">
-                                                {t('settings.free')}
-                                            </Text>
-                                            <Text colorRole="success" className="mt-1 text-sm font-extrabold  ">
-                                                {formatSystemCapacity(storageFreeBytes)}
-                                            </Text>
-                                        </ScreenCard>
-                                    </Box>
-
-                                    <Box className="mt-4">
-                                        <LayeredUsageMeter
-                                            rows={[
-                                                {
-                                                    label: t('settings.systemUsage'),
-                                                    value: storageSystemUsageSummary,
-                                                    color: storageAccent,
-                                                },
-                                                {
-                                                    label: t('settings.appFilesUsage'),
-                                                    value: storageAppUsageSummary,
-                                                    color: storageAccentSoft,
-                                                },
-                                            ]}
-                                            basePercentage={storageUsedTrackPercentage}
-                                            baseFillColor={storageAccent}
-                                            overlayPercentage={storageAppTrackPercentage}
-                                            overlayFillColor={storageAccentSoft}
-                                            trackBackground={trackBackground}
-                                            labelColor={colors.textSecondary}
-                                            valueColor={colors.text}
-                                            trackTestID="settings-storage-track"
-                                            baseTestID="settings-storage-used-fill"
-                                            overlayTestID="settings-storage-app-fill"
-                                        />
-                                    </Box>
-                                </ScreenCard>
+                                <SettingsNavCard
+                                    testID="settings-document-search"
+                                    title={t('chat.retrieval.title')}
+                                    description={t('featureModels.searchSettings')}
+                                    iconName="search"
+                                    iconTone="info"
+                                    onPress={() => router.push('/document-search')}
+                                />
+                                <SettingsNavCard
+                                    testID="settings-speech"
+                                    title={t('tts.title')}
+                                    description={t('featureModels.speechSettings')}
+                                    iconName="volume-up"
+                                    onPress={() => router.push('/speech')}
+                                />
                             </ScreenStack>
                         </Box>
 
@@ -693,21 +554,6 @@ const SettingsScreenContent = () => {
                                     onPress={handleStorageManagerPress}
                                 />
                                 <SettingsNavCard
-                                    testID="settings-document-search"
-                                    title={t('chat.retrieval.title')}
-                                    description={t('featureModels.searchSettings')}
-                                    iconName="search"
-                                    iconTone="info"
-                                    onPress={() => router.push('/document-search')}
-                                />
-                                <SettingsNavCard
-                                    testID="settings-speech"
-                                    title={t('tts.title')}
-                                    description={t('featureModels.speechSettings')}
-                                    iconName="volume-up"
-                                    onPress={() => router.push('/speech')}
-                                />
-                                <SettingsNavCard
                                     title={t('settings.huggingFaceToken')}
                                     description={t('settings.huggingFaceTokenDescription')}
                                     iconName="key"
@@ -733,6 +579,169 @@ const SettingsScreenContent = () => {
                                         onPress={handlePerformancePress}
                                     />
                                 ) : null}
+                            </ScreenStack>
+                        </Box>
+
+                        <Box>
+                            <ScreenSectionLabel>{t('settings.resources')}</ScreenSectionLabel>
+                            <ScreenStack className="mt-2" gap="compact">
+                                <ScreenCard padding="compact">
+                                    <Box className="flex-row items-start gap-3">
+                                        <ScreenIconTile iconName="memory" tone="accent" />
+                                        <Box className="min-w-0 flex-1">
+                                            <Text colorRole="primary" className="text-base font-semibold  ">
+                                                {t('settings.memoryTitle')}
+                                            </Text>
+                                            <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
+                                                {t(isSystemRamSource ? 'settings.memoryDescription' : 'settings.memoryDescriptionFallback')}
+                                            </Text>
+                                        </Box>
+                                    </Box>
+
+                                    <Box className="mt-4 flex-row items-start justify-between gap-3">
+                                        <Box className="min-w-0 flex-1">
+                                            <Text colorRole="primary" className="text-2xl font-extrabold tracking-tight  ">
+                                                {ramPrimaryValue}
+                                            </Text>
+                                            <Text colorRole="tertiary" className="mt-0.5 text-xs leading-4  ">
+                                                {ramPrimaryLabel}
+                                            </Text>
+                                        </Box>
+
+                                        <ScreenCard
+                                            padding="none"
+                                            className="self-start shrink-0 px-3 py-2.5"
+                                        >
+                                            <Text colorRole="tertiary" className="text-2xs font-semibold uppercase tracking-wide  ">
+                                                {ramAsideLabel}
+                                            </Text>
+                                            <Text colorRole="accent" className="mt-1 text-sm font-extrabold ">
+                                                {ramAsideValue}
+                                            </Text>
+                                        </ScreenCard>
+                                    </Box>
+
+                                    <ScreenStack className="mt-4" gap="compact">
+                                        {isSystemRamSource ? (
+                                            <LayeredUsageMeter
+                                                rows={[
+                                                    {
+                                                        label: t('settings.systemUsage'),
+                                                        value: ramSystemUsageSummary,
+                                                        color: memoryAccent,
+                                                    },
+                                                    {
+                                                        label: t('settings.appMemory'),
+                                                        value: ramAppUsageSummary,
+                                                        color: memoryAccentSoft,
+                                                    },
+                                                ]}
+                                                basePercentage={ramUsedTrackPercentage}
+                                                baseFillColor={memoryAccent}
+                                                overlayPercentage={ramAppTrackPercentage}
+                                                overlayFillColor={memoryAccentSoft}
+                                                trackBackground={trackBackground}
+                                                labelColor={colors.textSecondary}
+                                                valueColor={colors.text}
+                                                trackTestID="settings-memory-track"
+                                                baseTestID="settings-memory-used-fill"
+                                                overlayTestID="settings-memory-app-fill"
+                                            />
+                                        ) : (
+                                            <UsageMeter
+                                                label={t('settings.appMemory')}
+                                                value={ramAppUsageSummary}
+                                                percentage={ramAppUsedPercentage}
+                                                fillColor={memoryAccentSoft}
+                                                trackBackground={trackBackground}
+                                                labelColor={colors.textSecondary}
+                                                valueColor={colors.text}
+                                                testID="settings-memory-app-fill"
+                                            />
+                                        )}
+                                    </ScreenStack>
+
+                                    {canForceUnloadModel ? (
+                                        <Box className="mt-4 border-t pt-3" style={{ borderColor: colors.divider }}>
+                                            <Button
+                                                onPress={() => confirmActiveModelUnload(t, unloadActiveModel)}
+                                                accessibilityLabel={t('settings.forceUnloadModel')}
+                                                accessibilityRole="button"
+                                                disabled={false}
+                                                action="softDestructive"
+                                                size="sm"
+                                                className="self-start"
+                                            >
+                                                <MaterialSymbols colorRole="danger" name="close" size="lg" className="" />
+                                                <ButtonText>{t('settings.forceUnloadModel')}</ButtonText>
+                                            </Button>
+                                        </Box>
+                                    ) : null}
+                                </ScreenCard>
+
+                                <ScreenCard padding="compact">
+                                    <Box className="flex-row items-start gap-3">
+                                        <ScreenIconTile iconName="storage" tone="success" />
+                                        <Box className="min-w-0 flex-1">
+                                            <Text colorRole="primary" className="text-base font-semibold  ">
+                                                {t('settings.storageTitle')}
+                                            </Text>
+                                            <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
+                                                {t('settings.storageDescription')}
+                                            </Text>
+                                        </Box>
+                                    </Box>
+
+                                    <Box className="mt-4 flex-row items-start justify-between gap-3">
+                                        <Box className="min-w-0 flex-1">
+                                            <Text colorRole="primary" className="text-2xl font-extrabold tracking-tight  ">
+                                                {formatSystemCapacity(storageUsedBytes)}
+                                            </Text>
+                                            <Text colorRole="tertiary" className="mt-0.5 text-xs leading-4  ">
+                                                {t('settings.storageUsedOf', { total: formatSystemCapacity(storageTotalBytes) })}
+                                            </Text>
+                                        </Box>
+
+                                        <ScreenCard
+                                            padding="none"
+                                            className="self-start shrink-0 px-3 py-2.5"
+                                        >
+                                            <Text colorRole="tertiary" className="text-2xs font-semibold uppercase tracking-wide  ">
+                                                {t('settings.free')}
+                                            </Text>
+                                            <Text colorRole="success" className="mt-1 text-sm font-extrabold  ">
+                                                {formatSystemCapacity(storageFreeBytes)}
+                                            </Text>
+                                        </ScreenCard>
+                                    </Box>
+
+                                    <Box className="mt-4">
+                                        <LayeredUsageMeter
+                                            rows={[
+                                                {
+                                                    label: t('settings.systemUsage'),
+                                                    value: storageSystemUsageSummary,
+                                                    color: storageAccent,
+                                                },
+                                                {
+                                                    label: t('settings.appFilesUsage'),
+                                                    value: storageAppUsageSummary,
+                                                    color: storageAccentSoft,
+                                                },
+                                            ]}
+                                            basePercentage={storageUsedTrackPercentage}
+                                            baseFillColor={storageAccent}
+                                            overlayPercentage={storageAppTrackPercentage}
+                                            overlayFillColor={storageAccentSoft}
+                                            trackBackground={trackBackground}
+                                            labelColor={colors.textSecondary}
+                                            valueColor={colors.text}
+                                            trackTestID="settings-storage-track"
+                                            baseTestID="settings-storage-used-fill"
+                                            overlayTestID="settings-storage-app-fill"
+                                        />
+                                    </Box>
+                                </ScreenCard>
                             </ScreenStack>
                         </Box>
                     </ScreenStack>

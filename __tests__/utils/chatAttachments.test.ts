@@ -131,12 +131,12 @@ describe('chatAttachments generic attachment helpers', () => {
     expect(resolveChatAttachmentRuntimeInputs('image')).toEqual(['image']);
     expect(resolveChatAttachmentRuntimeInputs('audio')).toEqual(['audio']);
     expect(resolveChatAttachmentRuntimeInputs('document')).toEqual(['document_text']);
-    expect(resolveChatAttachmentRuntimeInputs('video')).toEqual([]);
+    expect(resolveChatAttachmentRuntimeInputs('video')).toEqual(['video_frames']);
 
     expect(resolveRequiredNativeCapabilities('image')).toEqual(['vision']);
     expect(resolveRequiredNativeCapabilities('audio')).toEqual(['audio']);
     expect(resolveRequiredNativeCapabilities('document')).toEqual([]);
-    expect(resolveRequiredNativeCapabilities('video')).toEqual([]);
+    expect(resolveRequiredNativeCapabilities('video')).toEqual(['vision']);
   });
 
   it('validates sendable copied document drafts across direct and AnyDoc formats', () => {

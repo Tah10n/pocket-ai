@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { MemoryFitDecision, MemoryFitResult } from '../../src/memory/types';
 import {
   ENABLE_NONZERO_PROMPT_STATE_CACHE,
@@ -65,6 +67,26 @@ function resolvePolicy(overrides: Partial<Parameters<typeof resolvePromptStateCa
 }
 
 describe('PromptStateCachePolicy', () => {
+  it('matches the exact GGUF identifiers and cache predicates in the installed llama.rn', () => {
+    const source = readFileSync(resolve(__dirname, '../../node_modules/llama.rn/vendor/llama.cpp/src/llama-arch.cpp'), 'utf8')
+      .replace(/\r\n/gu, '\n');
+    const table = source.split('LLM_ARCH_NAMES = {')[1].split('\n};')[0];
+    const architectures = Array.from(table.matchAll(/\{\s*(LLM_ARCH_[A-Z_0-9]+),\s*"([^"]+)"/gu));
+    const capable = new Set(['recurrent', 'hybrid'].flatMap(kind => {
+      const predicate = source.split('bool llm_arch_is_' + kind + '(')[1].split('\n}')[0];
+      return Array.from(predicate.matchAll(/case (LLM_ARCH_[A-Z_0-9]+):/gu), entry => entry[1]);
+    }));
+    expect(architectures.length).toBeGreaterThan(150);
+    expect(capable.has('LLM_ARCH_MAMBA')).toBe(true);
+    expect(capable.has('LLM_ARCH_QWEN35')).toBe(true);
+    for (const [, key, architecture] of architectures) {
+      const policy = resolvePolicy({ ggufMetadata: { 'general.architecture': architecture } });
+      const eligibility = key === 'LLM_ARCH_UNKNOWN' ? 'unknown' : capable.has(key) ? 'eligible' : 'ineligible';
+      expect({ architecture, eligibility: policy.eligibility, budget: policy.budgetMb })
+        .toEqual({ architecture, eligibility, budget: 0 });
+    }
+  });
+
   it.each([
     ['mamba', 'cpu'],
     ['rwkv7', 'gpu'],

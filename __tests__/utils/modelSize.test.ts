@@ -106,6 +106,15 @@ describe('modelSize', () => {
     expect(formatModelFileSize(1.5 * DECIMAL_GIGABYTE, 'Unknown')).toBe('1.50 GB');
   });
 
+  it('uses Russian units and a decimal comma for both sizes and never rounds a tiny file down to zero', () => {
+    expect(formatModelSizeBreakdown(130_000_000, 240_000_000, 'Unknown', 'ru-RU')).toEqual({
+      fileLabel: '0,13 ГБ', combinedLabel: '0,24 ГБ',
+    });
+    expect(formatModelFileSize(3_500_000, 'Unknown', 'ru')).toBe('<0,01 ГБ');
+    expect(formatModelFileSize(3_500_000, 'Unknown', 'en')).toBe('<0.01 GB');
+    expect(formatModelFileSize(null, 'Неизвестно', 'ru')).toBe('Неизвестно');
+  });
+
   it('returns the unknown label for invalid values', () => {
     expect(formatModelFileSize(null, 'Unknown')).toBe('Unknown');
     expect(formatModelFileSize(undefined, 'Unknown')).toBe('Unknown');

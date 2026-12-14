@@ -4,15 +4,13 @@ Last updated: 2026-10-03
 
 Pocket AI's multimodal attachment pipeline is designed to keep user files local while passing
 supported media to the on-device `llama.rn` runtime. The current product surface uses one shared
-attachment lifecycle for still images, audio files, and local documents. Availability in the
-composer is capability-gated: the app exposes an attachment type only when the loaded model,
-runtime state, and local processors can handle it safely. Video attachment processing is disabled;
-old persisted video metadata may still be read for chat-history compatibility.
+attachment lifecycle for still images, audio, local documents and short video clips. The composer
+offers each type only when the loaded model, runtime and local processors support it.
 
 ## Current Runtime Contract
 
 The app pins `llama.rn` through `package.json` and validates the installed runtime declarations
-before relying on native multimodal behavior. With exactly pinned `llama.rn@0.13.0-rc.3`, the native chat message
+before relying on native multimodal behavior. With exactly pinned `llama.rn@0.13.0`, the native chat message
 contract accepts:
 
 - plain text message content
@@ -34,7 +32,7 @@ The shared attachment contract separates user-facing attachment kinds from runti
 - `image` maps to native vision input.
 - `audio` maps to native audio input.
 - `document` maps to locally extracted text.
-- `video` is retained only as a legacy persisted metadata kind. It maps to no runtime input.
+- A prepared Android `video` maps to vision input through a private silent clip. Older records stay display-only.
 
 All selected files are copied into app-managed storage before durable persistence. The app stores
 message-owned metadata and derived attachment links instead of keeping external picker URIs.
@@ -53,9 +51,9 @@ Catalog evidence can mark image, audio, or video as likely supported, but it is 
 native media. Image and audio sending require an active model, a ready projector, and runtime
 confirmation for the matching modality. Audio-only model metadata is allowed: the app still resolves
 and initializes the projector path, then enables audio only if the runtime confirms audio support.
-Document support depends on local processors and does not require a projector. Video declarations are
-retained as catalog metadata only; composer video attachment, sampled-frame processing, and direct
-video input are disabled.
+Document support depends on local processors and does not require a projector. Video requires
+a ready vision projector and the Android clip preparation module. A catalog video tag alone
+cannot enable it.
 
 When a model declares multiple native media modalities, runtime readiness can be partial. For
 example, a model may remain ready for vision if the active runtime confirms vision but not audio. In
@@ -97,8 +95,7 @@ Before inference:
 - Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, and text-based PDF files use the
   serial native document processor and question-aware bounded context selection described in
   [`document-processing.md`](./document-processing.md)
-- video attachments are not accepted for new sends and legacy video metadata is not converted into
-  inference content
+- one validated clip can be sent as local vision media. The native video reader samples frames on demand
 
 Text-only chat remains available when projector setup is missing, ambiguous, failed, or unsupported.
 
@@ -223,19 +220,31 @@ matrices retain separate verification scope.
 
 ## Video Attachments
 
-Video attachment processing is currently disabled. The composer does not expose a video picker, the
-app does not copy new videos for chat messages, no native frame-sampler module is installed, and
-`video` attachments map to no runtime input.
+With a vision model loaded, use the attachment menu to choose an H.264 MP4 in the
+Android document picker. A clip may be up to two seconds and 8 MiB, with a short side
+up to 720 pixels and a long side up to 1,280. The video track must begin on a keyframe
+and contain 2–120 samples at an average of at most 60 fps. Admission checks the actual
+timestamps as well as the declared duration.
 
-Legacy chat history can still contain video metadata and derived-frame metadata from older local
-builds. Persistence sanitization keeps that metadata bounded so old conversations can render and be
-cleaned up, but regeneration and new inference requests do not send video bytes, sampled frames, or
-video audio tracks.
+Android reads a bounded stream and remuxes its single video track into a new app-private
+`.clip.mp4`. Audio, subtitles and location tracks are discarded. The source file stays
+unchanged. The app inspects the copy again before inference, checking its SHA-256,
+dimensions, size, frame count, duration and available decoder memory. Incompatible,
+missing or changed files cannot be sent. The native reader targets two frames per second
+with a maximum of four sampled frames. Model-specific sampling can select fewer
+or more frames within this limit. The Idefics3 projector used by SmolVLM receives
+one global view per video frame, following the [SmolVLM video processor](https://github.com/huggingface/transformers/blob/main/src/transformers/models/smolvlm/video_processing_smolvlm.py).
+Standalone photos can still use high-resolution tiles.
+No frame files are kept in chat history. Short events can fall between samples.
+Even models that accept a clip can miss a change or describe only one frame.
+
+Historical attachment metadata without a verified, current clip cannot authorize video
+processing. Reattach the original to use it in a new request.
 
 ## Privacy And Logging
 
 The app must not log raw prompts, extracted document text, private file paths, image bytes, audio
-bytes, legacy video bytes, picker URIs, or base64 media payloads. Error reports may include non-sensitive
+bytes, video bytes, picker URIs, or base64 media payloads. Error reports may include non-sensitive
 readiness and capability state, attachment counts, byte counts, processor IDs, and error codes, but
 media paths and structured media payloads must be redacted before export or logging.
 Derived-index excerpts, vectors and reconstructible compatibility identities must also stay out of diagnostics and exported error reports.

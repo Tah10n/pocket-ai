@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, StyleSheet, useWindowDimensions } from 'react-native';
+import { StyleSheet, useWindowDimensions } from 'react-native';
+import { KeyboardAwareModal } from './ModalKeyboardBoundary';
 import Slider from '@react-native-community/slider';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -923,7 +924,7 @@ export function ModelParametersSheet({
   ) : null;
 
   return (
-    <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
+    <KeyboardAwareModal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
       <ScreenModalOverlay>
         <Pressable className="flex-1" onPress={onClose} />
         <ScreenSheet
@@ -1849,7 +1850,7 @@ export function ModelParametersSheet({
           {shouldInlineFooterInScroll ? null : footerContent}
         </ScreenSheet>
       </ScreenModalOverlay>
-    </Modal>
+    </KeyboardAwareModal>
   );
 }
 

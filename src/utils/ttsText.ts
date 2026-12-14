@@ -6,6 +6,27 @@ export interface PreparedSpeechText {
   readonly reason?: 'structured' | 'code' | 'table' | 'markup';
 }
 
+/** Check writing systems only. Numbers, punctuation and unfamiliar language tags are neutral. */
+export function getTtsTextCompatibility(text: string, language: string): 'compatible' | 'mixed' | 'incompatible' {
+  const alphabet = language === 'en' ? /\p{Script=Latin}/u
+    : language === 'ru' ? /\p{Script=Cyrillic}/u
+    : language === 'zh-tw' ? /[\p{Script=Han}\p{Script=Bopomofo}]/u : null;
+  if (!alphabet) return 'compatible';
+  let matched = false;
+  let other = false;
+  for (const letter of text) {
+    if (!/\p{L}/u.test(letter)) continue;
+    if (alphabet.test(letter)) matched = true;
+    else other = true;
+    if (matched && other) return 'mixed';
+  }
+  return other ? 'incompatible' : 'compatible';
+}
+
+export function isTtsTextCompatible(text: string, language: string): boolean {
+  return getTtsTextCompatibility(text, language) !== 'incompatible';
+}
+
 export class TtsTextError extends Error {
   readonly code = 'unsafe_content';
   constructor() {
@@ -19,7 +40,8 @@ function assertVisibleContentOnly(text: string): void {
   // The caller supplies only a finished message's visible body, never tool rounds.
   const protocol = /<\|[^\n]*|<channel\||<\/?(?:think|thinking|tool_call|tool_calls|tool_response|function_call)\b|\[\/?THINK\]|"(?:tool_calls|tool_call_id|reasoning_content|media_paths)"\s*:/i;
   const privatePath = /\bfile:\/\/|\b[a-z]:[\\/]|\/(?:data\/(?:user|data)|storage\/emulated|private\/var|var\/mobile)\//i;
-  if (protocol.test(text) || privatePath.test(text)) throw new TtsTextError();
+  const voiceMarker = /<__(?:voice|codec:[^>\n]*)__>/iu;
+  if (protocol.test(text) || voiceMarker.test(text) || privatePath.test(text)) throw new TtsTextError();
 }
 
 function simplifyMarkdownLine(line: string): string {

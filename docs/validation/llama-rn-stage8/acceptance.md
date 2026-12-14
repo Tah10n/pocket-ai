@@ -31,4 +31,4 @@ Use the named, debug-signed QA release with an embedded bundle. With the QA flag
 node scripts/android-scenarios.js --serial <serial> --skip-build --apk-variant release --isolated-qa-install --qa-instance stage81 --scenario runtime-inference-lifecycle --fail-on-skip
 ```
 
-Open **QA parallel requests** in Chat with the pinned CPU text model loaded. Run the one-slot, timing, and individual Stop checks. Use the ordinary **Compare two answers** control to exercise closing without choosing, choosing a result, and reopening the chat. Return to QA to download the pinned auxiliary files, apply LoRA, and run queued retrieval and restoration.
+Open **QA parallel requests** in Chat with the pinned CPU text model loaded. Run the one-slot, timing, and individual Stop checks. Use the ordinary **Compare two answers** control to exercise closing without choosing, choosing a result, and reopening the chat. Start a new chat before returning to QA to download the pinned auxiliary files, apply LoRA, and run queued retrieval and restoration. An existing conversation restores its own saved adapter selection.

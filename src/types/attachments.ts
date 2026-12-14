@@ -43,7 +43,7 @@ export type ChatDocumentAttachmentDraftErrorReason =
   | 'semantic_spreadsheet'
   | 'cancelled';
 
-export type ChatMediaAttachmentDraftKind = 'audio';
+export type ChatMediaAttachmentDraftKind = 'audio' | 'video';
 
 export type ChatMediaAttachmentDraftCopyStatus =
   | 'pending'
@@ -124,6 +124,8 @@ export interface ChatVideoAttachmentMetadata {
   durationMs?: number;
   width?: number;
   height?: number;
+  frameCount?: number;
+  sha256?: string;
   derivedAttachmentIds: string[];
   samplingVersion: number;
 }
@@ -177,4 +179,5 @@ export interface ChatMediaAttachmentDraft {
   copyStatus: ChatMediaAttachmentDraftCopyStatus;
   errorReason?: ChatMediaAttachmentDraftErrorReason;
   audio?: ChatAudioAttachmentMetadata;
+  video?: ChatVideoAttachmentMetadata;
 }

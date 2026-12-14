@@ -21,8 +21,8 @@ export function AndroidQaParallelRequestsPanel() {
       <Box className="flex-1 justify-center bg-background-0/90 px-6">
         <ScrollView style={{ flexGrow: 0 }}><Box className="gap-3 rounded-2xl border border-outline-200 bg-background-50 p-4">
           <Text colorRole="primary" className="text-lg font-semibold">QA parallel requests</Text>
-          <Text colorRole="secondary" className="text-sm">{evidence.phase}</Text>
-          <Text colorRole="secondary" className="text-sm">Load the pinned CPU text fixture first. Auxiliary QA requires its LoRA and selected pinned embedding/reranker files.</Text>
+          <Text colorRole="secondary" className="text-sm">{evidence.phase}{evidence.failureCode ? ' · ' + evidence.failureCode : ''}</Text>
+          <Text colorRole="secondary" className="text-sm">Load the pinned CPU text fixture. Before auxiliary setup, start a new chat so an existing conversation cannot restore its own LoRA selection.</Text>
           <Box accessible collapsable={false} testID="chat-qa-parallel-evidence"
             accessibilityLabel={JSON.stringify(evidence)} className="h-1" />
           <Button size="sm" action="secondary" testID="chat-qa-parallel-single" disabled={busy}

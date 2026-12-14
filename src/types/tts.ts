@@ -1,4 +1,4 @@
-// rc.3 returns talker_embd for Qwen3 even though its public formatter type omits it.
+// Local decoder layouts. llama.rn 0.13.0 labels all formatted requests as tokens.
 export type TtsFlow = 'tokens' | 'continuous_embd' | 'talker_embd';
 export type TtsReferenceSource =
   | { readonly kind: 'temporary'; readonly sourceUri: string; readonly sourceSha256: string;
@@ -6,7 +6,7 @@ export type TtsReferenceSource =
   | { readonly kind: 'saved'; readonly voiceId: string; readonly sourceSha256: string };
 export type TtsVoiceSelection = { readonly kind: 'speakerless' }
   | { readonly kind: 'builtin'; readonly voice: string }
-  | { readonly kind: 'reference'; readonly source: TtsReferenceSource; readonly bake?: 'lazy' | 'eager' };
+  | { readonly kind: 'reference'; readonly source: TtsReferenceSource };
 export type TtsPhase = 'checking' | 'loading' | 'synthesizing' | 'decoding' | 'releasing' | 'restoring'
   | 'ready' | 'starting' | 'playing' | 'paused' | 'stopping' | 'stopped' | 'error';
 export type TtsErrorCode = 'selection_missing' | 'selection_changed' | 'files_missing' | 'integrity_failed'
@@ -109,14 +109,14 @@ export const TTS_LIMITS = Object.freeze({
 export const TTS_FAILURE_STAGES = [
   'adapter_prepare', 'base_lora_load', 'tts_fixture_prepare', 'tts_admission', 'tts_setup', 'tts_detach',
   'tts_backbone_init', 'vocoder_init', 'getTTSCapabilities', 'builtin_voice_lookup', 'phonemizer',
-  'speaker_create', 'speaker_bake', 'formatter', 'prompt_prepare', 'completion', 'completion_stop',
+  'speaker_create', 'formatter', 'prompt_prepare', 'completion', 'completion_stop',
   'decode', 'wav_encode', 'speaker_release', 'vocoder_release', 'context_release', 'restore', 'qa_voice_sequence',
 ] as const;
 export type TtsFailureStage = typeof TTS_FAILURE_STAGES[number];
 export function isTtsFailureStage(value: unknown): value is TtsFailureStage {
   return typeof value === 'string' && TTS_FAILURE_STAGES.includes(value as TtsFailureStage);
 }
-export type TtsOperation = 'vocoder_init' | 'speaker_create' | 'speaker_bake' | 'speaker_release'
+export type TtsOperation = 'vocoder_init' | 'speaker_create' | 'speaker_release'
   | 'phonemizer' | 'phonemizer_module_init' | 'phonemizer_conversion' | 'prompt_prepare' | 'formatter' | 'completion' | 'completion_stop' | 'decode' | 'vocoder_release';
 export interface TtsObservation {
   termination?: TtsTerminationDiagnostics;
@@ -134,8 +134,8 @@ export interface TtsObservation {
   tokensEvaluated?: number;
   interrupted?: boolean;
   stoppedEos?: boolean;
-  speakerRows?: number;
-  speakerBaked?: boolean;
+  /** The created speaker was passed to this call. No identifiers or audio leave the runtime. */
+  speakerPassed?: boolean;
   elapsedMs?: number;
   nativePrefillMs?: number;
   nativeGenerationMs?: number;
@@ -145,7 +145,7 @@ export interface TtsObservation {
  * First/repeat describes requests in this process, never a warm native context or OS cache. */
 export const TTS_LATENCY_STAGES = [
   'file_validation', 'release_chat', 'backbone_init', 'vocoder_init', 'phonemizer',
-  'phonemizer_module_init', 'phonemizer_conversion', 'speaker_create', 'speaker_bake',
+  'phonemizer_module_init', 'phonemizer_conversion', 'speaker_create',
   'formatter', 'prompt_prepare', 'completion', 'completion_stop', 'decode', 'speaker_release',
   'vocoder_release', 'context_release', 'restore_chat', 'wav_player_prepare',
 ] as const;
@@ -188,7 +188,7 @@ export function sanitizeTtsLatency(value: unknown): TtsLatency | undefined {
 export function sanitizeTtsObservation(value: unknown): TtsObservation | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const source = value as Record<string, unknown>;
-  const operations = ['vocoder_init', 'speaker_create', 'speaker_bake', 'speaker_release',
+  const operations = ['vocoder_init', 'speaker_create', 'speaker_release',
     'phonemizer', 'phonemizer_module_init', 'phonemizer_conversion', 'prompt_prepare', 'formatter',
     'completion', 'completion_stop', 'decode', 'vocoder_release', 'first_failure'];
   if (!operations.includes(source.operation as string) || !['started', 'settled', 'failed'].includes(source.phase as string)) return undefined;
@@ -197,11 +197,13 @@ export function sanitizeTtsObservation(value: unknown): TtsObservation | undefin
     const termination = sanitizeTtsTerminationDiagnostics(source.termination);
     if (termination) result.termination = termination;
   }
+  if ((source.operation === 'formatter' || source.operation === 'completion') && source.phase === 'settled'
+    && typeof source.speakerPassed === 'boolean') result.speakerPassed = source.speakerPassed;
   if (isTtsFailureStage(source.failureStage)) result.failureStage = source.failureStage;
   if (source.operation === 'first_failure' && source.phase === 'failed' && source.failureStage === 'completion'
     && source.failureReason === 'grammar_parse_failed') result.failureReason = 'grammar_parse_failed';
   if (['tokens', 'continuous_embd', 'talker_embd'].includes(source.flow as string)) result.flow = source.flow as TtsFlow;
-  for (const key of ['elementCount', 'sampleRate', 'sampleCount', 'tokensPredicted', 'tokensEvaluated', 'speakerRows', 'promptTokens'] as const) {
+  for (const key of ['elementCount', 'sampleRate', 'sampleCount', 'tokensPredicted', 'tokensEvaluated', 'promptTokens'] as const) {
     const number = source[key];
     if (typeof number === 'number' && Number.isSafeInteger(number) && number >= 0 && number <= 1_000_000) result[key] = number;
   }
@@ -209,7 +211,7 @@ export function sanitizeTtsObservation(value: unknown): TtsObservation | undefin
     const number = boundedTtsLatencyMs(source[key]);
     if (number !== undefined) result[key] = number;
   }
-  for (const key of ['interrupted', 'stoppedEos', 'speakerBaked', 'grammarPresent'] as const) {
+  for (const key of ['interrupted', 'stoppedEos', 'grammarPresent'] as const) {
     if (typeof source[key] === 'boolean') result[key] = source[key];
   }
   return result;

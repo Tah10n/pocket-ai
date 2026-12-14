@@ -3,18 +3,21 @@ const { sanitizeAudioStage7Evidence, validateAudioStage7Evidence, validateStage7
 const { buildScenarios, configureScenarioBuildEnvironment, validateScenarioExecutionOptions,
   grantStage7MicrophoneAfterExplicitRecord, parseUiSnapshot } = require('../../scripts/android-scenarios');
 const initial = mode => ({ schemaVersion: 1, status: 'native_passed', phase: 'complete', mode, requiresForceStop: false,
-  runtimeVersion: '0.13.0-rc.3', backend: 'cpu', contentVerification: 'not_run', referenceConditioning: 'not_run', steps: [] });
-const neuFields = { profileId: 'neutts-nano-q4_k_m-neucodec-q8_0', sampleRate: 24000, sampleCount: 12000, profileRestored: true, chatUnchanged: true, phonemizerElapsedMs: 20, phonemizerConversionMs: 5,
+  runtimeVersion: '0.13.0', backend: 'cpu', contentVerification: 'not_run', referenceConditioning: 'not_run', steps: [] });
+const operations = ['vocoder_init', 'speaker_create', 'formatter', 'prompt_prepare', 'completion', 'decode', 'speaker_release', 'vocoder_release'];
+const neuFields = { speakerPassed: true, profileId: 'neutts-nano-q4_k_m-neucodec-q8_0', sampleRate: 24000, sampleCount: 12000, profileRestored: true, chatUnchanged: true, phonemizerElapsedMs: 20, phonemizerConversionMs: 5,
   termination: { schemaVersion: 1, sampledTokenCount: 50, audioTokenCount: 49, stopTokenKind: 'expected_speech_end' },
-  operations: ['phonemizer', 'phonemizer_conversion', 'formatter', 'completion', 'decode'] };
+  operations: ['vocoder_init', 'phonemizer_conversion', 'phonemizer', 'speaker_create',
+    'phonemizer_conversion', 'phonemizer', ...operations.slice(2)] };
 const step = (id, fields = {}) => ({ id, status: 'passed', ...fields });
 it('drops every source/transcript/phoneme/native-handle field from receipts', () => {
   const safe = sanitizeAudioStage7Evidence({ ...initial('voices'), transcript: 'private', sourceUri: '/private/audio',
     referenceConditioning: 'passed', contentVerification: 'passed',
-    steps: [step('qwen-r1-eager', { speakerId: 123, refText: 'private', phones: 'private', pcm: [1],
+    steps: [step('qwen-r1', { speakerId: 123, refText: 'private', phones: 'private', pcm: [1],
       sourceUri: '/private', operations: ['speaker_create', 'private text'], speakerRows: 1 })] });
   expect(safe).toMatchObject({ referenceConditioning: 'not_run', contentVerification: 'not_run',
-    steps: [{ operations: ['speaker_create'], speakerRows: 1 }] });
+    steps: [{ operations: ['speaker_create'] }] });
+  expect(safe.steps[0]).not.toHaveProperty('speakerRows');
   expect(JSON.stringify(safe)).not.toMatch(/private|speakerId|sourceUri|refText|phones|pcm/u);
 });
 it('retains only failed phonemizer diagnostics with finite reasons and bounded integer timings', () => {
@@ -53,17 +56,23 @@ it('requires separate imported and recorded audio content proof', () => {
   input.steps[1].contentMatched = false;
   expect(() => validateAudioStage7Evidence(input, 'input')).toThrow();
 });
-it('requires actual bake receipt and release order rather than random output hashes', () => {
-  const operations = ['vocoder_init', 'speaker_create', 'speaker_bake', 'formatter', 'completion', 'decode', 'speaker_release', 'vocoder_release'];
-  const common = { sampleRate: 24000, sampleCount: 12000, profileRestored: true, chatUnchanged: true };
-  const voices = { ...initial('voices'), steps: [step('neu-synthetic-first', neuFields), step('neu-synthetic-repeat', neuFields), step('reference-r1'), step('reference-r2'),
-  step('qwen-r1-eager', { ...common, speakerRows: 1, speakerBaked: true, operations }),
-  step('qwen-r2-lazy', { ...common, speakerRows: 1, speakerBaked: true, operations: operations.filter(op => op !== 'speaker_bake') }),
-  step('qwen-no-reference', { ...common, operations: ['formatter', 'completion', 'decode'] }),
-  step('chat_after', { profileRestored: true }), step('voice_saved', { handlesPersisted: false })] };
+it('requires the same speaker through completion and release in native lifecycle order', () => {
+  const common = { profileId: 'qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0', operations,
+    sampleRate: 24000, sampleCount: 12000, profileRestored: true, chatUnchanged: true, speakerPassed: true };
+  const voices = { ...initial('voices'), steps: [step('neu-synthetic-first', neuFields), step('neu-synthetic-repeat', neuFields),
+    step('reference-r1'), step('reference-r2'), step('qwen-r1', common), step('qwen-r2', common), step('qwen-synthetic', common),
+    step('chat_after', { profileRestored: true }), step('voice_saved', { handlesPersisted: false })] };
   expect(validateAudioStage7Evidence(voices, 'voices')).toBe(voices);
-  voices.steps.find(item => item.id === 'qwen-r1-eager').speakerBaked = false;
-  expect(() => validateAudioStage7Evidence(voices, 'voices')).toThrow();
+  for (const change of [{ speakerPassed: false }, { speakerPassed: undefined }, { speakerRows: 1, speakerBaked: true },
+    { operations: [...operations, 'speaker_bake'] }, { operations: operations.filter(op => op !== 'speaker_create') },
+    { operations: [...operations.slice(0, -2), 'vocoder_release', 'speaker_release'] }, { sampleCount: 384001 }]) {
+    const invalid = { ...voices, steps: voices.steps.map(item => item.id === 'qwen-r1' ? { ...item, ...change } : item) };
+    expect(() => validateAudioStage7Evidence(sanitizeAudioStage7Evidence(invalid), 'voices')).toThrow();
+  }
+  for (const invalid of [{ ...voices, runtimeVersion: '0.13.0-rc.3' },
+    { ...voices, steps: [...voices.steps, step('qwen-r1-eager')] }]) {
+    expect(() => validateAudioStage7Evidence(sanitizeAudioStage7Evidence(invalid), 'voices')).toThrow();
+  }
 });
 it('accepts only the current exact controlled grpc fixture injection after actual Record', () => {
   const now = Date.now();
@@ -101,7 +110,7 @@ it('requires actual native synthesis and decode for targeted phonemizer acceptan
   const evidence = { ...initial('phonemizer'), steps: [
     step('neu-synthetic-first', { ...neuFields, sampleRate: 24000, sampleCount: 12000, profileRestored: true, chatUnchanged: true,
       phonemizerElapsedMs: 20, phonemizerModuleInitMs: 15, phonemizerConversionMs: 5,
-      operations: ['phonemizer_module_init', 'phonemizer_conversion', 'phonemizer', 'formatter', 'completion', 'decode'] }),
+      operations: ['phonemizer_module_init', ...neuFields.operations] }),
     step('neu-synthetic-repeat', neuFields),
     step('chat_after', { profileRestored: true })] };
   expect(validateAudioStage7Evidence(sanitizeAudioStage7Evidence(evidence), 'phonemizer').steps[0])
@@ -196,7 +205,7 @@ it('requires both new targets to execute production phonemization and reach expe
 it('requires exact new clip exports rather than only a matching clip count', () => {
   const clips = ['neu-synthetic-first', 'neu-synthetic-repeat'];
   expect(() => validateStage7CopiedClips(new Set(clips), 'phonemizer')).not.toThrow();
-  expect(() => validateStage7CopiedClips(new Set([...clips, 'qwen-r1-eager', 'qwen-r2-lazy', 'qwen-no-reference']), 'voices')).not.toThrow();
+  expect(() => validateStage7CopiedClips(new Set([...clips, 'qwen-r1', 'qwen-r2', 'qwen-synthetic']), 'voices')).not.toThrow();
   for (const ids of [['neu-jo', 'neu-synthetic-repeat'], ['neu-canonical', 'neu-synthetic-first'], [clips[0]], [...clips, 'neu-jo']]) {
     expect(() => validateStage7CopiedClips(new Set(ids), 'phonemizer')).toThrow();
   }

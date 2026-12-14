@@ -39,11 +39,11 @@ not on `PATH`). These checks do not substitute for Android/iOS builds or speech 
 
 ## Assets and model weights
 
-The bundled `pocket-synthetic-en-v1` reference is newly generated from speakerless OuteTTS
-speech and encoded with a pinned Apache-2.0 distill encoder. Its JSON provenance records
-source/encoder hashes and licenses. No upstream Neu Jo, Dave, Greta or Juliette reference
-material is bundled; the exact-version postinstall patch removes those payloads and their
-embedded source maps from `llama.rn` before bundling. Old diagnostic selectors fail closed.
+The bundled [synthetic references](assets/tts/README.md) are an English OuteTTS
+output and a Russian eSpeak NG output. Both were generated without a personal
+voice sample. The app verifies the format and hash before speaker creation. No upstream
+Neu Jo, Dave, Greta or Juliette reference material is bundled. Postinstall verifies the
+pinned llama.rn 0.13.0 voice sources and rejects legacy voice payloads and source maps.
 
 User-downloaded model weights retain their own terms. A conditional NeuTTS model license
 is not relicensed by the application's GPL terms. Review the model license for your use.

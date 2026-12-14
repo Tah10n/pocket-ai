@@ -1,5 +1,6 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import * as RNFS from 'react-native-fs';
+import llamaPackageJson from 'llama.rn/package.json';
 import fixture from '../../docs/validation/llama-rn-stage5/retrieval-fixtures.json';
 import loraFixture from '../../docs/validation/llama-rn-stage3/lora-fixture.json';
 import type { AppendUserMessageOptions } from '../hooks/useChatSession';
@@ -75,7 +76,7 @@ type Checkpoint = Saved & { version: 1; ownedThreads: string[]; owners: Owner[];
 const CHECKPOINT_KEY = 'android-qa:document-index-publication:v1';
 const TITLE = 'Android index publication QA';
 const initial = (): AndroidQaDocumentIndexPublicationEvidence => ({ schemaVersion: 1, fixtureId: fixture.fixtureId,
-  runtimeVersion: fixture.runtimeVersion, backend: 'cpu', status: 'idle', phase: 'idle', steps: [], requiresForceStop: false });
+  runtimeVersion: llamaPackageJson.version, backend: 'cpu', status: 'idle', phase: 'idle', steps: [], requiresForceStop: false });
 let evidence = initial(); let active: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 export const getAndroidQaDocumentIndexPublicationEvidence = () => evidence;

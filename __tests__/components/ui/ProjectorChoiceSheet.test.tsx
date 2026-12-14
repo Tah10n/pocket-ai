@@ -88,25 +88,34 @@ describe('ProjectorChoiceSheet', () => {
     expect(mockLastListPickerProps.title).toBe('models.multimodal.projectorChoiceTitle');
     expect(mockLastListPickerProps.testID).toBe('projector-choice-sheet');
     expect(mockLastListPickerProps.selectedLabel).toBe('resources.selected');
-    expect(firstItem.title).toBe('mmproj-a.gguf - 0.51 GB');
-    expect(secondItem.title).toBe('mmproj-b.gguf - 0.26 GB');
-    expect(firstItem.badges).toEqual([
-      expect.objectContaining({
-        key: 'lifecycle',
-        label: 'models.multimodal.projectorAvailable',
-        tone: 'neutral',
-      }),
+    expect(firstItem.title).toBe('0.51 GB');
+    expect(secondItem.title).toBe('0.26 GB');
+    expect(firstItem.badges).toEqual([]);
+    expect(secondItem.badges).toEqual([
+      expect.objectContaining({ key: 'size', label: 'models.multimodal.projectorSmallest' }),
     ]);
     expect(firstItem.accessibilityLabel).toBe('models.multimodal.projectorChoiceItemAccessibilityLabel');
     expect(mockT).toHaveBeenCalledWith('models.multimodal.projectorChoiceItemAccessibilityLabel', {
       modelName: 'Model',
-      title: 'mmproj-a.gguf - 0.51 GB',
+      title: '0.51 GB',
       fileName: 'mmproj-a.gguf',
     });
 
     firstItem.onPress();
     expect(onSelectProjector).toHaveBeenCalledWith('projector-org-model-main-mmproj-a.gguf');
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('keeps precision and size ahead of long filenames and skips comparisons with unknown sizes', () => {
+    const model = buildModel();
+    const name = 'mmproj-SmolVLM2-256M-Video-Instruct-Q8_0.gguf';
+    model.projectorCandidates = [
+      buildProjector({ fileName: name, size: 103_769_856 }),
+      buildProjector({ id: 'other', fileName: 'mmproj-SmolVLM2-256M-Video-Instruct-BF16.gguf', size: null }),
+    ];
+    render(<ProjectorChoiceSheet visible model={model} onSelectProjector={jest.fn()} onClose={jest.fn()} />);
+    const item = mockLastListPickerProps.items.find((value: { supportingText?: string }) => value.supportingText === name);
+    expect(item).toMatchObject({ title: 'Q8_0 · 0.10 GB', badges: [] });
   });
 
   it('closes without selecting when the current projector is reselected', () => {

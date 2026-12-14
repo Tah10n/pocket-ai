@@ -72,8 +72,8 @@ describe('local speech export ownership', () => {
     expect(fs.existsSync(temporary)).toBe(false);
   });
   it.each(['neu-synthetic-first', 'neu-synthetic-repeat', 'tokens-1', 'tokens-2', 'tokens-retry',
-    'continuous_embd-1', 'continuous_embd-2', 'continuous_embd-retry', 'qwen-r1-eager',
-    'qwen-r2-lazy', 'qwen-no-reference', 'qwen-saved-cold'])(
+    'continuous_embd-1', 'continuous_embd-2', 'continuous_embd-retry', 'qwen-r1',
+    'qwen-r2', 'qwen-synthetic', 'qwen-saved-cold'])(
     'exports the current fixed identity %s with exact validated WAV bytes', id => {
       const directory = resolveExternalTtsDirectory(path.join(temporary, 'audio'), publicRoot);
       const result = exportLocalTtsClip(directory, id, wav(), step);
@@ -103,8 +103,8 @@ describe('local speech export ownership', () => {
     expect(() => exportLocalTtsClip(directory, 'recorded', bytes, receipt)).toThrow();
     expect(fs.readFileSync(path.join(directory, result.filename))).toEqual(saved);
   });
-  it.each(['tokens-1', 'continuous_embd-1', 'neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1-eager', 'qwen-r2-lazy',
-    'qwen-no-reference', 'qwen-saved-cold'])('keeps the same twenty-second clip outside the TTS limit for %s', id => {
+  it.each(['tokens-1', 'continuous_embd-1', 'neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1', 'qwen-r2',
+    'qwen-synthetic', 'qwen-saved-cold'])('keeps the same twenty-second clip outside the TTS limit for %s', id => {
     const directory = resolveExternalTtsDirectory(path.join(temporary, 'audio'), publicRoot);
     const receipt = recording(320000);
     expect(() => exportLocalTtsClip(directory, id, wav(receipt), receipt)).toThrow(/bounded mono PCM receipt/u);

@@ -5,21 +5,22 @@ const path = require('node:path');
 const { sanitizeTtsEvidence, validateTtsEvidence, validateTtsWav, validateTtsPlaybackEvidence } = require('../../scripts/lib/tts-evidence');
 const fixtures = require('../../docs/validation/llama-rn-stage6/tts-fixtures.json');
 const patchSha256 = crypto.createHash('sha256').update(fs.readFileSync(
-  path.resolve(__dirname, '../../patches/llama-rn-0.13.0-rc.3.js'), 'utf8').replace(/\r\n/gu, '\n')).digest('hex');
+  path.resolve(__dirname, '../../patches/llama-rn-0.13.0.js'), 'utf8').replace(/\r\n/gu, '\n')).digest('hex');
 const proofError = 'Incomplete native TTS/decode/playback/lifecycle evidence.';
 const wavError = 'Exported clip differs from the bounded mono PCM receipt.';
 
 function clip(flow = 'tokens', suffix = '1') {
   const mapping = fixtures.fixtures.find(item => item.flow === flow).mapping;
-  const sampleCount = mapping.samplesPerFrame * 2;
+  const frames = mapping.latentFramesPerGenerationStep ?? 2;
+  const sampleCount = mapping.samplesPerFrame * frames;
   return { id: `${flow}-${suffix}`, status: 'passed', flow, nativeSynthesis: 'passed', decode: 'passed', playback: 'passed',
     contentVerification: 'not_run', profileRestored: true, chatUnchanged: true, deletionRejected: true,
     sampleRate: mapping.sampleRate, sampleCount, duration: sampleCount / mapping.sampleRate,
-    elementCount: (mapping.codesPerFrame ?? mapping.embeddingDim) * 2 };
+    elementCount: (mapping.codesPerFrame ?? mapping.embeddingDim) * frames };
 }
 function evidence(flow = 'tokens') {
   return { schemaVersion: 1, status: 'native_passed', phase: 'complete', flow, requiresForceStop: false,
-    backend: 'cpu', runtimeVersion: '0.13.0-rc.3', patchSha256, contentVerification: 'not_run',
+    backend: 'cpu', runtimeVersion: '0.13.0', patchSha256, contentVerification: 'not_run',
     steps: [...['1', '2', 'retry'].map(suffix => clip(flow, suffix)),
       { id: 'stop_drain', status: 'passed', flow, interrupted: true, completionDrained: true, profileRestored: true, chatUnchanged: true },
       { id: 'chat_after', status: 'passed', profileRestored: true, chatUnchanged: true },
@@ -134,7 +135,7 @@ it('rejects duplicate, conflicting and foreign-flow receipts instead of taking t
 
 it.each([
   ['status', 'passed'], ['phase', 'prepare'], ['schemaVersion', 2], ['flow', 'unknown'], ['requiresForceStop', true],
-  ['requiresForceStop', undefined], ['backend', 'gpu'], ['runtimeVersion', '0.13.0'],
+  ['requiresForceStop', undefined], ['backend', 'gpu'], ['runtimeVersion', '0.13.0-rc.3'],
   ['patchSha256', undefined], ['patchSha256', 'a'.repeat(64)], ['contentVerification', 'passed'],
 ])('rejects stale or incomplete native identity %s=%j', (field, value) => {
   expect(() => validateTtsEvidence({ ...evidence(), [field]: value }, 'tokens')).toThrow(proofError);

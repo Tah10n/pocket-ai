@@ -12,9 +12,9 @@ export const glassTheme = {
   labelKey: 'settings.themeStyleGlass',
   descriptionKey: 'settings.themeStyleGlassDescription',
   preview: {
-    canvas: lightColors.background,
-    surface: lightColors.surface,
-    accent: lightColors.primary,
+    canvas: lightColors.primary,
+    surface: lightColors.surfaceOverlay,
+    accent: lightColors.background,
     materialHint: 'translucent',
   },
   modes: {

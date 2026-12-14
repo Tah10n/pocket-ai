@@ -37,8 +37,10 @@ export function createBottomTabBarStyle(
   return {
     ...(isFloating ? {
       position: 'absolute',
-      left: bottomTabBarMetrics.floatingHorizontalInset,
-      right: bottomTabBarMetrics.floatingHorizontalInset,
+      // React Navigation positions its bottom bar with logical start/end.
+      // Physical left/right values lose to those defaults on Android.
+      start: bottomTabBarMetrics.floatingHorizontalInset,
+      end: bottomTabBarMetrics.floatingHorizontalInset,
       bottom: nativeBottomInset + bottomTabBarMetrics.floatingBottomGap,
       borderRadius: bottomTabBarMetrics.floatingRadius,
       overflow: 'hidden',

@@ -63,7 +63,7 @@ function desired(kind: 'ultravox' | 'neutts' | 'qwen3' = 'ultravox'): ModelMetad
   const profile = TTS_EXECUTION_PROFILES.find(item => item.family === (kind === 'neutts' ? 'neutts' : 'qwen3_tts'))!;
   const backbone = kind === 'ultravox' ? { ...input.backbone, repository: input.repository, revision: input.revision } : profile.backbone;
   const projectorId = 'android-qa-stage7-ultravox-projector';
-  return { id: kind === 'ultravox' ? 'pocket-ai/android-qa-ultravox-1b' : `pocket-ai/android-qa-tts-${profile.id}`,
+  return { id: kind === 'ultravox' ? 'pocket-ai/android-qa-ultravox-1b' : `pocket-ai/android-qa-tts-${profile.id}-v2`,
     name: 'QA', author: 'public', downloadUrl: url(backbone.repository, backbone.revision, backbone.filename),
     size: backbone.bytes, sha256: backbone.sha256, hfRevision: backbone.revision, resolvedFileName: backbone.filename,
     lifecycleStatus: LifecycleStatus.AVAILABLE, fitsInRam: null, downloadProgress: 0,

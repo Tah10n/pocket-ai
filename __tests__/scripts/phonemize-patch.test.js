@@ -217,7 +217,7 @@ it('uses the actual native-config run consumer to reject missing/drifted patches
 
 it('keeps the legacy install guards before the native frontend checks and retains bounded lazy initialization', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'));
-  expect(manifest.scripts.postinstall).toBe('node ./patches/llama-rn-0.13.0-rc.3.js && node ./patches/expo-audio-55.0.18.js && node ./patches/phonemize-2.0.1.js && node ./patches/llama-rn-neu-assets.js && node ./modules/pocket-phonemizer/scripts/verify-data.mjs');
+  expect(manifest.scripts.postinstall).toBe('node ./patches/llama-rn-0.13.0.js && node ./patches/expo-audio-55.0.18.js && node ./patches/phonemize-2.0.1.js && node ./patches/verify-llama-voices.js && node ./modules/pocket-phonemizer/scripts/verify-data.mjs');
   const service = fs.readFileSync(path.join(projectRoot, 'src/services/TtsPhonemizer.ts'), 'utf8');
   expect(service).toContain('LOCAL_PHONEMIZER_MODULE_INIT_DEADLINE_MS = 2000');
   expect(service).toContain('LOCAL_PHONEMIZER_DEADLINE_MS = 1000');

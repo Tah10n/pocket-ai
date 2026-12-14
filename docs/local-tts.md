@@ -1,12 +1,12 @@
 # Experimental local speech
 
-Pocket AI has an explicit local speech preview for editable text and completed assistant replies. Stage 6 covers both llama.rn token and continuous-embedding synthesis. The exact English and Mandarin CPU pairs passed Android x86_64 emulator synthesis, decode, playback, lifecycle and independent local ASR content checks. The [acceptance report](validation/llama-rn-stage6/acceptance.md) binds each result to its source, APK, files and inputs, and separates current-source verification from earlier observations. Those results do not establish speed or compatibility on a physical ARM64 phone. Upstream examples, file checks and application tests do not establish intelligible speech on this app; actual listening, Russian speech and iOS/GPU/NPU execution remain unverified.
+The local speech preview reads editable text and completed assistant replies. Pocket AI uses llama.rn 0.13.0 for token and continuous-embedding synthesis. The [Stage 6 acceptance report](validation/llama-rn-stage6/acceptance.md) records earlier English and Mandarin emulator checks for specific builds. Verify intelligibility, performance and memory on each target device and voice pair.
 
 ## Using the preview
 
-1. Open **Settings → Read aloud** and select **Download and use**. The recommended English voice uses OuteTTS 1.0 0.6B Q4_K_M with its DAC speech F16 codec (about 524 MiB together). **More voices** lists additional profiles with their languages and combined sizes. Review the model terms before downloading. Keep the screen open until setup finishes. A completed pair is selected after both files pass their checks. Opening settings alone starts no downloads. You can also use **Download recommended voice** in the chat's voice chooser.
+1. Open **Settings → Read aloud** and choose a voice. The two main downloads are Chatterbox Multilingual for Russian (about 473 MiB) and OuteTTS 1.0 for English (about 524 MiB). Each includes the matching decoder. **Other voices** lists more profiles. Check the terms and keep settings open until the download completes. The app selects the pair only after verifying both files. You can also choose a voice from the preview in Chat. Opening the preview never starts a download.
 2. Open **Read aloud** in Chat, or the speech action on a completed assistant reply. The reply action captures that message and chat; it does not create another assistant turn.
-3. Review or edit the text at the top. Tap the compact voice summary to change the admitted language or voice. **Exact synthesis input** reveals the complete input; structured output, code, tables and uncertain markup show it automatically and require explicit review. Ordinary prose has supported display markup removed.
+3. Edit the text at the top. Tap the voice summary to change languages or voices. A profile with a single fixed option goes straight to voice settings. Returning directly to the same chat restores the editor text in memory. Switching chats, changing the source reply or backgrounding the app discards the pending return. **Exact synthesis input** shows the full input. Structured output, code, tables and uncertain markup require review before playback.
 4. Select **Create speech**. The resulting audio plays after native startup succeeds. Use the compact player to **Play**, **Pause** or **Replay**; Replay uses the existing clip and does not run inference again. **Stop** stays available during generation and playback. **Create new audio** starts a new synthesis.
 
 **Use this model** selects an installed voice. **Clear selection** disables automatic selection and keeps the files. **Check files** verifies file identities without synthesizing speech or testing intelligibility.
@@ -15,9 +15,9 @@ Voice sample controls appear inside the voice chooser. Confirm permission explic
 
 Play first shows Starting. Playing appears only after native playback confirms the current request. A focus refusal or a 3-second unconfirmed-start deadline shows an explicit error; when cleanup succeeds, Play/Replay retries the retained clip without synthesis. Uncertain player disposal or file deletion blocks retry.
 
-Input is limited to 240 characters. Formatted prompts are bounded to 512 tokens for the existing
-profiles and Qwen, and 1,536 for OuteTTS 0.3 and NeuTTS Nano including their builtin reference codes. Entering longer
-text preserves the whole draft and disables synthesis; the app does not silently shorten it.
+Input is limited to 240 characters. The formatted prompt budget includes conditioning. It is
+2,560 tokens for OuteTTS 1.0, 1,536 for OuteTTS 0.3 and NeuTTS Nano, 768 for Chatterbox
+and 512 for the other profiles. A long draft stays editable and must be shortened before synthesis.
 Speech remains bounded to 16 seconds. A completion that reaches a generation limit, is interrupted,
 or lacks natural end-of-sequence is rejected instead of playing partial speech.
 
@@ -25,47 +25,44 @@ Changing text, language, message, chat or model selection invalidates the reques
 
 ## Admitted profiles and requirements
 
-The current profiles match exact backbone and codec SHA-256 identities, with revisions, sizes, metadata and licenses recorded in the [fixture manifest](validation/llama-rn-stage6/tts-fixtures.json) and [source record](validation/llama-rn-stage6/model-sources.md). Other filenames, quantizations or pairs do not inherit admission.
+The [execution profiles](../src/services/TtsExecutionProfiles.ts) pin the exact backbone, decoder,
+revision, SHA-256 and dimensions of each supported pair. [Model setup](../src/services/TtsModelSetupService.ts)
+uses those identities for new downloads. A similar filename is insufficient.
 
-| Profile | Pipeline and application language | Decoder bound | Conservative peak-memory policy |
+| Model | Language | Conditioning | Output limit |
 | --- | --- | --- | --- |
-| OuteTTS 0.3 500M Q4_0 + WavTokenizer large speech F16 | `tokens`; English (`en`), builtin default (`en-us`) | One code per frame; 1,200 frames; mono 24 kHz; at most 384,000 samples | 2,020,891,040 bytes, about 2.0 GB |
-| OuteTTS 1.0 0.6B Q4_K_M + DAC speech F16 | `tokens`; English (`en`) | Two codes per frame; 1,200 frames; mono 24 kHz; at most 384,000 samples | 2,275,477,600 bytes, about 2.3 GB |
-| BlueMagpie Barbet 1B Q4_K_M + AudioVAE Q8_0 | `continuous_embd`; Taiwanese Mandarin (`zh-tw`) | 64 values per frame; four frames per generation step; 400 frames; mono 48 kHz; at most 768,000 samples | 9,066,120,384 bytes, about 9.1 GB |
+| Chatterbox Multilingual Q4_K_M | Russian | Bundled synthetic Russian voice | 400 frames at 25 fps, mono 24 kHz |
+| OuteTTS 1.0 0.6B Q4_K_M | English | Codec voice `en_female_1_neutral` | 1,200 frames, mono 24 kHz |
+| OuteTTS 0.3 500M Q4_0 | English | Codec voice `en_male_1` | 1,200 frames, mono 24 kHz |
+| NeuTTS Nano Q4_K_M | English | App-supplied synthetic reference and offline phonemes | 800 frames, mono 24 kHz |
+| Qwen3-TTS 0.6B Q4_K_M | English | App-supplied synthetic reference or an authorized local sample | 200 frames, mono 24 kHz |
+| BlueMagpie Barbet 1B Q4_K_M | Taiwanese Mandarin | Continuous embeddings, local evaluation only | 400 frames, mono 48 kHz |
 
-These estimates are deliberately conservative, low-confidence admission policies, not measured resident memory or a guarantee that a device fits. The guarded native build avoids an unused second decoder owner only when nonempty metadata confirms a plain DAC or WavTokenizer large without any codec LM keys. The Oute policies still reserve stored codec weights plus full-file F32 casts, the unchanged 768 MiB graph reserve, exact F16 KV dimensions, the complete global payload/player allowance and 256 MiB workspace headroom. OuteTTS 0.3 has 24 layers, two KV heads and key/value widths 64; OuteTTS 1.0 has 28 layers, eight KV heads and key/value widths 128. The exact OuteTTS 1.0 and legacy OuteTTS 0.3 CPU profiles set `no_extra_bufts: true`, `use_mmap: true`, `use_mlock: false` and `n_gpu_layers: 0`. The pinned runtime wraps the existing CPU weight mapping and disables the extra repacking buffer, so its estimate reserves one backbone-file equivalent. Removing that flag restores two equivalents. Other families retain their prior two-copy policies. This option may slow prompt processing and does not establish measured speed. After the previous chat context drains, TTS checks the OS-reported allocatable memory minus its low-memory threshold and any process headroom. Raw free-page caps remain active under low or critical memory pressure. Unknown or insufficient memory blocks native initialization. The policy table uses decimal GB; the interface memory estimate uses GiB.
+The [Russian model and codec](https://huggingface.co/BricksDisplay/Chatterbox-Multilingual-TTS-GGUF/tree/fe6b7d973a511d869b2a11ccd1d06d3d2483f0b3)
+use a [synthetic Russian reference](../assets/tts/README.md#russian-voice) generated offline with
+eSpeak NG. The app checks the WAV before creating a temporary speaker. It never records
+or uploads a voice for this profile. It adds one language tag and normalizes the text
+before tokenization. The generation window reserves space for conditioning and
+a natural end token. A language offered by a model card still requires its own supported profile.
 
-All profiles use CPU for the backbone and codec with one heavy context. OuteTTS 0.3 uses a 3,840-token context containing its complete 1,536-token builtin prompt and 2,304-step generation allowances. OuteTTS 1.0 uses 2,816 tokens for its complete 512-token prompt and 2,304-step generation allowances. Both use a 128-token batch and `embedding: false`: sampled codes need no retained backbone hidden states. Other profiles retain their 4,096-token context and hidden-state initialization. This is separate from document `embedding()` calls. Parallel mode remains disabled, `n_parallel: 1`, `state_cache_budget_mb: 0` and `state_cache_max_checkpoints: 8` remain unchanged. GPU/NPU TTS execution is not admitted by these profiles.
-
-The recommended pair pins [OuteTTS-1.0-0.6B-Q4_K_M.gguf](https://huggingface.co/OuteAI/OuteTTS-1.0-0.6B-GGUF/blob/7e8de3b4d95e100812fd7e6f4372510d0830a798/OuteTTS-1.0-0.6B-Q4_K_M.gguf) and [ibm-research--DAC.speech.gguf](https://huggingface.co/BricksDisplay/codec.cpp-gguf/blob/4cd6ecf17367ebc03bba4b2ce8186268a6ce7436/ibm-research--DAC.speech.gguf), totaling 549,528,352 bytes (524 MiB). This is the speakerless English path previously verified in Stage 6; it does not use a legacy builtin payload or create a user reference handle. Earlier physical OuteTTS 0.3 attempts created WAV but failed the fixed speech-content check, including after upstream sampling settings. Those results do not establish a decoder defect or a quantization cause. The [physical Android CPU acceptance](validation/llama-rn-stage7/recommended-voice.md) records three fresh English clips with correct independent ASR content, replay, cancellation, cold reopen and ordinary chat restoration. Its observed end-to-end sequence takes tens of seconds for a short phrase; this is not a real-time speech claim.
-
-The existing speakerless paths need no phonemizer, reference recording or microphone.
-`getTTSCapabilities().requiresPhonemes` is checked for the actual model. Stage 7 adds an explicit
-offline English phonemizer for the exact NeuTTS Nano profile. An unsupported required-phoneme
-profile remains a missing-prerequisite error; the app never passes ordinary text in place of phonemes.
-
-`getTTSVoice`, `listTTSVoices` and `listTTSLanguages` are upstream reference-payload helpers.
-Their contents or empty lists do not establish supported languages or prohibit a native speakerless
-path. OuteTTS 1.0 must not receive the legacy Oute default word/code payload. The existing preview
-now separates the admitted speakerless, builtin and reference modes. It never silently replaces a
-missing named voice with the first catalog entry.
+The app runs one heavy model at a time on CPU for synthesis. It checks available memory again
+after suspending chat, reserving room for model data, the decoder, graph and context buffers,
+audio samples, playback, and any reference material. Model download sizes do not predict peak RAM.
+Unknown or insufficient headroom blocks initialization. A blocked device can still use text chat.
 
 ## Builtin voices and temporary or saved references
 
-The [Stage 7 source manifest](validation/llama-rn-stage7/tts-fixtures.json) pins two additional
-CPU configurations. NeuTTS Nano Q4_K_M + NeuCodec Q8_0 selects an actual helper payload from
-`default`, `dave` or `jo`. Its model synthesis language is `en`, while its catalog and phonemizer
-keys are `en-us`; those keys retain separate meanings. German/French catalog entries do not extend
-this English model's language admission. The exact `phonemize@2.0.1` implementation uses bundled
-English IPA data without network, Python or another language model. Input is bounded to 240
-characters and output to 4,096 phoneme characters. Lazy module initialization has a two-second
-budget; conversion and validation retain a separate one-second budget, allowing at most three
-seconds for an admitted cold result. Cancellation is checked before and after each stage.
-Over-budget synchronous calls are rejected after they settle. A synchronous JS operation must settle
-before ownership is released. Applicable builtin reference text is phonemized explicitly because
-the upstream handle and payload branches differ. Third-party notices are available in the preview.
+For codec-provided voices, llama.rn 0.13.0 must report the selected name through
+`getTTSCapabilities()`. Bundled clips use the codec's PCM speaker encoder instead. Earlier JavaScript voice catalog entries cannot be reused
+with these profiles. Postinstall checks the installed voice sources.
 
-Qwen3-TTS 0.6B Q4_K_M + its tokenizer Q8_0 admits speakerless English or a reference. Import a
+The default NeuTTS and Qwen3-TTS options use the [bundled synthetic English reference](../assets/tts/README.md).
+The app verifies the original WAV and passes bounded mono PCM to a context-owned speaker.
+NeuTTS requires English IPA for both the input and the reference transcript. The offline
+phonemizer runs locally with bounded input, execution time and output. A missing required
+phonemizer stops synthesis. License notices are available in the preview.
+
+Qwen3-TTS also accepts an explicitly selected voice reference. Import a
 short local sample or explicitly Record with the same bounded recorder used by Chat. Recording a
 voice reference does not require an audio-capable chat model. Preview, replace or remove the sample,
 then confirm that it is your voice or you have permission to use it. This confirmation is not
@@ -73,14 +70,11 @@ identity verification. Reference input is limited to eight seconds/2 MiB and is 
 24 kHz mono PCM, at most 192,000 samples. Qwen's actual speaker encoder uses this PCM; the pinned
 family does not use `refText` or emotion, so those controls are omitted.
 
-Each synthesis creates a real context-owned `LlamaSpeaker`. Eager mode creates with `bake: false`
-then explicitly bakes once; lazy mode lets the formatter bake once. A guarded native formatter
-receipt confirms rows/baked for lazy preparation without a second encode. The handle is passed
-to the real formatter and never fabricated or reused in a later context. Speaker release precedes
-codec/context release and chat restoration. Late create/bake/format/decode calls keep their owners
-until actual settlement; cancellation invalidates publication and cannot carry reference state
-into the next request. Qwen's native `talker_embd` flow uses completion hidden states internally
-and returns bounded audio tokens for decoding; the pinned TypeScript flow union omits this value.
+When a reference is needed, the app creates a `LlamaSpeaker` for that context, passes it to
+the formatter and completion, then releases it before the codec and context. The reference
+PCM used for creation is cleared once copied. Cancellation prevents late results from being
+played. Native work must settle before another context can take ownership. Qwen's
+`talker_embd` path returns bounded audio tokens for decoding.
 
 References are temporary by default and never added to chat automatically. **Save voice** stores
 the original source and a small consent/name/config record in the existing encrypted private store:
@@ -91,22 +85,10 @@ copies and preserves borrowed chat files. Temporary decoded/reference PCM and WA
 are plaintext only in bounded app-private cache excluded from backup, then removed after the
 active file leases and native owners drain.
 
-Neu's output is one codebook with at most 800 frames, 480 samples per frame at 24 kHz. Qwen's
-output is 16 codebooks with at most 200 frames, 1,920 samples per frame at 24 kHz. The 16-second
-decode bound is retained. Conservative admission includes duplicated codec loading, graph/KV
-reserves, reference PCM/bridge copies and native speaker state; these estimates are not measured
-device fit. Neu's corrected 576-wide, 24-layer geometry estimates 3,346,420,096 bytes; Qwen's
-estimate remains 8,837,808,576 bytes. In the C15 physical Android API 34 ARM64 CPU voice run,
-the first Neu/jo case failed `memory_insufficient` at `tts_admission`, with zero completed steps
-or clip exports. Qwen was not reached. Neither estimate is a measured peak.
-
-[Stage 7 acceptance](validation/llama-rn-stage7/acceptance.md) keeps native, spoken content and
-reference-conditioning evidence separate. The chat recorder's seven-step physical microphone
-result and recorded-input ASR do not establish generated speech or reference conditioning. Rows,
-baked and differing WAV hashes are not evidence of voice resemblance. Russian speech, reference
-microphone conditioning, Bluetooth/USB and iOS/GPU/NPU execution require separate verification.
-
-The interface is localized in English and Russian. Russian speech is not admitted or verified. The wider language declarations in upstream cards do not extend these application profiles.
+The [Stage 7 report](validation/llama-rn-stage7/acceptance.md) documents earlier fixtures and
+runtime behavior. Its recording and reference observations apply to those builds only.
+Evaluating a new voice requires both a successful native run and a content check. A WAV
+header, a different file hash or a speaker handle cannot demonstrate intelligibility or similarity.
 
 OuteTTS 0.3 weights declare CC-BY-SA-4.0 and the selected WavTokenizer conversion declares MIT. OuteTTS 1.0 declares Apache-2.0; the underlying DAC speech weights declare CDLA-Permissive-2.0. BlueMagpie's conversion card and base-model license disagree: the base card restricts use to research/evaluation and limits redistribution pending rights and consent. Keep BlueMagpie weights and generated speech in local evaluation; do not publish either. The pinned source record preserves the precise notices.
 
@@ -132,13 +114,10 @@ model files still uses the existing explicit download flow.
 
 ## Native build and verification
 
-The app pins llama.rn `0.13.0-rc.3` and expo-audio `55.0.18`. Postinstall applies guarded source
-patches in `patches/llama-rn-0.13.0-rc.3.js` and `patches/expo-audio-55.0.18.js`, including the
-recorder helper. Existing decode/privacy and player focus/request/deadline/disposal protections
-are retained. Stage 7 adds a native speaker bake receipt and opt-in asynchronous recorder
-preparation/start/finalization/disposal, native duration/byte limits and foreground resume guard.
-Legacy recorder/player behavior remains outside the opt-in changes. A fresh native APK or iOS
-build is required. A JS update against an older binary cannot supply these native contracts.
+The app pins llama.rn `0.13.0` and expo-audio `55.0.18`. Postinstall applies guarded source
+patches in `patches/llama-rn-0.13.0.js` and `patches/expo-audio-55.0.18.js`. The native guards
+bound speech generation, decoding and recording. Playback uses explicit ownership and
+disposal. Rebuild the native app after changing these patches.
 
 Expo autolinking explicitly builds `expo-audio` from its installed source on both platforms. SDK 55 can otherwise substitute an unpatched prebuilt module. Keep this source-build admission when editing autolinking options; installed source hashes alone do not prove that a binary contains the player patch. Android acceptance must include the `expo-audio` source compilation tasks, and iOS acceptance must compile the patched Swift sources.
 

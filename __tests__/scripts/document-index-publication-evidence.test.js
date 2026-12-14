@@ -3,7 +3,7 @@ const { STEP_IDS, sanitizeDocumentIndexPublicationEvidence, validateDocumentInde
 const fixture = require('../../docs/validation/llama-rn-stage5/retrieval-fixtures.json');
 
 function completeEvidence() {
-  return { schemaVersion: 1, fixtureId: fixture.fixtureId, runtimeVersion: fixture.runtimeVersion, backend: 'cpu',
+  return { schemaVersion: 1, fixtureId: fixture.fixtureId, runtimeVersion: require('llama.rn/package.json').version, backend: 'cpu',
     status: 'passed', phase: 'complete', requiresForceStop: false,
     steps: STEP_IDS.map(id => ({ id, status: 'passed', userCount: 1, assistantCount: 1, outputCharacters: 20,
       tokensPredicted: 10, tokensEvaluated: 40, completionDrained: true, noReady: true, oldIndexesRetained: true,

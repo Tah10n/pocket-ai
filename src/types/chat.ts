@@ -135,6 +135,7 @@ export type LlmContentPart =
   | LlmInputAudioContentPart;
 
 export interface LlmChatCompletionOptions {
+  promptTurn?: import('../services/ChatPromptSession').ChatPromptTurn;
   toolRequest?: import('../services/LocalToolRequest').LocalToolRequest;
   runOwner?: symbol;
   messages: LlmChatMessage[];

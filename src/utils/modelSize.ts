@@ -55,13 +55,17 @@ export function normalizePositiveByteSize(value: number | null | undefined): num
 export function formatModelFileSize(
   value: number | null | undefined,
   unknownLabel: string,
+  language?: string,
 ): string {
   const normalizedValue = normalizePositiveByteSize(value);
   if (normalizedValue === null) {
     return unknownLabel;
   }
 
-  return `${(normalizedValue / DECIMAL_GIGABYTE).toFixed(2)} GB`;
+  const ru = /^ru(?:[-_]|$)/i.test(language ?? '');
+  const amount = (normalizedValue / DECIMAL_GIGABYTE).toFixed(2);
+  const valueLabel = amount === '0.00' ? '<0.01' : amount;
+  return ru ? `${valueLabel.replace('.', ',')} ГБ` : `${valueLabel} GB`;
 }
 
 /** Only reuse a resolved size for the same file, as in applyModelVariantSelection. */
@@ -78,13 +82,14 @@ export function formatModelSizeBreakdown(
   fileBytes: number | null | undefined,
   totalBytes: number | null,
   unknownLabel: string,
+  language?: string,
 ) {
   const file = normalizePositiveByteSize(fileBytes);
   const total = normalizePositiveByteSize(totalBytes);
   return {
-    fileLabel: formatModelFileSize(file, unknownLabel),
+    fileLabel: formatModelFileSize(file, unknownLabel, language),
     combinedLabel: file !== null && total !== null && total > file
-      ? formatModelFileSize(total, unknownLabel)
+      ? formatModelFileSize(total, unknownLabel, language)
       : null,
   };
 }

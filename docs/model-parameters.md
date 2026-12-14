@@ -1,6 +1,6 @@
 # Model parameters
 
-This document describes how Pocket AI stores and applies generation parameters and model load profiles with llama.rn **0.13.0-rc.3**. The [Android CPU acceptance](llama-rn-013-stage3-acceptance.md) verifies structured output, shared template/count/prefill, probabilities and LoRA application/restoration on pinned fixtures. The [capability inventory](llama-rn-capabilities.md) separates that evidence from typed mapping and still-unverified model/backend combinations.
+This guide covers generation parameters and model load profiles in Pocket AI with **llama.rn 0.13.0**. The [earlier Android CPU checks](llama-rn-013-stage3-acceptance.md) covered structured output, shared prompt preparation, probabilities and LoRA restoration on the recorded fixtures. The [capability inventory](llama-rn-capabilities.md) distinguishes those results from the current implementation.
 
 ## Categories
 
@@ -50,7 +50,7 @@ The sheet groups sampling, templates and output under Advanced. Fields are optio
 
 `nProbs` retains at most 64 token positions × 10 candidates, truncating token strings to 256 characters in diagnostic payloads. The limit is applied once at completion; growing probability arrays are not copied each token or persisted into every message.
 
-The app uses only the rc.3 public numeric `[tokenId, bias]` contract; string token names and boolean biases are unsupported. Token IDs belong to the loaded model's vocabulary. Duplicate IDs use the last value, then pairs are stored in token-ID order; zero biases and empty lists remain explicit. The [pinned bridge correction](validation/llama-rn-stage3/native-probability-patch.md) replaces upstream invalid vector indexing with checked entries and rejects IDs outside the loaded vocabulary before sampling. `ignoreEos=true` suppresses every end-of-generation token, overriding any finite bias for those tokens. Model-defined suppressed tokens remain suppressed.
+Chat accepts numeric `[tokenId, bias]` pairs. Token IDs must belong to the loaded vocabulary. For duplicates the last value wins. Storage preserves zero biases and empty lists and orders pairs by token ID. The [guarded bridge](../patches/llama-rn-0.13.0.js) validates sparse pairs separately from the dense token masks used by speech codecs. `ignoreEos=true` suppresses every end-of-generation token even when the user has supplied a positive bias. Model-defined suppressed tokens stay suppressed.
 
 EOS suppression cannot be combined with an explicit structured output mode or a grammar supplied by the template: an exhausted grammar could otherwise have no permitted termination token. The request is rejected without dropping its constraint. Every completion has a finite integer `n_predict` budget, at most 16384 total visible and reasoning tokens; zero is reserved for explicit prefill. Normal responses remain bounded by `maxTokens`. These mapping and safety checks require a native rebuild containing the pinned correction; device acceptance is reported separately.
 
@@ -62,7 +62,7 @@ One frozen `now` and one bounded prepared-request cache feed token counting, con
 
 Prefill text is appended once to the formatted prompt and supplied to the parser. JSON modes use a content-only parser and advance the output grammar with that same content prefix, without feeding the template's assistant protocol prefix into a bare JSON grammar. GBNF with nonempty prefill is rejected because this runtime does not advance user grammar with the prefix. An explicit matching final assistant continuation already present in the formatted prompt is reused. The saved transcript is not modified. The advanced diagnostic action evaluates the unsent composer text with `n_predict=0`, without creating an assistant message. Cancellation waits for actual native settlement. Token diagnostics expose a bounded tokenize/detokenize preview; special/media tokens are not promised to round-trip byte for byte.
 
-The raw rc.3 `tokens_predicted` counter excludes the first output token sampled after a multi-token prompt batch. A completed one-token response can therefore report zero; prefill is identified by the requested `n_predict=0`, not by this counter.
+The native `tokens_predicted` count can exclude the first sample after a multi-token prompt batch. A completed one-token reply can therefore report zero. The app recognizes explicit prefill by the request's `n_predict=0`.
 
 ### Structured output
 
@@ -143,7 +143,7 @@ When Advanced Model Controls are enabled, Pocket AI can also persist extra runti
 - `nBatch`, `nUbatch`
 - `kvUnified`
 
-Stage 3 also carries `ropeFreqBase`, `ropeFreqScale`, `noExtraBufts`, `swaFull`, `nCpuMoe` and the public draft controls `specDraftNMax`, `specDraftNMin`, `specDraftPMin`, `specDraftPSplit`, `specDraftNGpuLayers`, `specDraftCacheTypeK`, `specDraftCacheTypeV`. These are load-profile fields and require reload. Draft settings apply only to an admitted draft configuration; minimum cannot exceed maximum, and enabled MTP cannot use a zero maximum. Quantized draft V requests fall back to f16 because rc.3 exposes no independent draft flash-attention policy. The diagnostic profile makes this fallback visible.
+The load profile also stores `ropeFreqBase`, `ropeFreqScale`, `noExtraBufts`, `swaFull`, `nCpuMoe` and the public draft controls `specDraftNMax`, `specDraftNMin`, `specDraftPMin`, `specDraftPSplit`, `specDraftNGpuLayers`, `specDraftCacheTypeK`, `specDraftCacheTypeV`. These are load-profile fields and require reload. Draft settings apply only to an admitted draft configuration; minimum cannot exceed maximum, and enabled MTP cannot use a zero maximum. Quantized draft V requests fall back to f16 because llama.rn 0.13.0 exposes no independent draft flash-attention policy. The diagnostic profile makes this fallback visible.
 
 All advanced allocation settings participate in reload, last-good, autotune and calibration identities. Old successful profiles do not certify a new allocation. Applying the active profile reserves context ownership, confirms native initialization before persisting the request, and restores the previous complete effective profile on a settled failure. A changed chat/variant cancels restoration; uncertain native ownership cannot publish READY. Safe fallback retains requested/effective diagnostics.
 
@@ -187,31 +187,35 @@ Vision-capable model loads also apply an internal multimodal safety rule when a 
 
 ### Prompt state cache safety policy
 
-`llama.rn` 0.12.7 exposes cross-turn prompt state caching. Pocket AI keeps the policy
-infrastructure as an internal load-profile dimension; it is not a user-facing model
-parameter.
+Three different mechanisms affect prompt processing.
 
-This is different from the normal KV cache precision control:
-
-- KV cache precision changes the memory format used by the active model context.
-- Prompt state caching may retain native checkpoints that can restore a matching prompt
-  prefix on a later completion.
+- **KV precision** controls how the active model stores keys and values.
+- **Live prompt reuse** can skip a matching token prefix on an ordinary
+  follow-up in the same chat. It needs one loaded CPU slot and the previous
+  completed assistant turn. It keeps one bounded list of token IDs in RAM
+  alongside the existing KV sequence. No session file is written. Changing
+  context, applying LoRA or clearing chat history invalidates that sequence.
+  See [eligibility, clearing and counters](parallel-requests.md#live-prompt-reuse).
+- **Prompt state checkpoints** would retain additional native state for later
+  restoration. Pocket AI keeps this separate checkpoint budget at zero.
+  Neither reuse nor the checkpoint policy adds a setting to the model sheet.
 
 Every native initialization path passes an explicit budget and an explicit checkpoint
-limit. Production always passes `state_cache_budget_mb: 0` and
-`state_cache_max_checkpoints: 8`; the runtime adapter enforces those values even if a
-caller supplies a non-zero budget. The app therefore never inherits llama.rn's upstream
-default or accidentally enables the cache through a test helper, environment variable, or
-fallback path.
+limit. The [runtime adapter](../src/services/LlamaRuntimeAdapter.ts) enforces
+`state_cache_budget_mb: 0` and `state_cache_max_checkpoints: 8` even when a
+caller supplies a nonzero budget.
 
 The non-zero candidate tiers and normalized GGUF architecture detection remain available
-as future-ready policy infrastructure:
+for diagnostics.
 
-- recurrent: Mamba/Mamba 2 and RWKV 6/7 families;
-- hybrid: Jamba, Falcon H1, PLaMo 2, Granite hybrid, LFM2, Nemotron H,
-  Qwen 3 Next/3.5, Kimi Linear, and their supported MoE variants;
-- ineligible: pure-attention and pure sliding-window attention architectures;
-- unknown: unrecognized or missing architecture metadata.
+- Recurrent models include the Mamba, Mamba 2 and RWKV 6/7 families.
+- Hybrid examples include Jamba, Falcon H1, LFM2, LFM3, Qwen 3 Next,
+  Qwen 3.5 and DeepSeek 4.
+- Pure attention and pure sliding-window attention models are ineligible.
+- Missing or unrecognized architecture names are classified as unknown.
+
+The [policy test](../__tests__/services/PromptStateCachePolicy.test.ts)
+checks every architecture against the pinned native predicates.
 
 That classification does not enable caching in the current production build. Recurrent,
 hybrid, CPU, GPU, NPU, low-memory, and memory-pressure profiles all receive 0 MiB. The
@@ -234,12 +238,13 @@ Diagnostics expose the selected `stateCacheBudgetMb`, `stateCacheMaxCheckpoints`
 `stateCachePolicyVersion`, `promptStateCacheBytes`, normalized architecture, and backend
 mode (`stateCacheArchitecture` and the existing `backendMode`). Production diagnostics
 must report a 0 MiB budget, `stateCacheEnabled: false`, and
-`promptStateCacheBytes: 0`. They deliberately do not claim cache hits, restored tokens,
-actual checkpoint count, allocated bytes, or a performance improvement.
+`promptStateCacheBytes: 0`. These fields describe checkpoint policy.
+A separate generation diagnostic, `reusedPromptTokens`, reports verified
+`timings.cache_n` counts when available. A zero checkpoint budget can coexist
+with a positive count in a live conversation.
 
-Future enablement requires a runtime with a verifiable strict native memory bound plus the
-[physical-device validation matrix](./runtime-hardening-device-validation.md). It is
-separate follow-up work, not a release toggle in this version.
+Enabling checkpoints would require a verifiable native memory bound and the
+[physical-device validation matrix](./runtime-hardening-device-validation.md).
 
 ### Backend discovery (llama.rn)
 
@@ -291,7 +296,7 @@ content prefill remains rejected. A template override or pure-content forcing is
 not accepted for tool execution. A compatible Jinja formatter is necessary but
 cannot establish model tool-use quality or native acceptance. See
 [Local tools](local-tools.md) for functions, limits, cancellation, history and the
-pinned runtime's exact supported choices. [Stage 4 Android CPU acceptance](llama-rn-013-stage4-acceptance.md) records the tested fixture and limits, including automatic calculator non-selection.
+pinned runtime's supported choices. The [Stage 4 Android CPU report](llama-rn-013-stage4-acceptance.md) covered one fixture, including a case where the model did not select the calculator automatically.
 
 ## UI entry points
 
@@ -308,7 +313,7 @@ Pocket AI automatically recognizes compatible multi-token prediction (MTP) metad
 
 - Embedded-MTP GGUFs are selectable model variants. When a repository also offers a conventional GGUF, the conventional variant remains the automatic default and MTP can be selected explicitly.
 - Gemma models can publish a separate MTP draft GGUF. The draft is treated as an optional companion artifact and is included in download, verification, storage, and RAM estimates when enabled.
-- Text generation uses `draft-mtp` speculative decoding. Image and audio requests explicitly disable speculation for that request.
+- Eligible text generation uses `draft-mtp` speculative decoding. Requests containing an image, audio or a prepared video clip disable speculation. Live prompt reuse also requires speculation to be off.
 - If the draft is missing, its download fails, or MTP initialization fails, the base model stays available and Pocket AI falls back to ordinary generation.
 - Model Controls shows an `Off / On` MTP control only for MTP-capable models. The preference is stored in the model's load profile and never leaks to another model.
 - For the active model, MTP changes use the existing transactional reload flow: the new preference is persisted only after the replacement context loads successfully. Failed or cancelled reloads leave the previous preference intact.

@@ -25,6 +25,14 @@ On Android, Pocket AI relies on a foreground service (via `react-native-backgrou
 
 The service shows a persistent notification while work is active.
 
+[Android foreground actions](../src/services/ForegroundActions.android.ts) use the native
+`RNBackgroundActions` service in version 4.1.0. Each start has its own identifier.
+The service promotes the notification before running its headless JavaScript task.
+The app waits for the matching task before it reports success or stops a cancelled
+start. If promotion goes unconfirmed for 15 seconds after dispatch, the app stops
+the attempt and reports a degraded start. A late callback finishes only its own task.
+This matters when a model download ends just before its decoder starts.
+
 ### Notification permission (Android 13+)
 
 On Android 13+, `POST_NOTIFICATIONS` controls whether ordinary notifications and the foreground-service notification appear in the notification drawer. It is not a prerequisite for starting a foreground service. When the permission is denied, Android still exposes the running service in Task Manager.

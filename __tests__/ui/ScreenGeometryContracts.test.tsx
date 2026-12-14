@@ -146,9 +146,9 @@ describe('screen host geometry contracts', () => {
   });
 
   it.each([
-    ['search', 12, 16],
-    ['composer', 14, 9999],
-  ] as const)('keeps the %s inline input exactly 40px high', (variant, paddingHorizontal, borderRadius) => {
+    ['search', { height: 40, paddingHorizontal: 12, borderRadius: 16 }, 'minHeight'],
+    ['composer', { minHeight: 40, paddingHorizontal: 14, paddingVertical: 4, borderRadius: 20 }, 'height'],
+  ] as const)('reserves the %s input height while allowing only the composer to grow', (variant, geometry, unset) => {
     const screen = render(
       <ScreenInlineInput
         containerTestID="inline-shell"
@@ -158,12 +158,9 @@ describe('screen host geometry contracts', () => {
       />,
     );
 
-    expect(StyleSheet.flatten(screen.getByTestId('inline-shell').props.style)).toMatchObject({
-      height: 40,
-      paddingHorizontal,
-      borderRadius,
-    });
-    expect(StyleSheet.flatten(screen.getByTestId('inline-shell').props.style).minHeight).toBeUndefined();
+    const style = StyleSheet.flatten(screen.getByTestId('inline-shell').props.style);
+    expect(style).toMatchObject(geometry);
+    expect(style[unset]).toBeUndefined();
   });
 
   it('keeps segmented geometry while leaving inactive items unpainted', () => {
@@ -220,10 +217,14 @@ describe('screen host geometry contracts', () => {
       floatingBottomGap: 10,
       floatingRadius: 34,
     });
-    expect(createBottomTabBarStyle(mockResolvedTheme.colors, 0, 'android', 'floating')).toMatchObject({
+    const navigationStyle = StyleSheet.flatten([
+      { start: 0, end: 0, bottom: 0 },
+      createBottomTabBarStyle(mockResolvedTheme.colors, 0, 'android', 'floating'),
+    ]);
+    expect(navigationStyle).toMatchObject({
       height: 76,
-      left: 14,
-      right: 14,
+      start: 14,
+      end: 14,
       bottom: 10,
       borderRadius: 34,
       paddingTop: 6,

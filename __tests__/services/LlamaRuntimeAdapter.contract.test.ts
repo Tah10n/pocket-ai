@@ -14,7 +14,7 @@ const finalFixture = {
   timings: { cache_n: 3, prompt_n: 3, prompt_ms: 4, prompt_per_token_ms: 4 / 3,
     prompt_per_second: 750, predicted_n: 2, predicted_ms: 10,
     predicted_per_token_ms: 5, predicted_per_second: 200 },
-  completion_probabilities: [], embeddings: [0.1, 0.2], embedding_dim: 2, audio_tokens: [1, 2],
+  completion_probabilities: [], embeddings: [0.1, 0.2], embedding_dim: 2, audio_tokens: [1, 2], audio_latents: [0.3, -0.1],
 } satisfies NativeCompletionResult;
 // A newly declared result field must be accounted for in this contract test.
 type AssertNever<T extends never> = T;
@@ -23,13 +23,13 @@ export type CoveredCompletionFields = AssertNever<Exclude<keyof NativeCompletion
 const streamFixture = {
   token: '', content: '', reasoning_content: 'plan', accumulated_text: '<think>plan',
   requestId: 0, tool_calls: [{ type: 'function', id: '', function: { name: 'lookup', arguments: '{"q":' } }],
-  completion_probabilities: [{ content: '', probs: [{ tok_str: '', prob: 0 }] }],
+  completion_probabilities: [{ content: '', probs: [{ tok_id: 0, tok_str: '', prob: 0 }] }],
 } satisfies TokenData;
 export type CoveredTokenFields = AssertNever<Exclude<keyof TokenData, keyof typeof streamFixture>>;
 
 const formatFixture = {
   type: 'jinja', prompt: '', has_media: false, media_paths: [], additional_stops: [' ', ''],
-  chat_format: 0, grammar: '', grammar_lazy: false, grammar_triggers: [], generation_prompt: '',
+  chat_format: 0, grammar: '', grammar_from_chat_template: false, grammar_lazy: false, grammar_triggers: [], generation_prompt: '',
   thinking_forced_open: false, thinking_start_tag: '', thinking_end_tag: '',
   preserved_tokens: ['', ' '], chat_parser: '',
 } satisfies JinjaFormattedChatResult;
@@ -92,6 +92,12 @@ describe('installed llama.rn result contracts', () => {
     expect(() => normalizeCompletionResult({ timings: { predicted_ms: NaN } })).toThrow('timings');
     expect(() => normalizeCompletionResult({ embeddings: ['payload'] })).toThrow('embeddings');
     expect(() => normalizeCompletionResult({ audio_tokens: null })).toThrow('audio_tokens');
+    expect(() => normalizeCompletionResult({ audio_latents: [Infinity] })).toThrow('audio_latents');
+    for (const tok_id of [undefined, -1, 0.1, Infinity]) {
+      expect(() => normalizeTokenData({ completion_probabilities: [
+        { content: '', probs: [{ tok_id, tok_str: '', prob: 1 }] },
+      ] })).toThrow('probabilities');
+    }
   });
 
   it('catches callback errors, stops the captured context and drains completion', async () => {

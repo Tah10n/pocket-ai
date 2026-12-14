@@ -1,5 +1,6 @@
 import { estimateFastMemoryFit } from '../memory/estimator';
-import { filterModelRoleEvidenceForFile, getModelFileIdentity, hasStaleModelGgufRoleEvidence, inferModelRoleEvidence, mergeModelRoleEvidence, withoutModelGgufRoleMetadata } from '../utils/modelRoles';
+import { isSplitGgufFileName } from '../utils/splitGguf';
+import { filterModelRoleEvidenceForFile, getDecisionOnlyGguf, getModelFileIdentity, hasStaleModelGgufRoleEvidence, inferModelRoleEvidence, mergeModelRoleEvidence, withoutModelGgufRoleMetadata } from '../utils/modelRoles';
 import {
   LifecycleStatus,
   ModelAccessState,
@@ -51,6 +52,7 @@ import {
   getMtpDraftCompanionEntries,
   getProjectorCompanionEntries,
   isMtpDraftCompanionEntry,
+  isMtpDraftCompanionFileName,
   isMtpFileName,
   isProjectorFileName,
   isCatalogSummarySupported,
@@ -791,7 +793,13 @@ function createTreeProbeCandidate(
   };
 }
 
-function hasOnlyCompanionGgufSiblings(
+function isSplitPrimaryEntry(entry: HuggingFaceSibling | HuggingFaceTreeEntry): boolean {
+  const name = getFileName(entry);
+  return isSplitGgufFileName(name) && !isProjectorFileName(name)
+    && !isMtpDraftCompanionFileName(name) && !isManagedCompanionFileName(name);
+}
+
+function hasOnlyCompanionsOrSplitParts(
   siblings: (HuggingFaceSibling | HuggingFaceTreeEntry)[],
 ): boolean {
   const ggufEntries = siblings.filter((entry) => getFileName(entry).trim().toLowerCase().endsWith('.gguf'));
@@ -799,6 +807,7 @@ function hasOnlyCompanionGgufSiblings(
   return ggufEntries.length > 0 && ggufEntries.every((entry) => (
     isProjectorFileName(getFileName(entry)) || isMtpDraftCompanionEntry(entry, siblings)
       || isManagedCompanionFileName(getFileName(entry))
+      || isSplitGgufFileName(getFileName(entry))
   ));
 }
 
@@ -834,7 +843,7 @@ export function transformHFResponse(
       hfRevision,
     });
     const rankedGgufSiblings = rankCatalogGgufEntries(siblings);
-    const hasOnlyCompanionSiblings = hasOnlyCompanionGgufSiblings(siblings);
+    const hasOnlyCompanionSiblings = hasOnlyCompanionsOrSplitParts(siblings);
     const variants = attachMemoryFitToVariants(attachSpeculativeDecodingToVariants(
       buildCatalogModelVariantsFromRankedEntries(rankedGgufSiblings, {
         limit: CATALOG_SEARCH_VARIANT_LIMIT,
@@ -863,10 +872,11 @@ export function transformHFResponse(
     }
 
     const selectedEntrySize = getFileSize(ggufSibling);
-    const size = selectedEntrySize ?? item.gguf?.total ?? null;
+    const hasSplitFiles = siblings.some(isSplitPrimaryEntry);
+    const size = selectedEntrySize ?? (hasSplitFiles ? null : item.gguf?.total ?? null);
     const metadataTrust = typeof selectedEntrySize === 'number' && Number.isFinite(selectedEntrySize) && selectedEntrySize > 0
       ? 'trusted_remote' as const
-      : typeof item.gguf?.total === 'number' && Number.isFinite(item.gguf.total) && item.gguf.total > 0
+      : !hasSplitFiles && typeof item.gguf?.total === 'number' && Number.isFinite(item.gguf.total) && item.gguf.total > 0
         ? 'inferred' as const
         : undefined;
     const maxContextTokens = resolveSummaryMaxContextTokens(item);
@@ -876,6 +886,8 @@ export function transformHFResponse(
       item.config?.text_config?.sliding_window,
     ]);
     const gguf = {
+      // A repository summary does not identify a particular file in a mixed repository.
+      ...(rankedGgufSiblings.length === 1 && !hasSplitFiles ? getDecisionOnlyGguf(item.gguf) : undefined),
       ...(typeof size === 'number' && Number.isFinite(size) && size > 0 ? { totalBytes: Math.round(size) } : {}),
       ...(typeof item.gguf?.context_length === 'number' && Number.isFinite(item.gguf.context_length) && item.gguf.context_length > 0
         ? { contextLengthTokens: Math.round(item.gguf.context_length) }
@@ -1009,6 +1021,23 @@ export function buildModelMetadataFromPayload(
     hfRevision,
   });
   const rankedGgufSiblings = rankCatalogGgufEntries(siblings);
+  const hasSplitFiles = siblings.some(isSplitPrimaryEntry);
+  if (!rankedGgufSiblings.length && hasSplitFiles && hasOnlyCompanionsOrSplitParts(siblings)
+    && !fallbackModel.localPath && fallbackModel.lifecycleStatus === LifecycleStatus.AVAILABLE) {
+    // A stale detail snapshot must not reintroduce a file the repository no longer offers.
+    return normalizePersistedModelMetadata({
+      ...fallbackModel, id: repoId, hfRevision, size: null, fitsInRam: null,
+      isGated: Boolean(payload.gated), isPrivate: payload.private === true,
+      accessState: resolveDetailAccessState(Boolean(payload.gated) || payload.private === true, authToken),
+      resolvedFileName: undefined, activeVariantId: undefined, variants: undefined,
+      downloadUrl: buildHuggingFaceResolveUrl(repoId, 'model.gguf', hfRevision),
+      metadataTrust: undefined, sha256: undefined, gguf: undefined,
+      maxContextTokens: undefined, hasVerifiedContextWindow: false, capabilitySnapshot: undefined,
+      roleEvidence: undefined, decisionOnly: undefined, multimodalReadiness: undefined,
+      artifacts: undefined, speculativeDecoding: undefined, requiresTreeProbe: true,
+      allowUnknownSizeDownload: false, projectorCandidates: undefined, selectedProjectorId: undefined,
+    });
+  }
   const variants = attachMemoryFitToVariants(attachSpeculativeDecodingToVariants(
     buildCatalogModelVariantsFromRankedEntries(rankedGgufSiblings, {
       limit: CATALOG_SEARCH_VARIANT_LIMIT,
@@ -1071,7 +1100,7 @@ export function buildModelMetadataFromPayload(
     ? fallbackModel.metadataTrust
     : undefined;
   const resolvedFileName = selectedEntryFileName ?? fallbackModel.resolvedFileName;
-  const remotePayloadSize = selectedEntrySize ?? payload.gguf?.total;
+  const remotePayloadSize = selectedEntrySize ?? (hasSplitFiles ? undefined : payload.gguf?.total);
   const size = shouldPreserveFallbackVerifiedLocal
     ? fallbackModel.size ?? remotePayloadSize ?? null
     : remotePayloadSize ?? (canUseFallbackVerifiedDerivedMetadata ? fallbackModel.size : null);
@@ -1093,7 +1122,7 @@ export function buildModelMetadataFromPayload(
     ? 'verified_local' as const
     : typeof selectedEntrySize === 'number' && Number.isFinite(selectedEntrySize) && selectedEntrySize > 0
       ? 'trusted_remote' as const
-      : typeof payload.gguf?.total === 'number' && Number.isFinite(payload.gguf.total) && payload.gguf.total > 0
+      : !hasSplitFiles && typeof payload.gguf?.total === 'number' && Number.isFinite(payload.gguf.total) && payload.gguf.total > 0
         ? 'inferred' as const
         : fallbackMetadataTrust;
   const slidingWindowTokens = resolveLargestContextTokenValue([
@@ -1102,6 +1131,7 @@ export function buildModelMetadataFromPayload(
     payload.config?.text_config?.sliding_window,
   ]);
   const ggufFromPayload = {
+    ...(rankedGgufSiblings.length === 1 && !hasSplitFiles ? getDecisionOnlyGguf(payload.gguf) : undefined),
     ...(typeof size === 'number' && Number.isFinite(size) && size > 0 ? { totalBytes: Math.round(size) } : {}),
     ...(typeof payload.gguf?.context_length === 'number' && Number.isFinite(payload.gguf.context_length) && payload.gguf.context_length > 0
       ? { contextLengthTokens: Math.round(payload.gguf.context_length) }
@@ -1179,6 +1209,7 @@ export function buildModelMetadataFromPayload(
   return normalizePersistedModelMetadata({
     ...fallbackModel,
     ...localDownloadStatePatch,
+    decisionOnly: canPreserveFallbackGguf ? fallbackModel.decisionOnly : undefined,
     roleEvidence: mergeModelRoleEvidence(
       inferModelRoleEvidence({ ...fileIdentity, gguf }, payload),
       filterModelRoleEvidenceForFile(fallbackModel.roleEvidence, fileIdentity),

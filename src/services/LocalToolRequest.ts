@@ -21,8 +21,7 @@ export function localToolFormatterOptions(request: LocalToolRequest): LlamaChatF
   return {
     tools: request.tools,
     tool_choice: request.phase === 'tools' ? request.toolChoice : 'none',
-    // rc.3 serializes this option to a string, but JSI reads a strict boolean.
-    // Omission preserves the native default false; true is unsupported here.
+    // llama.rn sets parallel_tool_calls only on an explicit true. Always run one tool at a time.
   };
 }
 

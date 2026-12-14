@@ -17,6 +17,8 @@ import {
 
 export type UseChatImageAttachmentsOptions = {
   enabled: boolean;
+  /** A temporary engine handoff must not dispose existing drafts for the same owner. */
+  preserveDraftsWhileDisabled?: boolean;
   disabledReason?: string;
   initialDrafts?: AttachmentDraft[];
   ownerKey?: string | null;
@@ -177,6 +179,7 @@ function isSuccessfulImagePickerResult(
 
 export function useChatImageAttachments({
   enabled,
+  preserveDraftsWhileDisabled = false,
   disabledReason,
   initialDrafts = [],
   ownerKey = null,
@@ -205,7 +208,8 @@ export function useChatImageAttachments({
   const retryDraftOwnerKeyForNewThreadCommitRef = useRef<string | null>(null);
   const pendingRecoveryAttemptedRef = useRef(false);
 
-  const drafts = enabled && draftState.ownerKey === normalizedOwnerKey
+  const retainOwnedDrafts = enabled || preserveDraftsWhileDisabled;
+  const drafts = retainOwnedDrafts && draftState.ownerKey === normalizedOwnerKey
     ? draftState.drafts
     : emptyDrafts;
   const remainingSlots = Math.max(0, MAX_CHAT_IMAGE_ATTACHMENTS - drafts.length);
@@ -708,7 +712,7 @@ export function useChatImageAttachments({
       return;
     }
 
-    if (enabled && draftState.ownerKey === normalizedOwnerKey) {
+    if (retainOwnedDrafts && draftState.ownerKey === normalizedOwnerKey) {
       return;
     }
 
@@ -756,7 +760,7 @@ export function useChatImageAttachments({
         }
         : current
     ));
-  }, [draftState, enabled, normalizedOwnerKey, preserveFailedDraftsOnNewThreadCommit, releaseOwnedDrafts]);
+  }, [draftState, enabled, normalizedOwnerKey, preserveFailedDraftsOnNewThreadCommit, releaseOwnedDrafts, retainOwnedDrafts]);
 
   useEffect(() => () => {
     mountedRef.current = false;

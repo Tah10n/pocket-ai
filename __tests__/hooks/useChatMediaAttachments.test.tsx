@@ -8,7 +8,12 @@ import {
 } from '../../src/hooks/useChatMediaAttachments';
 import type { ChatMediaAttachmentDraft } from '../../src/types/attachments';
 import type { PreparedAudio } from '../../src/services/AudioPreparationService';
-import { chatAttachmentStorageService } from '../../src/services/ChatAttachmentStorageService';
+import {
+  ChatMediaAttachmentTooLargeError,
+  ChatMediaAttachmentUnsupportedTypeError,
+  chatAttachmentStorageService,
+} from '../../src/services/ChatAttachmentStorageService';
+import { copiedVideoDraft } from '../fixtures/chatVideoAttachmentFixtures';
 
 const reactI18nextMock = jest.requireMock('react-i18next') as {
   __resetTranslations: () => void;
@@ -124,6 +129,76 @@ describe('useChatMediaAttachments', () => {
     await act(async () => { await latestHook!.attachAudio(); });
     expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledTimes(1);
     expect(copy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [{ code: 'ERR_VIDEO_DURATION' }, 'chat.attachments.videoTooLong'],
+    [{ code: 'ERR_VIDEO_SIZE' }, 'chat.attachments.videoTooLarge'],
+    [new ChatMediaAttachmentTooLargeError('video'), 'chat.attachments.videoTooLarge'],
+    [new ChatMediaAttachmentUnsupportedTypeError('video'), 'chat.attachments.videoFormat'],
+    [{ code: 'ERR_VIDEO_RESOLUTION' }, 'chat.attachments.videoResolution'],
+    [{ code: 'ERR_VIDEO_RATE' }, 'chat.attachments.videoFrameRate'],
+    [{ code: 'ERR_VIDEO_BUSY' }, 'chat.attachments.videoBusy'],
+    [{ code: 'ERR_VIDEO_FORMAT' }, 'chat.attachments.videoFormat'],
+    [{ code: 'ERR_VIDEO_MEMORY' }, 'common.errors.videoDecoderMemoryInsufficient'],
+    [{ code: 'cleanup_failed' }, 'chat.attachments.videoCleanupFailed'],
+    [{ code: 'ERR_VIDEO_INPUT', message: 'content://private' }, 'chat.attachments.videoImportFailed'],
+    [new Error('content://private'), 'chat.attachments.videoImportFailed'],
+  ] as const)('explains a rejected video without displaying provider details (%#)', async (error, key) => {
+    jest.spyOn(chatAttachmentStorageService, 'copyVideoAssetToDraft').mockRejectedValueOnce(error);
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({ canceled: false, assets: [
+      { name: 'test.mp4', uri: 'content://private', mimeType: 'video/mp4' },
+    ] });
+    const view = renderHarness({ audioEnabled: true, videoEnabled: true });
+    await act(async () => { await latestHook!.attachVideo(); });
+    expect(Alert.alert).toHaveBeenCalledWith('chat.attachments.attachVideo', key);
+    expect(latestHook!.drafts).toEqual([]);
+    expect(latestHook!.isPickingVideo).toBe(false);
+    view.unmount();
+  });
+
+  it('opens one MP4 provider without a cache copy and transfers only the selected clip on send', async () => {
+    const video = copiedVideoDraft();
+    const copy = jest.spyOn(chatAttachmentStorageService, 'copyVideoAssetToDraft').mockResolvedValue(video);
+    const discard = jest.spyOn(chatAttachmentStorageService, 'discardMediaDrafts').mockResolvedValue(undefined);
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({ canceled: false, assets: [
+      { name: 'sample.mp4', uri: 'content://assets/sample.mp4', mimeType: 'video/mp4' },
+    ] });
+    const view = renderHarness({ audioEnabled: true, videoEnabled: true });
+    await act(async () => { await latestHook!.attachVideo(); });
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledWith({
+      type: 'video/mp4', multiple: false, copyToCacheDirectory: false, base64: false,
+    });
+    expect(latestHook!.drafts).toEqual([video]);
+    expect(latestHook!.remainingAudioSlots).toBe(0);
+    await act(async () => { await latestHook!.attachVideo(); await latestHook!.attachAudio(); });
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(DocumentPicker.getDocumentAsync).toHaveBeenCalledTimes(1);
+    act(() => { expect(latestHook!.consumeDraftsForSend({ includeVideo: false })).toEqual([]); });
+    act(() => { expect(latestHook!.consumeDraftsForSend({ includeAudio: false, includeVideo: true })).toEqual([video]); });
+    view.unmount();
+    expect(discard).not.toHaveBeenCalled();
+  });
+
+  it('discards a clip that finishes preparation after the active conversation changes', async () => {
+    const video = copiedVideoDraft();
+    let finish!: (draft: ChatMediaAttachmentDraft) => void;
+    const copy = jest.spyOn(chatAttachmentStorageService, 'copyVideoAssetToDraft')
+      .mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const discard = jest.spyOn(chatAttachmentStorageService, 'discardMediaDraft').mockResolvedValue(undefined);
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockResolvedValueOnce({ canceled: false, assets: [
+      { name: 'sample.mp4', uri: 'content://assets/sample.mp4', mimeType: 'video/mp4' },
+    ] });
+    const view = renderHarness({ audioEnabled: false, videoEnabled: true, ownerKey: 'a' });
+    let pending!: Promise<void>;
+    await act(async () => { pending = latestHook!.attachVideo(); });
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(latestHook!.isPickingVideo).toBe(true);
+    view.rerenderOptions({ audioEnabled: false, videoEnabled: true, ownerKey: 'b' });
+    await act(async () => { finish(video); await pending; });
+    expect(latestHook!.drafts).toEqual([]);
+    expect(latestHook!.isPickingVideo).toBe(false);
+    expect(discard).toHaveBeenCalledWith(video);
   });
 
   it('consumes audio drafts only when audio is included for send', async () => {

@@ -31,6 +31,8 @@ const {
   buildDocumentQaPromptSentinel,
   buildDocumentQaRetrievalPrompt,
   buildScenarios,
+  readKeyboardFrame,
+  measureKeyboardGap,
   buildPreparedAttachmentSendPrompt,
   buildScenarioLaunchPlan,
   buildSmokeLaunchArgs,
@@ -151,6 +153,61 @@ const {
   waitForModelWarmupToSettleIfPresent,
   waitForSettledAttachImageAction,
 } = require('../../scripts/android-scenarios');
+
+describe('chat keyboard geometry on the primary Android display', () => {
+  const app = 'com.example.qa';
+  const focus = 'Display: mDisplayId=0\n  init=1080x2400 cur=1080x2400\nmCurrentFocus=Window{123 u0 com.example.qa/.MainActivity}\n';
+  const ime = 'InsetsSource id=3 type=ime frame=[0,1517][1080,2400] visibleFrame=[0,1580][1080,2400] visible=true';
+  const density = 'Physical density: 480\nOverride density: 420';
+  const frame = readKeyboardFrame(focus + ime, density, app);
+  const row = (resourceId, bottom, height = 110) => ({
+    resourceId, bounds: { top: bottom - height, bottom, left: 14, right: 1050 },
+  });
+
+  it('requires a named isolated run and provenance', () => {
+    const scenario = buildScenarios().find(entry => entry.id === 'chat-keyboard');
+    expect(scenario.requiresCurrentHeadProvenance).toBe(true);
+    expect(() => validateScenarioExecutionOptions([scenario], {})).toThrow(/isolated-qa-install/u);
+  });
+
+  it('uses frame rather than visibleFrame and respects an overridden display density', () => {
+    expect(frame).toEqual({ density: 2.625, visible: true, docked: true, top: 1517 });
+    const nodes = [row('chat-input-bar-row', 1498), row('chat-message-input', 1487)];
+    expect(measureKeyboardGap({ nodes }, frame, 'chat')).toEqual({ gapPx: 19, gapDp: 7.24, inputGapPx: 30, inputGapDp: 11.43, topPx: 1517 });
+    const legacy = 'mType=ime mFrame=[0,1517][1080,2400] mVisible=true';
+    expect(readKeyboardFrame(focus + legacy, density, app)).toEqual(frame);
+  });
+
+  it('does not pass on a foreign window, missing density, secondary display or hidden or floating IME', () => {
+    expect(() => readKeyboardFrame(focus + ime, density, 'com.example')).toThrow(/focused/u);
+    expect(() => readKeyboardFrame(focus + ime, '', app)).toThrow(/density/u);
+    expect(() => readKeyboardFrame(focus + 'Display: mDisplayId=1\n' + ime, density, app)).toThrow(/IME frame/u);
+    for (const source of [ime.replace('true', 'false'), ime.replace('[0,1517][1080,2400]', '[0,0][0,0]'),
+      ime.replace('[1080,2400]', '[300,1900]'), ime.replace('[1080,2400]', '[1080,1750]')]) {
+      const hidden = readKeyboardFrame(focus + source, density, app);
+      expect(() => measureKeyboardGap({ nodes: [] }, hidden, 'chat')).toThrow(/docked/u);
+    }
+  });
+
+  it.each([
+    ['chat', 'chat-message-input', 'chat-input-bar-row'],
+    ['speech', 'tts-text-input', 'tts-synthesize'],
+    ['speech', 'tts-text-input', 'tts-finish-editing'],
+    ['speech', 'tts-text-input', 'tts-use-recommended-voice'],
+    ['speech', 'tts-text-input', 'tts-choose-model'],
+  ])('rejects double compensation and covered controls in %s with %s and %s', (kind, input, action) => {
+    const check = (a, b) => measureKeyboardGap({ nodes: [row(input, a), row(action, b)] }, frame, kind);
+    expect(check(1470, 1490).gapPx).toBe(27);
+    expect(() => check(kind === 'chat' ? 1440 : 644, 1486)).toThrow(/text field gap exceeds/u);
+    expect(() => check(630, 670)).toThrow(/gap exceeds/u);
+    expect(() => check(1680, 1500)).toThrow(/covered/u);
+    expect(() => check(1320, 1670)).toThrow(/covered/u);
+    expect(() => measureKeyboardGap({ nodes: [row(input, 1517, 1), row(action, 1517)] }, frame, kind))
+      .toThrow(/clipped/u);
+    expect(() => measureKeyboardGap({ nodes: [row(input, 1500), row(action, 1517, 1)] }, frame, kind))
+      .toThrow(/clipped/u);
+  });
+});
 
 describe('theme mode semantic visibility', () => {
   // Exact relevant geometry/attributes from the API 32 before-restore XML.
@@ -3097,6 +3154,17 @@ describe('android-scenarios CLI parsing', () => {
 describe('android-scenarios pack selection', () => {
   const scenarios = buildScenarios();
 
+  // The mocked ADB hierarchy never changes with wall time. Drive the real
+  // polling, warmup and menu delays on one clock, including Date.now().
+  async function runMockAttachmentScenario(scenario, ctx) {
+    jest.useFakeTimers();
+    try {
+      await Promise.all([scenario.run(ctx), jest.runAllTimersAsync()]);
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+
   it('keeps the live-catalog variant picker smoke check targeted', () => {
     expect(scenarios).toEqual(
       expect.arrayContaining([
@@ -3339,7 +3407,7 @@ describe('android-scenarios pack selection', () => {
         captureScreenshot: jest.fn(() => path.join(tempDir, 'chat-attachment-current-state-smoke.png')),
       };
 
-      await scenario.run(ctx);
+      await runMockAttachmentScenario(scenario, ctx);
 
       expect(ctx.tapAnyText).toHaveBeenCalledWith(expect.arrayContaining(['New Chat']));
       expect(ctx.tapAnyText).not.toHaveBeenCalledWith(expect.arrayContaining(['Chat message input']), expect.anything());
@@ -3409,7 +3477,7 @@ describe('android-scenarios pack selection', () => {
         tapBottomTab: jest.fn().mockResolvedValue(undefined),
       };
 
-      await expect(scenario.run(ctx)).rejects.toThrow(/no-model chat state/);
+      await expect(runMockAttachmentScenario(scenario, ctx)).rejects.toThrow(/no-model chat state/);
       expect(ctx.tapBottomTab).not.toHaveBeenCalled();
     } finally {
       jest.dontMock('child_process');
@@ -3568,7 +3636,7 @@ describe('android-scenarios pack selection', () => {
         captureScreenshot: jest.fn(() => path.join(tempDir, 'chat-attachment-current-state-smoke.png')),
       };
 
-      await scenario.run(ctx);
+      await runMockAttachmentScenario(scenario, ctx);
 
       expect(attachmentMenuOpened).toBe(false);
       expect(ctx.swipeDown).toHaveBeenCalledTimes(offscreen ? 1 : 0);
@@ -3696,7 +3764,7 @@ describe('android-scenarios pack selection', () => {
         tapBottomTab: jest.fn().mockResolvedValue(undefined),
       };
 
-      await scenario.run(ctx);
+      await runMockAttachmentScenario(scenario, ctx);
 
       expect(attachmentMenuOpened).toBe(false);
 
@@ -4833,6 +4901,7 @@ describe('android-scenarios pack selection', () => {
         ...DOCUMENT_SCENARIOS,
         ...DOCUMENT_BENCHMARK_SCENARIOS,
         ...STATE_MUTATING_CATALOG_SCENARIOS,
+        'chat-keyboard',
         'runtime-inference-lifecycle',
         'runtime-model-resources',
         'runtime-stage3',

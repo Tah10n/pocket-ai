@@ -1,16 +1,23 @@
 import React from 'react';
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react-native';
 import { Alert, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { useChatModelSwitchGuard } from '../../src/hooks/useChatModelSwitchGuard';
+import type { ModelMetadata } from '../../src/types/models';
 import { StorageManagerScreen } from '../../src/ui/screens/StorageManagerScreen';
 import {
   clearActiveCache,
   clearChatHistory,
   cleanupQuarantinedModelFiles,
   getAppStorageMetrics,
+  offloadModel,
   resetAppSettings,
 } from '../../src/services/StorageManagerService';
 import { AppError } from '../../src/services/AppError';
+
+jest.mock('../../src/store/chatStore', () => ({
+  useChatStore: { getState: () => ({ activeThreadId: null, newThreadRevision: 0 }) },
+}));
 
 const mockBack = jest.fn();
 const mockReplace = jest.fn();
@@ -361,6 +368,73 @@ describe('StorageManagerScreen', () => {
     expect(mockGetAppStorageMetrics).toHaveBeenCalled();
 
     alertSpy.mockRestore();
+  });
+
+  it.each([
+    { button: 1, preserveSettings: true },
+    { button: 2, preserveSettings: false },
+  ])('waits for draft confirmation before offloading the owner (keep settings: $preserveSettings)', async ({
+    button, preserveSettings,
+  }) => {
+    const model = { id: 'org/active', name: 'Active', author: 'org', size: 1234 } as ModelMetadata;
+    mockGetAppStorageMetrics.mockResolvedValue({
+      ...await mockGetAppStorageMetrics(),
+      // Storage metrics can lag the composer, so they cannot decide ownership.
+      downloadedModels: [model],
+      activeModelId: null,
+    });
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      renderHook(() => useChatModelSwitchGuard(null, 0, model.id, [], [{}], []));
+      const { getByTestId } = await renderScreen();
+      const remove = getByTestId('storage-manager-delete-model-org_active');
+      fireEvent.press(remove);
+      alert.mock.calls[0]?.[2]?.[button].onPress?.();
+      expect(alert.mock.calls[1]?.[0]).toBe('chat.modelSelector.discardAttachmentsUnloadTitle');
+      expect(offloadModel).not.toHaveBeenCalled();
+      expect(remove).not.toBeDisabled();
+
+      await act(async () => { alert.mock.calls[1]?.[2]?.[1].onPress?.(); });
+      expect(offloadModel).toHaveBeenCalledTimes(1);
+      expect(offloadModel).toHaveBeenCalledWith(model.id, { preserveSettings });
+    } finally {
+      alert.mockRestore();
+    }
+  });
+
+  it('does not ask about attachments when removing a different model', async () => {
+    const model = { id: 'org/other', name: 'Other', author: 'org', size: 1234 } as ModelMetadata;
+    mockGetAppStorageMetrics.mockResolvedValue({
+      ...await mockGetAppStorageMetrics(),
+      downloadedModels: [model],
+    });
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      renderHook(() => useChatModelSwitchGuard(null, 0, 'org/active', [{}], [], []));
+      const { getByTestId } = await renderScreen();
+      fireEvent.press(getByTestId('storage-manager-delete-model-org_other'));
+      await act(async () => { alert.mock.calls[0]?.[2]?.[1].onPress?.(); });
+      expect(offloadModel).toHaveBeenCalledWith(model.id, { preserveSettings: true });
+      expect(alert).toHaveBeenCalledTimes(1);
+    } finally {
+      alert.mockRestore();
+    }
+  });
+
+  it('blocks reset if the draft changes while confirmation is open', async () => {
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      const draft = renderHook(() => useChatModelSwitchGuard(null, 0, 'org/active', [], [], [{}]));
+      const { getByTestId } = await renderScreen();
+      fireEvent.press(getByTestId('storage-manager-reset-settings'));
+      alert.mock.calls[0]?.[2]?.[1].onPress?.();
+      expect(alert.mock.calls[1]?.[0]).toBe('chat.modelSelector.discardAttachmentsUnloadTitle');
+      draft.unmount();
+      await act(async () => { alert.mock.calls[1]?.[2]?.[1].onPress?.(); });
+      expect(mockResetAppSettings).not.toHaveBeenCalled();
+    } finally {
+      alert.mockRestore();
+    }
   });
 
   it('confirms and resets settings', async () => {

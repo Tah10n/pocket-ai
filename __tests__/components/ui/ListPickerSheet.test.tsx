@@ -194,6 +194,21 @@ describe('ListPickerSheetContent', () => {
     expect(screen.getByTestId('described-row-body').props.className).toContain('items-start');
   });
 
+  it('lets short option lists wrap their descriptions without changing compact rows', () => {
+    render(
+      <ListPickerSheetContent
+        title="Pick a style"
+        onClose={jest.fn()}
+        items={[
+          { key: 'fixed', title: 'Default', description: 'Solid and fixed', wrapDescription: true },
+          { key: 'compact', title: 'Compact', description: 'Two lines' },
+        ]}
+      />,
+    );
+    expect(screen.getByText('Solid and fixed').props.numberOfLines).toBeUndefined();
+    expect(screen.getByText('Two lines').props.numberOfLines).toBe(2);
+  });
+
   it('renders supporting text inside picker rows', () => {
     render(
       <ListPickerSheetContent

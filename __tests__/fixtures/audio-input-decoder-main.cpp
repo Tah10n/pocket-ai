@@ -10,6 +10,7 @@
 #define MA_NO_GENERATION
 #define MA_API static
 // MINIAUDIO_HEADER
+#include <cstdint>
 #include <vector>
 #include <cmath>
 #include <stdexcept>
@@ -51,10 +52,10 @@ static void accepted(const char * name, const std::vector<unsigned char> & input
         ++failures; std::cerr << "FAIL " << name << ": " << e.what() << "\n";
     }
 }
-static void rejected(const char * name, const std::vector<unsigned char> & input, const char * code) {
+static void rejected(const char * name, const std::vector<unsigned char> & input, const char * code, int rate = 16000) {
     try {
         std::vector<float> out;
-        decode_audio_from_buf(input.data(), input.size(), 16000, out);
+        decode_audio_from_buf(input.data(), input.size(), rate, out);
         ++failures; std::cerr << "FAIL " << name << ": accepted invalid input\n";
     } catch (const std::exception & e) {
         if (std::strcmp(e.what(), code) != 0) {
@@ -68,6 +69,24 @@ int main(int argc, char ** argv) {
     accepted("48k-stereo-same-rate", stereo, 48000, 24 * 48000, 2000.0f / 32768.0f);
     accepted("16k-mono-40-seconds", wav(16000, 1, 40 * 16000), 16000, 40 * 16000);
     accepted("44k1-mono-to-16k", wav(44100, 1, 44100), 16000, 16000);
+    for (int rate : { 8000, 192000 }) {
+        accepted("supported-rate-boundary", wav(rate, 1, 16), rate, 16);
+    }
+    for (int rate : { 7999, 192001 }) {
+        rejected("source-rate-limit", wav(rate, 1, 16), "audio_decoder_invalid_format");
+        rejected("target-rate-limit", wav(16000, 1, 16), "audio_decoder_invalid_format", rate);
+    }
+    rejected("unsupported-channels", wav(16000, 3, 16), "audio_decoder_invalid_format");
+    auto badAlignment = wav(16000, 2, 16); u16(badAlignment, 32, 2);
+    rejected("inconsistent-alignment", badAlignment, "audio_decoder_invalid_format");
+    auto badByteRate = wav(16000, 1, 16); u32(badByteRate, 28, 16000);
+    rejected("inconsistent-byte-rate", badByteRate, "audio_decoder_invalid_format");
+    auto excessiveChunks = wav(16000, 1, 16);
+    for (unsigned i = 0; i < 4095; ++i) {
+        excessiveChunks.insert(excessiveChunks.end(), { 'J', 'U', 'N', 'K', 0, 0, 0, 0 });
+    }
+    u32(excessiveChunks, 4, unsigned(excessiveChunks.size() - 8));
+    rejected("chunk-count-limit", excessiveChunks, "audio_decoder_invalid_format");
     auto truncated = stereo; truncated.resize(truncated.size() - 4);
     rejected("truncated-aligned-PCM", truncated, "audio_decoder_invalid_format");
     auto unaligned = wav(16000, 1, 10); unaligned.pop_back(); u32(unaligned, 4, unsigned(unaligned.size() - 8)); u32(unaligned, 40, 19);

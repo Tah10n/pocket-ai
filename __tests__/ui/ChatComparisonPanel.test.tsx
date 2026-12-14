@@ -1,5 +1,6 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
+import { Modal, ScrollView } from 'react-native';
 import { ChatComparisonPanel } from '../../src/components/ui/ChatComparisonPanel';
 import type { ChatComparison } from '../../src/hooks/useChatComparison';
 import '../../src/i18n';
@@ -7,12 +8,45 @@ import '../../src/i18n';
 jest.mock('react-native-css-interop', () => ({ createInteropElement: jest.requireActual<typeof import('react')>('react').createElement }));
 jest.mock('../../src/services/LLMEngineService', () => ({ llmEngineService: {} }));
 
+jest.mock('../../src/components/ui/ScreenShell', () => {
+  const { View, Pressable } = jest.requireActual('react-native');
+  return { ScreenSheet: View, ScreenCard: View, ScreenModalOverlay: View, ScreenIconButton: Pressable };
+});
+jest.mock('../../src/components/ui/MaterialSymbols', () => ({ MaterialSymbols: () => null }));
+
 function comparison(running: boolean): ChatComparison {
   return { running, variants: [
     { state: 'running', content: 'First', thoughtContent: '', generation: { temperature: 0.3, seed: 1, maxTokens: 256, topP: 0.9 } },
     { state: 'completed', content: 'Second', thoughtContent: '', generation: { temperature: 0.8, seed: 2, maxTokens: 256, topP: 0.9 } },
   ] };
 }
+
+it('reads short questions as plain text without a disabled disclosure', () => {
+  const view = render(<ChatComparisonPanel comparison={comparison(false)} question="Why?"
+    onStop={jest.fn()} onChoose={jest.fn()} onClose={jest.fn()} />);
+  const question = view.getByTestId('chat-comparison-question');
+  expect(question.props.onPress).toBeUndefined();
+  expect(question.props.accessibilityState?.disabled).toBeFalsy();
+});
+
+it('keeps both answers in one sheet, with a collapsible question and optional settings', () => {
+  const close = jest.fn();
+  const choose = jest.fn();
+  const view = render(<ChatComparisonPanel comparison={comparison(false)} question={'Question '.repeat(20)}
+    onStop={jest.fn()} onChoose={choose} onClose={close} />);
+  expect(view.UNSAFE_getAllByType(ScrollView)).toHaveLength(1);
+  const question = view.getByTestId('chat-comparison-question');
+  expect(question.props.accessibilityState.expanded).toBe(false);
+  fireEvent.press(question);
+  expect(question.props.accessibilityState.expanded).toBe(true);
+  expect(view.queryByTestId('chat-comparison-settings')).toBeNull();
+  fireEvent.press(view.getByTestId('chat-comparison-details'));
+  expect(view.getByText('comparison.limits')).toBeTruthy();
+  expect(view.getAllByText(/comparison.parameters/u)).toHaveLength(2);
+  fireEvent(view.UNSAFE_getByType(Modal), 'requestClose', {});
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(choose).not.toHaveBeenCalled();
+});
 
 it('shows separate statuses, stops only the chosen slot, and waits for drain before selection', () => {
   const stop = jest.fn();

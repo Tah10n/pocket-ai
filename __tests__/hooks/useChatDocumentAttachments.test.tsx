@@ -37,9 +37,10 @@ describe('useChatDocumentAttachments', () => {
     copyStatus: 'copied' as const,
   };
 
-  const Harness = ({ ownerKey }: { ownerKey: string }) => {
+  const Harness = ({ ownerKey, busy = false }: { ownerKey: string; busy?: boolean }) => {
     const value = useChatDocumentAttachments({
-      enabled: true,
+      enabled: !busy,
+      preserveDraftsWhileDisabled: busy,
       ownerKey,
       preserveFailedDraftsOnNewThreadCommit: true,
     });
@@ -71,6 +72,37 @@ describe('useChatDocumentAttachments', () => {
 
   afterEach(() => {
     consoleWarnSpy.mockRestore();
+  });
+
+  it('keeps a document during temporary engine work and disposes it on ownership change', async () => {
+    const view = renderHarness('a');
+    await act(async () => { await latestHook!.attachDocuments(); });
+    view.rerender(<Harness ownerKey="a" busy />);
+    expect(latestHook!.drafts).toEqual([copiedDraft]);
+    view.rerender(<Harness ownerKey="a" />);
+    expect(latestHook!.drafts).toEqual([copiedDraft]);
+    expect(chatAttachmentStorageService.discardDocumentDrafts).not.toHaveBeenCalled();
+    view.rerender(<Harness ownerKey="b" busy />);
+    expect(latestHook!.drafts).toEqual([]);
+    view.unmount();
+    expect(chatAttachmentStorageService.discardDocumentDrafts).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a stale document picker even after input is enabled for the same owner again', async () => {
+    let finish!: (result: unknown) => void;
+    (DocumentPicker.getDocumentAsync as jest.Mock).mockImplementationOnce(() =>
+      new Promise(resolve => { finish = resolve; }));
+    const view = renderHarness('a');
+    let pending!: Promise<void>;
+    act(() => { pending = latestHook!.attachDocuments(); });
+    view.rerender(<Harness ownerKey="a" busy />);
+    view.rerender(<Harness ownerKey="a" />);
+    await act(async () => {
+      finish({ canceled: false, assets: [{ uri: copiedDraft.pickerUri, name: 'report.txt' }] });
+      await pending;
+    });
+    expect(latestHook!.drafts).toEqual([]);
+    expect(chatAttachmentStorageService.copyDocumentAssetToDraft).not.toHaveBeenCalled();
   });
 
   it('preserves an explicitly restored retry draft for the exact new-thread commit owner', async () => {

@@ -118,15 +118,19 @@ beforeEach(() => {
   mockTtsStart.mockImplementation(async (request: TtsRequest) => {
     const settled = (operation: string, extra = {}) => request.observe?.({ operation, phase: 'settled', ...extra } as never);
     settled('vocoder_init');
-    if (request.voice?.kind === 'reference') { settled('speaker_create'); if (request.voice.bake === 'eager') settled('speaker_bake'); }
-    if (request.voice?.kind === 'builtin') {
+    const isNeu = request.voice?.kind === 'builtin' && request.text !== syntheticFixtures.referenceComparisonTarget;
+    settled('speaker_create');
+    if (isNeu) {
       settled('phonemizer', { elapsedMs: 10 }); settled('phonemizer_conversion', { elapsedMs: 8 });
       settled('phonemizer', { elapsedMs: 11 }); settled('phonemizer_conversion', { elapsedMs: 9 });
     }
-    settled('formatter', request.voice?.kind === 'reference' ? { speakerRows: 1, speakerBaked: true } : {});
-    settled('completion', request.voice?.kind === 'builtin' ? { termination: { schemaVersion: 1, sampledTokenCount: 51, audioTokenCount: 50, stopTokenKind: 'expected_speech_end' } } : {});
+    settled('formatter', { speakerPassed: true });
+    settled('prompt_prepare');
+    settled('completion', { speakerPassed: true, ...(isNeu ? { termination: {
+      schemaVersion: 1, sampledTokenCount: 51, audioTokenCount: 50, stopTokenKind: 'expected_speech_end',
+    } } : {}) });
     settled('decode', { sampleRate: 24000, sampleCount: 24000 });
-    if (request.voice?.kind === 'reference') settled('speaker_release'); settled('vocoder_release');
+    settled('speaker_release'); settled('vocoder_release');
     mockTtsState = { phase: 'ready', clipAvailable: true, sampleRate: 24000, sampleCount: 24000 };
   });
   mockSave.mockImplementation(async (input: Record<string, unknown>) => {
@@ -404,9 +408,9 @@ it('rejects changed fixture bytes before giving unrelated audio to the native mo
   expect(getAndroidQaAudioStage7Evidence()).toMatchObject({ status: 'failed', failureCode: 'synthetic_fixture_identity_mismatch' });
   expect(mockChatCompletion).not.toHaveBeenCalled(); expect(mockDiscard).toHaveBeenCalled();
 });
-it('runs fixed-target builtin/eager/lazy/no-reference consumers and cold saved deletion without handles', async () => {
+it('runs two temporary samples and a synthetic voice on the same target and cold saved deletion without handles', async () => {
   const work = runAndroidQaStage7Voices();
-  for (const id of ['neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1-eager', 'qwen-r2-lazy', 'qwen-no-reference']) {
+  for (const id of ['neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1', 'qwen-r2', 'qwen-synthetic']) {
     await until('awaiting_clip_copy'); expect(getAndroidQaAudioStage7Evidence().clipId).toBe(id);
     continueAndroidQaAudioStage7();
   }
@@ -414,8 +418,9 @@ it('runs fixed-target builtin/eager/lazy/no-reference consumers and cold saved d
   const requests = mockTtsStart.mock.calls.map(call => call[0]);
   expect(requests.slice(0, 2).map(request => request.text)).toEqual(['A small green boat is waiting near the station.', 'Please close the window before you leave.']);
   expect(requests.slice(2).every(request => request.text === syntheticFixtures.referenceComparisonTarget)).toBe(true);
-  expect(requests.map(request => request.voice.kind)).toEqual(['builtin', 'builtin', 'reference', 'reference', 'speakerless']);
-  expect(requests[2].voice.bake).toBe('eager'); expect(requests[3].voice.bake).toBe('lazy');
+  expect(requests.map(request => request.voice.kind)).toEqual(['builtin', 'builtin', 'reference', 'reference', 'builtin']);
+  expect(requests[2].voice.source.sourceSha256).not.toBe(requests[3].voice.source.sourceSha256);
+  expect(requests[4].voice).toEqual({ kind: 'builtin', voice: 'pocket-synthetic-en-v1' });
   mockTtsState = { phase: null }; const cold = checkAndroidQaStage7ColdVoice();
   await until('awaiting_clip_copy'); expect(getAndroidQaAudioStage7Evidence().clipId).toBe('qwen-saved-cold');
   continueAndroidQaAudioStage7(); await cold;
@@ -442,11 +447,11 @@ it('runs phonemizer synthesis independently without preparing reference fixtures
 it('runs the reference lifecycle even when the unselected phonemizer profile would fail', async () => {
   const original = mockTtsStart.getMockImplementation()!;
   mockTtsStart.mockImplementation(async (request: TtsRequest) => {
-    if (request.voice?.kind === 'builtin') throw new TtsError('phonemizer_failed');
+    if (request.text !== syntheticFixtures.referenceComparisonTarget) throw new TtsError('phonemizer_failed');
     return original(request);
   });
   const work = runAndroidQaStage7Voices('reference');
-  for (const id of ['qwen-r1-eager', 'qwen-r2-lazy', 'qwen-no-reference']) {
+  for (const id of ['qwen-r1', 'qwen-r2', 'qwen-synthetic']) {
     await until('awaiting_clip_copy'); expect(getAndroidQaAudioStage7Evidence().clipId).toBe(id);
     continueAndroidQaAudioStage7();
   }
@@ -467,11 +472,11 @@ it.each(['phonemizer', 'reference'] as const)('preserves the first native failur
     mode, status: 'failed', failureStage: 'decode', failureCode: 'native_failed' });
   expect(mockSave).not.toHaveBeenCalled();
 });
-it('requires an actual formatter speaker receipt before a reference path can pass', async () => {
+it.each(['formatter', 'completion'])('requires confirmation of the speaker passed to %s', async operation => {
   const original = mockTtsStart.getMockImplementation()!;
   mockTtsStart.mockImplementation(async (request: TtsRequest) => original({ ...request, observe: (event: unknown) => {
-    const typed = event as { operation: string; speakerBaked?: boolean };
-    request.observe?.({ ...typed, ...(typed.operation === 'formatter' ? { speakerBaked: false } : {}) } as never);
+    const typed = event as { operation: string; speakerPassed?: boolean };
+    request.observe?.({ ...typed, ...(typed.operation === operation ? { speakerPassed: false } : {}) } as never);
   } }));
   const work = runAndroidQaStage7Voices('reference');
   await work; expect(getAndroidQaAudioStage7Evidence()).toMatchObject({ status: 'failed', failureCode: 'reference_not_used' });

@@ -1212,6 +1212,33 @@ describe('useChatImageAttachments', () => {
     expect(chatAttachmentStorageService.discardDrafts).toHaveBeenCalledWith([failedDraft]);
   });
 
+  it('keeps an image during temporary engine work but never transfers it to another owner', () => {
+    const draft = {
+      id: 'draft-temp',
+      pickerUri: 'ph://sample',
+      previewUri: 'test-dir/chat-attachments/draft-temp.jpg',
+      localUri: 'test-dir/chat-attachments/draft-temp.jpg',
+      copyStatus: 'copied' as const,
+    };
+    const Draft = ({ enabled, ownerKey }: { enabled: boolean; ownerKey: string }) => {
+      const value = useChatImageAttachments({
+        enabled, ownerKey, initialDrafts: [draft], preserveDraftsWhileDisabled: true,
+      });
+      useEffect(() => { latestHook = value; }, [value]);
+      return null;
+    };
+    const view = render(<Draft enabled ownerKey="a" />);
+    view.rerender(<Draft enabled={false} ownerKey="a" />);
+    expect(latestHook?.drafts).toEqual([draft]);
+    view.rerender(<Draft enabled ownerKey="a" />);
+    expect(latestHook?.drafts).toEqual([draft]);
+    expect(chatAttachmentStorageService.discardDrafts).not.toHaveBeenCalled();
+    view.rerender(<Draft enabled={false} ownerKey="b" />);
+    expect(latestHook?.drafts).toHaveLength(0);
+    view.unmount();
+    expect(chatAttachmentStorageService.discardDrafts).toHaveBeenCalledTimes(1);
+  });
+
   it('clears and discards drafts when image attachments become disabled', async () => {
     const initialDraft = {
       id: 'draft-1',

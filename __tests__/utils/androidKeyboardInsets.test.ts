@@ -28,6 +28,21 @@ describe('Android keyboard insets subscription', () => {
         expect(observe).not.toHaveBeenCalled();
     });
 
+    it('only exposes a floating IME for an explicit flag with no reported bottom edge', () => {
+        const onChange = jest.fn();
+        const stop = observeAndroidKeyboardInsets(anchor, onChange);
+        const session = observe.mock.calls[0][1];
+        const emit = (top: number, visibleWithoutBottomInset: unknown, id = session) =>
+            DeviceEventEmitter.emit('pocketKeyboardInsets', { session: id, top, visibleWithoutBottomInset });
+        emit(-1, true, session - 1);
+        emit(-1, 'true');
+        emit(-1, true);
+        emit(-1, false);
+        emit(533, true);
+        stop?.();
+        expect(onChange.mock.calls).toEqual([[null], [null, true], [null], [533]]);
+    });
+
     it('ignores old sessions, rejects invalid edges and removes its subscription', () => {
         const onChange = jest.fn();
         const first = observeAndroidKeyboardInsets(anchor, onChange);

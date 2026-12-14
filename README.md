@@ -42,7 +42,7 @@
 
 1. **Search** — browse GGUF chat models from Hugging Face right on your phone.
 2. **Download** — choose a GGUF file variant/quantization and download it to local storage.
-3. **Load** — the model runs through [`llama.rn`](https://github.com/mybigday/llama.rn) entirely on-device.
+3. **Load** — run the model on-device with [llama.rn 0.13.0](https://github.com/mybigday/llama.rn/releases/tag/v0.13.0).
 4. **Chat** — have private conversations with zero network dependency, including switching models inside an existing conversation.
 
 ## Features
@@ -69,20 +69,21 @@
 - MTP speculative decoding for compatible GGUF models, including embedded MTP models and Gemma models that publish a separate MTP draft GGUF
 - RAM-aware safety checks that block loading models that won't fit
 - Context window bounded by model metadata and estimated device RAM headroom
-- Experimental [local speech](docs/local-tts.md) with an editable preview and explicit
-  synthesize/play/pause/stop/replay controls; exact English/Mandarin profiles require
-  separate device and speech-content verification
+- Experimental [local speech](docs/local-tts.md) with a preview, explicit voice downloads,
+  playback controls and dedicated English and Russian profiles
 
 ### Chat & History
 
 - Persistent on-device chat history, encrypted at rest
-- Capability-gated chat attachments for images, audio, and local documents
+- Images, local documents and supported audio files, including explicit microphone recording
+- Short, silent [video clips](docs/multimodal-attachments.md#video-attachments) on Android with a loaded vision model
+- [In-memory prompt reuse](docs/parallel-requests.md) for consecutive text replies in one CPU chat
 - Fully local document questions and summaries for plain text, Markdown, JSON, TSV/CSV,
   Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, and text-based PDF files
 - Follow-up document questions can reuse bounded parsed context while it remains in the
   current app session, without uploading or reparsing the source file
-- Document search defaults to Keywords; explicitly choose Hybrid and optional local
-  reranking, using separately selected compatible auxiliary models
+- Keyword search works immediately. Enable search by meaning for a chat and optionally
+  add a local model to refine the results in **Settings → Document search**
 - Prepare selected chat documents for bounded encrypted embedding indexes; compatible
   vectors can survive restart while their original owned files remain available.
   Parsed-source handles remain limited to the current app session
@@ -268,7 +269,7 @@ This project uses Conventional Commit-style **PR titles** to drive automated ver
 
 ## Current limitations
 
-- Video attachments and microphone recording are not implemented.
+- Video uses sampled frames. Clips require Android, a compatible vision model, and an H.264 MP4 of at most two seconds, 720p and 8 MiB. Sound is discarded.
 - Scanned PDFs without extractable text require a vision-capable model or a separate OCR workflow.
 - Raw attachment files use app-managed platform storage but are not separately encrypted; chat history and attachment metadata are encrypted.
 - iOS background inference is best-effort and limited by the time granted to `UIApplication.beginBackgroundTask`.

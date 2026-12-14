@@ -21,6 +21,7 @@ import {
 } from '../services/ExactPromptTokenCache';
 import { buildLlmInferenceMessagesSignature } from '../utils/llmInferenceMessageSignature';
 import { scheduleIdleTask } from '../utils/idleTask';
+import { isVideoMediaPath } from '../utils/videoClip';
 
 type TruncationState = ReturnType<typeof createTruncationState>;
 
@@ -87,7 +88,8 @@ function sanitizeTruncationProbeMessages(
         ? false
         : true
     )) ?? [];
-    const retainedMediaPaths = message.mediaPaths ?? [];
+    // A passive history probe must not open or decode a clip.
+    const retainedMediaPaths = message.mediaPaths?.filter((path) => !isVideoMediaPath(path)) ?? [];
     const {
       attachments: _attachments,
       mediaPaths: _mediaPaths,

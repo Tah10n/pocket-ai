@@ -1,9 +1,50 @@
 # Bounded llama requests
 
-Pocket AI uses the official **llama.rn 0.13.0-rc.3** queue for eligible ordinary
-text completions and document embeddings/reranking. Ordinary operation stays at
-one slot. **Compare two answers** explicitly requests two bounded alternatives
-from the same model for the latest text turn. It does not load two models.
+Pocket AI uses the **llama.rn 0.13.0** queue with a [guarded native patch](../patches/llama-rn-0.13.0.js).
+Ordinary text, document embeddings and reranking each use one slot. **Compare
+two answers** requests two alternatives for the same text turn on one model.
+
+## Live prompt reuse
+
+An ordinary follow-up can reuse a matching part of the previous prompt and
+answer while the same CPU context stays loaded. The app keeps a single
+conversation position in RAM. It writes no session file and makes no second
+copy of the key/value cache. Reopening a saved chat after a restart builds
+the prompt from history again.
+
+- [ChatPromptSession](../src/services/ChatPromptSession.ts) checks the thread
+  and the immediately preceding completed assistant message. A fresh assistant
+  ID must follow a user turn. A regenerated reply, attachments, tool history
+  or temporary document context rule out this path. Only a numeric session key
+  crosses the bridge to identify the owner.
+- The engine requires one slot, CPU execution with GPU acceleration off and
+  zero offloaded layers, ordinary text output, the model template and no
+  content prefill. Comparisons, probability probes, speculative decoding,
+  structured output and media or tool requests cannot resume that sequence.
+- The native patch consumes the previous key on admission. It excludes
+  recurrent, hybrid and encoder models. An uninterrupted completion must end
+  at EOS, a stop word or its generation limit without truncation or a full
+  context. Only evaluated tokens with contiguous sequence-zero KV positions
+  qualify. The saved token vector is bounded to 65,536 entries, including
+  capacity. A sampled last token can still be outside the evaluated range.
+- The decoder matches token IDs from the beginning and checks that the live
+  sequence can roll back to that point. A full match still requires evaluating
+  the last token for fresh logits. A mismatch or unusable state can require
+  processing the whole prompt again.
+
+Changing context or applying LoRA invalidates the previous owner. The engine
+clears queued state before switching to exclusive decoding. Clearing chat
+history and locking private storage invalidate the live marker and exact
+token counts. When queued state is present, the engine reserves the idle
+context for `clearCache(true)`. Unconfirmed clearing requires recovery.
+
+Generation diagnostics report `reusedPromptTokens` only for valid
+`timings.cache_n` and `timings.prompt_n` counts whose sum equals
+`tokens_evaluated`. At least one prompt token must be evaluated. A positive
+`tokens_cached` alone says nothing about reuse. The Stage 3 `session_resume`
+check requires a positive reused count for a follow-up, zero for the same
+prompt under a different chat owner, identical short greedy answers and
+unchanged history. This describes a check, with no new device result claimed.
 
 ## Compare two answers
 
@@ -21,8 +62,8 @@ explains incompatible chat contents. Unsupported or insufficient-memory profiles
 retain ordinary sequential chat; comparison does not silently change the selected
 model, backend, adapters or output constraint.
 
-Explicit prefill (`n_predict: 0`) keeps the exclusive completion path because the
-rc.3 queued decoder does not preserve its zero-output semantics.
+Explicit prefill (`n_predict: 0`) and probability diagnostics keep the
+exclusive completion path and clear any queued prompt state first.
 
 Both requests use `PreparedLlamaRequest`, including one frozen clock, grammar/schema,
 parser metadata, prefill and stops. Both exact formatted token counts are computed
@@ -38,7 +79,7 @@ captures A's effective load profile and ordered LoRA bindings, releases A, loads
 temporary same-model comparison context, drains it and restores A. Selection and
 private-storage changes invalidate publication and stale restoration.
 
-In rc.3, load-time `n_parallel` reserves the maximum sequence capacity. Enabling
+At load time, `n_parallel` reserves the maximum sequence capacity. Enabling
 two slots on a context loaded for one is unsupported. The slot manager divides
 actual total `n_ctx` by enabled slots. Comparison therefore requests twice the
 ordinary per-request context allocation: a 4096-token profile requests 8192 total
@@ -55,9 +96,9 @@ comparison diagnostics and request profile identity. This allocation does not
 read or write single-slot calibration or last-good records; restored A retains
 its ordinary profile. Two-slot fit is not inferred from one-slot success.
 
-`state_cache_budget_mb` remains **0** and `state_cache_max_checkpoints` remains **8**.
-Session save/load, prompt-state caching, background chat generation and a model
-pool are outside this implementation.
+The separate checkpoint policy keeps `state_cache_budget_mb` at **0** and
+`state_cache_max_checkpoints` at **8**. Live reuse works within the existing
+context allocation. The app does not save or load native session files.
 
 ## Request ownership and cancellation
 
@@ -113,12 +154,10 @@ releasing the auxiliary context or restoring A. It never calls `stopCompletion`
 as a generic auxiliary cancellation API, nor retries an already-started job through
 the old API.
 
-E5 keeps mean pooling and L2 normalization (`embd_normalize: 2`). Queued BGE scoring
-keeps raw rank-pooling `data[0]`; rc.3 stores `normalize` but does not apply it.
-The app explicitly passes `normalize: -1`, preserves raw-score meaning and rejects
-the native failed-pair sentinel. Chunking, ranking fusion and index schema are
-unchanged. The existing source-patch fingerprint invalidates indexes produced by
-an incompatible runtime patch.
+E5 uses mean pooling and L2 normalization (`embd_normalize: 2`). Queued BGE
+scoring returns raw rank-pooling `data[0]`. The app requests `normalize: -1`
+and rejects the native failed-pair sentinel. The runtime and patch fingerprint
+prevents incompatible indexes from being reused.
 
 ## Pinned upstream corrections and evidence
 
@@ -130,11 +169,12 @@ decode failure correctly fails every affected slot. Queue logs omit tokens,
 stopping words, embeddings and private paths. These source changes require a new
 native binary; JavaScript tests are not inference evidence.
 
-Contract sources: [JS wrappers](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts),
-[types](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/types.ts),
-[JSI admission and callbacks](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/cpp/jsi/RNLlamaJSI.cpp),
-[slot manager](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/cpp/rn-slot-manager.cpp)
-and [context configuration](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/cpp/rn-llama.cpp).
+See the pinned [JS wrappers](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts),
+[types](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/types.ts),
+[JSI admission and callbacks](https://github.com/mybigday/llama.rn/blob/v0.13.0/cpp/jsi/RNLlamaJSI.cpp),
+[slot manager](https://github.com/mybigday/llama.rn/blob/v0.13.0/cpp/rn-slot-manager.cpp)
+and [slot implementation](https://github.com/mybigday/llama.rn/blob/v0.13.0/cpp/rn-slot.cpp).
+The app-specific `memory_session` key is internal to the patch.
 
 Native acceptance must report one-slot queue/Stop/retry, two-slot execution overlap,
 isolated callbacks/results, individual Stop, ordinary UI selection, queued B/C and
@@ -143,4 +183,6 @@ decode. Sequential/two-slot time, TTFT and memory measurements establish observa
 not a promised speedup. Source commit, APK identity, hosted CI and actual inference
 receipts remain separate evidence categories.
 
-See [Stage 8.1 Android CPU acceptance](validation/llama-rn-stage8/acceptance.md) for the tested source, APK identities, results, and retry history.
+The [Stage 8.1 Android CPU report](validation/llama-rn-stage8/acceptance.md)
+covered the recorded source and APKs. It predates the current live reuse path
+and cannot establish correctness or speed on this build.

@@ -220,7 +220,7 @@ export async function rerankDocumentRetrievalText(
   recordAndroidQaDocumentIndexNativeOperation({ operation: 'rerank', phase: 'started' });
   let indices: number[] | undefined;
   try {
-    // rc.3 stores normalize but scores with raw rank-pooling data[0]. Keep that
+    // Serial reranking scores with raw rank-pooling data[0]. Keep that
     // existing numerical profile explicitly; never add sigmoid/L2 in JS.
     const result = await queuedRerank(context, query, snapshot, { normalize: -1 });
     check();

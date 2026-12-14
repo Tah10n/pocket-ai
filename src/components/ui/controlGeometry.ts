@@ -36,8 +36,8 @@ export const screenInlineInputGeometryByVariant = {
     style: { height: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center' },
   },
   composer: {
-    shape: 'full',
-    style: { height: 40, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center' },
+    shape: 'lg',
+    style: { minHeight: 40, paddingHorizontal: 14, paddingVertical: 4, flexDirection: 'row', alignItems: 'center' },
   },
 } as const satisfies Record<'search' | 'composer', GeometryRecipe>;
 

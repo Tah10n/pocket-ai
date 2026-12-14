@@ -16,6 +16,7 @@ export interface ListPickerSheetItem {
   title: string;
   leading?: React.ReactNode;
   description?: string;
+  wrapDescription?: boolean;
   supportingText?: string;
   badges?: ListPickerSheetBadge[];
   iconName?: MaterialSymbolsProps['name'];
@@ -104,7 +105,7 @@ function ListPickerRow({
           </Text>
           {item.description ? (
             <Text colorRole="tertiary"
-              numberOfLines={hasSupportingText || hasBadges ? 1 : 2}
+              numberOfLines={item.wrapDescription ? undefined : hasSupportingText || hasBadges ? 1 : 2}
               className="mt-1 text-xs  "
             >
               {item.description}

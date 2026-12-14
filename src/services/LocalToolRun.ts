@@ -166,7 +166,7 @@ export async function runLocalToolCompletion({ options, threadId, runId, setting
     // The actual native completion has settled. Ownership is independent of
     // action admission: Stop can retain parsed user content but cannot execute.
     checkPublication();
-    // rc.3 excludes the first output token in its predicted counter.
+    // The native predicted counter excludes the first sample after prompt evaluation.
     const predicted = result.tokens_predicted;
     if (typeof predicted !== 'number' || !Number.isFinite(predicted) || predicted < 0) {
       throw new LocalToolRunError('invalid_proposal');

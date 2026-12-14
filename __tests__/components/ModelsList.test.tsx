@@ -187,7 +187,9 @@ jest.mock('@/components/ui/ProjectorChoiceSheet', () => ({
   },
 }));
 
+const mockScrollUnderControls = jest.fn(() => false);
 jest.mock('@/components/ui/ScreenShell', () => ({
+  useScrollUnderCatalogControls: () => mockScrollUnderControls(),
   useAndroidLiquidGlassSceneRefresh: () => mockRequestGlassSceneRefresh,
   ScreenAndroidContentBlurTarget: ({ children, ...props }: any) => {
     const mockReact = require('react');
@@ -231,8 +233,10 @@ jest.mock('@/hooks/useErrorReportSheetController', () => ({
 }));
 
 jest.mock('@/hooks/useTabBarContentInset', () => ({
-  useFloatingScrollInsets: () => ({
-    paddingBottom: 0,
+  useTabListInsets: () => ({
+    tabBarInset: 100,
+    paddingBottom: mockScrollUnderControls() ? 100 : 0,
+    marginBottom: mockScrollUnderControls() ? 0 : 100,
     paddingTop: 0,
   }),
 }));
@@ -479,6 +483,41 @@ describe('ModelsList', () => {
     } as any);
     render(<ModelsList activeTab={activeTab} searchQuery="" />);
     expect(mockLastFlashListProps.data.map((model: ModelMetadata) => model.id)).toEqual(['org/chat']);
+  });
+
+  it.each([false, true])('summarizes the active memory and token filters and can clear them (token %s)', hasTokenConfigured => {
+    setModelsStoreState(defaultFilters, 'guided');
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()), hasMore: false, hasTokenConfigured, models: [createModel()],
+    } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="" />);
+    const key = hasTokenConfigured ? 'models.guidedDiscoveryWithToken' : 'models.guidedDiscoveryWithoutToken';
+    expect(screen.getByText(key)).toBeTruthy();
+    const { showFullCatalog } = (useModelsStore as unknown as jest.Mock).mock.results[0].value;
+    fireEvent.press(screen.getByTestId('models-clear-guided-filters'));
+    expect(showFullCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers one filter reset and keeps looking in place when guided results do not fit', async () => {
+    setModelsStoreState(defaultFilters, 'guided');
+    const more = jest.fn();
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData('https://huggingface.co/api/models?cursor=page-2', more),
+      models: [
+        createModel({ variants: undefined, memoryFitDecision: 'likely_oom', fitsInRam: false }),
+        createModel({ id: 'org/NeuTTS' }),
+      ],
+    } as any);
+    const view = render(<ModelsList activeTab="all" searchQuery="" onOpenFeatureSettings={jest.fn()} />);
+    expect(view.getByTestId('models-clear-guided-filters')).toBeTruthy();
+    expect(view.queryByText('models.clearFilters')).toBeNull();
+    expect(view.queryByText('models.chatCatalogHint')).toBeNull();
+    expect(view.getByText('models.noMatchesOnLoadedPages')).toBeTruthy();
+    expect(view.getByTestId('models-load-more')).toHaveTextContent('models.findMore');
+    expect(more).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.press(view.getByTestId('models-load-more')); });
+    expect(more).toHaveBeenCalledTimes(1);
+    expect(more).toHaveBeenCalledWith('manual');
   });
 
   it('offers the relevant settings on an empty search without showing a helper as a chat option', () => {
@@ -1043,7 +1082,7 @@ describe('ModelsList', () => {
       ...createCatalogData(null, jest.fn()),
       models: [createModel()],
     } as any);
-    render(
+    const screen = render(
       <ModelsList
         activeTab="all"
         searchQuery=""
@@ -1056,8 +1095,44 @@ describe('ModelsList', () => {
       act(() => {
         mockLastModelsFilterProps.onTriggerRowLayout({ nativeEvent: { layout: { height } } });
       });
-      expect(mockLastFlashListProps.contentContainerStyle.paddingTop).toBe(expected);
-      expect(mockLastFlashListProps.progressViewOffset).toBe(expected);
+      const viewport = screen.getByTestId('models-list-viewport');
+      expect(viewport.props.style.marginBottom).toBe(100);
+      expect(mockLastFlashListProps.contentContainerStyle.paddingBottom).toBe(24);
+      expect(viewport.props.className).toContain('overflow-hidden');
+      expect(viewport.props.style.marginTop).toBe(expected - 4);
+      expect(mockLastFlashListProps.contentContainerStyle.paddingTop).toBe(4);
+      expect(mockLastFlashListProps.progressViewOffset).toBe(4);
+    }
+  });
+
+  it.each([false, true])('bounds panels by the visible list on resize (live glass %s)', (live) => {
+    mockUseModelsCatalogData.mockReturnValue({ ...createCatalogData(null, jest.fn()), models: [createModel()] } as any);
+    mockScrollUnderControls.mockReturnValue(live);
+    try {
+      const screen = render(<ModelsList activeTab="all" searchQuery="" />);
+      // Opaque lists already exclude the header and navigation bar via margins.
+      for (const space of [340, 74, 0, 215]) {
+        const height = live ? space + 152 + 100 : space + 4;
+        fireEvent(screen.getByTestId('models-list-viewport'), 'layout', { nativeEvent: { layout: { height } } });
+        expect(mockLastModelsFilterProps.availableHeight).toBe(space);
+      }
+    } finally {
+      mockScrollUnderControls.mockReturnValue(false);
+    }
+  });
+
+  it('retains a real scrolling backdrop for the controls when live effects are available', () => {
+    mockUseModelsCatalogData.mockReturnValue({ ...createCatalogData(null, jest.fn()), models: [createModel()] } as any);
+    mockScrollUnderControls.mockReturnValue(true);
+    try {
+      const screen = render(<ModelsList activeTab="all" searchQuery="" />);
+      expect(screen.getByTestId('models-list-viewport').props.style.marginTop).toBe(0);
+      expect(screen.getByTestId('models-list-viewport').props.style.marginBottom).toBe(0);
+      expect(mockLastFlashListProps.contentContainerStyle.paddingBottom).toBe(124);
+      expect(mockLastFlashListProps.contentContainerStyle.paddingTop).toBe(152);
+      expect(mockLastFlashListProps.progressViewOffset).toBe(152);
+    } finally {
+      mockScrollUnderControls.mockReturnValue(false);
     }
   });
 
@@ -1092,9 +1167,10 @@ describe('ModelsList', () => {
       .toBe('min-h-9');
     expect(mockLastFlashListProps.contentContainerStyle).toMatchObject({
       flexGrow: 1,
-      paddingTop: 152,
+      paddingTop: 4,
     });
-    expect(mockLastFlashListProps.progressViewOffset).toBe(152);
+    expect(getByTestId('models-list-viewport').props.style.marginTop).toBe(148);
+    expect(mockLastFlashListProps.progressViewOffset).toBe(4);
     [
       'models-warmup-banner',
       'models-parameters-sheet',

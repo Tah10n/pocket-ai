@@ -1,12 +1,14 @@
 # Pinned native runtime corrections
 
+This record describes the release candidate used for Stage 3. For the stable runtime, see the [current guarded patch](../../../patches/llama-rn-0.13.0.js).
+
 The runtime remains exactly `llama.rn 0.13.0-rc.3`. A local one-line correction clears `generated_token_probs` immediately after `ctx->completion->rewind()` in `cpp/jsi/RNLlamaJSI.cpp`, before parsing the next completion's parameters. The pinned serial completion implementation appends probability records but does not clear this vector in `rewind()`. Without the correction, repeated requests return previous requests' probability records and retain an increasing native allocation.
 
 The existing `throwIfContextBusy` guard precedes the reset on both platforms. The app's exclusive context owner still serializes completions, tokenization, LoRA changes and teardown. This correction does not change the native token counter, sampling, parallel decoding, ABI, or any other upstream behavior.
 
 ## Installation and verification
 
-`npm ci` runs [the local patch](../../../patches/llama-rn-0.13.0-rc.3.js) through the package's `postinstall` hook. No patching dependency is required. The patch checks the exact manifest, lockfile and installed package version, then checks all twenty complete source fingerprints and build inclusion files. It accepts only original, already-patched, or explicitly fingerprinted earlier patch states. Unexpected versions or source changes fail installation; they require a fresh review rather than a best-effort patch.
+`npm ci` runs `patches/llama-rn-0.13.0-rc.3.js` through the package's `postinstall` hook. No patching dependency is required. The patch checks the exact manifest, lockfile and installed package version, then checks all twenty complete source fingerprints and build inclusion files. It accepts only original, already-patched, or explicitly fingerprinted earlier patch states. Unexpected versions or source changes fail installation; they require a fresh review rather than a best-effort patch.
 
 Run `node patches/llama-rn-0.13.0-rc.3.js --check` to verify without writing. `npm run verify:native-config` includes this check. Fingerprints use SHA-256 after normalizing CRLF to LF:
 

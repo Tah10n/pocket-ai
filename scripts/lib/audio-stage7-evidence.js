@@ -2,18 +2,18 @@ const { validateTtsWav } = require('./tts-evidence');
 const syntheticFixtures = require('../../docs/validation/llama-rn-stage7/synthetic-inputs.json');
 const IDS = ['recording_started', 'recording_finalized', 'recording_prepared', 'recording_preview', 'recording_discard',
   'recording_retry', 'recording_background', 'input_imported', 'input_recorded', 'neu-synthetic-first', 'neu-synthetic-repeat', 'reference-r1', 'reference-r2',
-  'qwen-r1-eager', 'qwen-r2-lazy', 'qwen-no-reference', 'chat_after', 'voice_saved', 'voice_cold', 'qwen-saved-cold', 'voice_deleted'];
-const CLIPS = ['recorded', 'neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1-eager', 'qwen-r2-lazy', 'qwen-no-reference', 'qwen-saved-cold'];
+  'qwen-r1', 'qwen-r2', 'qwen-synthetic', 'chat_after', 'voice_saved', 'voice_cold', 'qwen-saved-cold', 'voice_deleted'];
+const CLIPS = ['recorded', 'neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1', 'qwen-r2', 'qwen-synthetic', 'qwen-saved-cold'];
 const PHASES = ['idle', 'prepare', 'complete', 'recording_awaiting_controlled_sound', 'recording_awaiting_background',
   'awaiting_clip_copy', 'input_imported', 'input_recorded', 'chat_after', ...CLIPS];
 const PROFILES = ['neutts-nano-q4_k_m-neucodec-q8_0', 'qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0'];
 const OPERATIONS = ['phonemizer', 'phonemizer_module_init', 'phonemizer_conversion', 'prompt_prepare',
-  'formatter', 'vocoder_init', 'speaker_create', 'speaker_bake', 'speaker_release',
+  'formatter', 'vocoder_init', 'speaker_create', 'speaker_release',
   'completion', 'completion_stop', 'decode', 'vocoder_release'];
 const NUMBERS = ['sampleRate', 'sampleCount', 'durationMs', 'sizeBytes', 'callbacks', 'outputCharacters',
-  'speakerRows', 'phonemizerElapsedMs', 'phonemizerModuleInitMs', 'phonemizerConversionMs', 'voiceCount'];
+  'phonemizerElapsedMs', 'phonemizerModuleInitMs', 'phonemizerConversionMs', 'voiceCount'];
 const BOOLEANS = ['profileRestored', 'chatUnchanged', 'interrupted', 'noAutomaticResume', 'headerValidated',
-  'speakerBaked', 'selected', 'contentMatched', 'completionDrained'];
+  'speakerPassed', 'selected', 'contentMatched', 'completionDrained'];
 const FAILURES = ['qa_operation_failed', 'host_continuation_timeout', 'isolated_package_required', 'preview_not_playing',
   'audio_decoder_memory_insufficient', 'audio_decoder_size_limit', 'chat_attachment_unsupported_type', 'chat_attachment_corrupt',
   'multimodal_not_ready', 'model_memory_insufficient', 'model_load_blocked', 'model_load_failed', 'engine_busy',
@@ -27,7 +27,7 @@ const FAILURES = ['qa_operation_failed', 'host_continuation_timeout', 'isolated_
   'audio_preparation_native_decode', 'audio_preparation_native_identity', 'audio_preparation_native_delivery',
   'recorder_busy', 'recorder_not_recording', 'source_not_finalized', 'source_discard_failed', 'retry_not_recording',
   'background_not_finalized', 'automatic_recording_resume', 'stage3_adapter_missing', 'profile_restore', 'chat_history_changed',
-  'profile_missing', 'synthesis_receipt', 'reference_not_used', 'bake_mode_mismatch', 'speaker_release_order',
+  'profile_missing', 'synthesis_receipt', 'reference_not_used', 'speaker_release_order',
   'unexpected_reference', 'phonemizer_not_executed', 'tts_not_playing', 'reference_fixture_same', 'chat_after_failed',
   'qa_voice_library_not_empty', 'cleanup_native_owner_pending', 'cold_audio_activity', 'cold_saved_voice_missing',
   'native_handle_persisted', 'voice_delete_failed', 'borrowed_fixture_deleted', 'cold_saved_synthesis_missing', 'synthetic_fixture_identity_mismatch', 'audio_fixture_identity_conflict',
@@ -40,7 +40,7 @@ const FAILURES = ['qa_operation_failed', 'host_continuation_timeout', 'isolated_
   'release_failed', 'restore_failed', 'storage_failed', 'playback_failed'];
 const FAILURE_STAGES = ['adapter_prepare', 'base_lora_load', 'tts_fixture_prepare', 'tts_admission', 'tts_setup', 'tts_detach',
   'tts_backbone_init', 'vocoder_init', 'getTTSCapabilities', 'builtin_voice_lookup', 'phonemizer', 'speaker_create',
-  'speaker_bake', 'formatter', 'prompt_prepare', 'completion', 'completion_stop', 'decode', 'speaker_release',
+  'formatter', 'prompt_prepare', 'completion', 'completion_stop', 'decode', 'speaker_release',
   'vocoder_release', 'context_release', 'restore', 'wav_encode', 'qa_voice_sequence'];
 function sanitizeTtsTerminationDiagnostics(value) {
   if (!value || typeof value !== 'object') return undefined;
@@ -61,11 +61,13 @@ function sanitizeAudioStage7Evidence(value) {
     status: ['idle', 'running', 'native_passed', 'failed'].includes(source.status) ? source.status : 'failed',
     phase: PHASES.includes(source.phase) ? source.phase : 'invalid',
     mode: ['recording', 'input', 'voices', 'phonemizer', 'reference', 'cold_voice'].includes(source.mode) ? source.mode : null,
-    requiresForceStop: source.requiresForceStop !== false, runtimeVersion: source.runtimeVersion === '0.13.0-rc.3' ? source.runtimeVersion : 'unknown',
+    requiresForceStop: source.requiresForceStop !== false, runtimeVersion: source.runtimeVersion === '0.13.0' ? source.runtimeVersion : 'unknown',
     backend: source.backend === 'cpu' ? 'cpu' : 'unknown', contentVerification: 'not_run', referenceConditioning: 'not_run', steps: [] };
   // Retired diagnostic/Jo receipts cannot become production acceptance by dropping their fields.
   const retiredStep = step => step && typeof step.id === 'string'
-    && /^(neu-|canonical)/u.test(step.id) && !IDS.includes(step.id);
+    && (/^(neu-|canonical|qwen-)/u.test(step.id) && !IDS.includes(step.id)
+      || step.speakerBaked !== undefined || step.speakerRows !== undefined
+      || (Array.isArray(step.operations) && step.operations.includes('speaker_bake')));
   if (source.diagnosticOnly === true || source.productionG2POutputUsed === false
     || (source.clipId != null && !CLIPS.includes(source.clipId))
     || (Array.isArray(source.steps) && source.steps.some(step => retiredStep(step)
@@ -114,13 +116,13 @@ function sanitizeAudioStage7Evidence(value) {
       if (event.operation === 'first_failure' && event.phase === 'failed' && event.failureStage === 'completion'
         && event.failureReason === 'grammar_parse_failed') safe.failureReason = 'grammar_parse_failed';
       if (['tokens', 'continuous_embd', 'talker_embd'].includes(event.flow)) safe.flow = event.flow;
-      for (const key of ['elementCount', 'sampleRate', 'sampleCount', 'tokensPredicted', 'tokensEvaluated', 'speakerRows', 'promptTokens']) {
+      for (const key of ['elementCount', 'sampleRate', 'sampleCount', 'tokensPredicted', 'tokensEvaluated', 'promptTokens']) {
         if (Number.isSafeInteger(event[key]) && event[key] >= 0 && event[key] <= 1_000_000) safe[key] = event[key];
       }
       for (const key of ['elapsedMs', 'nativePrefillMs', 'nativeGenerationMs']) {
         if (typeof event[key] === 'number' && Number.isFinite(event[key]) && event[key] >= 0 && event[key] <= 600_000) safe[key] = Math.round(event[key]);
       }
-      for (const key of ['interrupted', 'stoppedEos', 'speakerBaked', 'grammarPresent']) {
+      for (const key of ['interrupted', 'stoppedEos', 'speakerPassed', 'grammarPresent']) {
         if (typeof event[key] === 'boolean') safe[key] = event[key];
       }
       return [safe];
@@ -128,10 +130,20 @@ function sanitizeAudioStage7Evidence(value) {
   }
   return result;
 }
+function validVoiceReceipt(step) {
+  const neu = step.id.startsWith('neu-synthetic-');
+  if (!Array.isArray(step.operations) || step.speakerPassed !== true || step.profileId !== PROFILES[neu ? 0 : 1]
+    || step.sampleRate !== 24000 || !Number.isSafeInteger(step.sampleCount) || step.sampleCount < 1 || step.sampleCount > 384000) return false;
+  const lifecycle = step.operations.filter(op => !op.startsWith('phonemizer'));
+  if (lifecycle.join(',') !== 'vocoder_init,speaker_create,formatter,prompt_prepare,completion,decode,speaker_release,vocoder_release') return false;
+  return !neu || ['phonemizer', 'phonemizer_conversion'].every(op => step.operations.filter(name => name === op).length === 2);
+}
 function validateAudioStage7Evidence(evidence, mode) {
   const fail = () => { throw new Error('Incomplete Stage7 native lifecycle evidence.'); };
   if (!evidence || evidence.schemaVersion !== 1 || evidence.status !== 'native_passed' || evidence.phase !== 'complete'
-    || evidence.mode !== mode || evidence.backend !== 'cpu' || evidence.runtimeVersion !== '0.13.0-rc.3'
+    || evidence.mode !== mode || evidence.backend !== 'cpu' || evidence.runtimeVersion !== '0.13.0'
+    || !Array.isArray(evidence.steps) || evidence.steps.some(step => !step || !IDS.includes(step.id)
+      || step.speakerBaked !== undefined || step.speakerRows !== undefined)
     || evidence.requiresForceStop !== false || evidence.contentVerification !== 'not_run' || evidence.referenceConditioning !== 'not_run') fail();
   const requireStep = id => { const steps = evidence.steps.filter(item => item.id === id); if (steps.length !== 1 || steps[0].status !== 'passed') fail(); return steps[0]; };
   if (mode === 'recording') {
@@ -159,39 +171,28 @@ function validateAudioStage7Evidence(evidence, mode) {
     }
     if (mode !== 'phonemizer') {
       ['reference-r1', 'reference-r2'].forEach(requireStep);
-      for (const [id, eager] of [['qwen-r1-eager', true], ['qwen-r2-lazy', false]]) {
-        const step = requireStep(id); const ops = step.operations ?? [];
-        if (step.speakerRows !== 1 || step.speakerBaked !== true || !ops.includes('speaker_create') || !ops.includes('speaker_release')
-          || ops.includes('speaker_bake') !== eager || ops.indexOf('speaker_release') >= ops.indexOf('vocoder_release')) fail();
-      }
-      const none = requireStep('qwen-no-reference');
-      if (none.operations?.includes('speaker_create')) fail();
       if (requireStep('voice_saved').handlesPersisted !== false) fail();
     }
     const clips = mode === 'phonemizer' ? ['neu-synthetic-first', 'neu-synthetic-repeat']
-      : mode === 'reference' ? ['qwen-r1-eager', 'qwen-r2-lazy', 'qwen-no-reference']
-        : ['neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1-eager', 'qwen-r2-lazy', 'qwen-no-reference'];
+      : mode === 'reference' ? ['qwen-r1', 'qwen-r2', 'qwen-synthetic']
+        : ['neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1', 'qwen-r2', 'qwen-synthetic'];
     for (const id of clips) {
       const step = requireStep(id);
-      if (!step.sampleRate || !step.sampleCount || step.profileRestored !== true || step.chatUnchanged !== true
-        || !step.operations?.includes('formatter') || !step.operations.includes('completion') || !step.operations.includes('decode')) fail();
+      if (!validVoiceReceipt(step) || step.profileRestored !== true || step.chatUnchanged !== true) fail();
     }
     if (requireStep('chat_after').profileRestored !== true) fail();
   } else if (mode === 'cold_voice') {
     if (requireStep('voice_cold').handlesPersisted !== false || requireStep('voice_deleted').voiceCount !== 0) fail();
-    const saved = requireStep('qwen-saved-cold'); const ops = saved.operations ?? [];
-    if (!saved.sampleCount || !saved.sampleRate || saved.speakerRows !== 1 || saved.speakerBaked !== true
-      || saved.profileRestored !== true || !ops.includes('speaker_create') || !ops.includes('speaker_bake')
-      || !ops.includes('formatter') || !ops.includes('completion') || !ops.includes('decode') || !ops.includes('speaker_release')
-      || ops.indexOf('speaker_release') >= ops.indexOf('vocoder_release')) fail();
+    const saved = requireStep('qwen-saved-cold');
+    if (!validVoiceReceipt(saved) || saved.profileRestored !== true) fail();
   } else fail();
   return evidence;
 }
 function validateStage7CopiedClips(copied, mode) {
   const expected = mode === 'recording' ? ['recorded']
     : mode === 'phonemizer' ? ['neu-synthetic-first', 'neu-synthetic-repeat']
-      : mode === 'reference' ? ['qwen-r1-eager', 'qwen-r2-lazy', 'qwen-no-reference']
-        : mode === 'voices' ? ['neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1-eager', 'qwen-r2-lazy', 'qwen-no-reference'] : [];
+      : mode === 'reference' ? ['qwen-r1', 'qwen-r2', 'qwen-synthetic']
+        : mode === 'voices' ? ['neu-synthetic-first', 'neu-synthetic-repeat', 'qwen-r1', 'qwen-r2', 'qwen-synthetic'] : [];
   if (!(copied instanceof Set) || copied.size !== expected.length || expected.some(id => !copied.has(id))) {
     throw new Error('Independent Stage7 content clip exports do not match the exact scenario contract.');
   }

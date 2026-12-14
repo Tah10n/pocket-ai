@@ -9,7 +9,7 @@ import { fileUriToNativePath, safeJoinModelPath } from '../utils/safeFilePath';
 import { validateGgufFileHeader } from '../utils/ggufValidation';
 import { normalizeSha256Digest } from '../utils/sha256';
 import { encodeDecodedMonoPcmWav, TtsWavError, type TtsPcmNormalization } from '../utils/ttsWav';
-import { prepareSpeechText, TtsTextError } from '../utils/ttsText';
+import { isTtsTextCompatible, prepareSpeechText, TtsTextError } from '../utils/ttsText';
 import { TTS_LIMITS, TtsError, isTtsFailureStage, sanitizeTtsNativeCompletion, type TtsNativeCompletion,
   type TtsLatency, type TtsFailureStage, type TtsErrorCode, type TtsPhase, type TtsObservation, type TtsVoiceSelection } from '../types/tts';
 import { getAuxiliarySelection, validateAuxiliaryFile } from './AuxiliaryModelService';
@@ -24,13 +24,13 @@ import { isAndroidQaGenerationEvidenceEnabled } from './AndroidQaGenerationEvide
 import { resolveConservativeAvailableMemoryBudget } from '../memory/budget';
 import { getLlamaBuildInfo } from './LlamaRuntimeAdapter';
 import { LLAMA_SOURCE_PATCH_SHA256 } from './LlamaSourcePatchIdentity';
-import { getTtsExecutionProfile, getTtsInitParameters, estimateTtsPeakBytes, getTtsProfileIdentity,
+import { getTtsExecutionProfile, getTtsInitParameters, estimateTtsPeakBytes, getTtsProfileIdentity, selectTtsWindow,
   type TtsExecutionProfile } from './TtsExecutionProfiles';
 import { synthesizeTtsOnContext, type TtsPcmResult } from './TtsSynthesisRuntime';
 import { TtsPlaybackController, cleanupColdTtsClips } from './TtsPlayback';
 import { referenceVoiceStore, type ReferenceVoiceLease } from './ReferenceVoiceStore';
 import { prepareManagedAudio, readPreparedReferencePcm, discardPreparedAudio, AudioPreparationError, type PreparedAudio } from './AudioPreparationService';
-import { NEU_SYNTHETIC_VOICE_SHA256 } from './NeuSyntheticVoice';
+import { getBundledVoiceInfo } from './BundledVoiceCatalog';
 import { LOCAL_PHONEMIZER_IDENTITY } from './TtsPhonemizer';
 import { TtsLatencyMeasurement } from '../utils/ttsLatency';
 import { resolveAndroidQaNeuFrontend, type AndroidQaNeuFrontend } from './AndroidQaNeuFrontend';
@@ -317,12 +317,16 @@ export class TtsService {
       const exactText = prepareSpeechText(request.text, { structured: true }).text;
       if (!exactText || exactText.length > TTS_LIMITS.textCharacters) throw new TtsError('input_too_large');
       const binding = resolveTtsBinding();
+      if (!binding.profile.languages.includes(request.language) || !isTtsTextCompatible(exactText, request.language)) {
+        throw new TtsError('language_unsupported');
+      }
       const voice: TtsVoiceSelection = request.voice ?? { kind: 'speakerless' };
       const qaFrontendSelector = request.qaFrontend;
       resolveAndroidQaNeuFrontend(qaFrontendSelector, binding.profile.id, exactText, request.language, voice);
       // A builtin name must be explicitly selected; never synthesize a phantom default.
       if (!['speakerless', 'builtin', 'reference'].includes(voice.kind)
-        || !(binding.profile.voiceModes ?? ['speakerless']).includes(voice.kind)) throw new TtsError('voice_unavailable');
+        || !(binding.profile.voiceModes ?? ['speakerless']).includes(voice.kind)
+        || (voice.kind === 'builtin' && !binding.profile.builtinVoices?.includes(voice.voice))) throw new TtsError('voice_unavailable');
       let referenceUri: string | undefined;
       let referenceSha: string | undefined;
       if (voice.kind === 'reference') {
@@ -421,6 +425,7 @@ export class TtsService {
       this.publish({ phase: 'checking', profileId: binding.profile.id, latency: measurement.snapshot(),
         requiredBytes: estimateTtsPeakBytes(binding.profile), memoryConfidence: 'low' });
       const callbackDrains = new Set<Promise<unknown>>();
+      let executionProfile = binding.profile;
       let result: TtsPcmResult;
       // This outer file/download lease survives watchdog rejection until the actual callback
       // settles. Engine quarantine additionally retains the native/context cleanup paths.
@@ -443,7 +448,8 @@ export class TtsService {
           }, sequence => sequence.withContext({ modelId: binding.model.id, signal: controller.signal,
             isCurrent: publicationCurrent,
             nativeDrainTimeoutMs: 600_000,
-            initParams: getTtsInitParameters(binding.profile, binding.backbonePath),
+            // The engine reads this after beforeInit, once the actual post-detach budget is known.
+            get initParams() { return getTtsInitParameters(executionProfile, binding.backbonePath); },
             beforeInit: async () => {
               check();
               observeTiming('file_validation', 'started');
@@ -455,7 +461,9 @@ export class TtsService {
               // A is detached. Use OS allocatable memory; free pages exclude reclaimable file caches.
               // The budget still reserves the OS threshold and caps critical/low-memory snapshots.
               const budget = memory ? resolveConservativeAvailableMemoryBudget(memory) : null;
-              const requiredBytes = estimateTtsPeakBytes(binding.profile);
+              executionProfile = selectTtsWindow(binding.profile, exactText, budget);
+              const requiredBytes = estimateTtsPeakBytes(executionProfile);
+              if (executionProfile !== binding.profile) this.publish({ ...this.state, requiredBytes });
               if (isAndroidQaGenerationEvidenceEnabled()) {
                 this.publish({ ...this.state, memoryAdmission: {
                   availableBytes: toAdmissionByteCount(memory?.availableBytes),
@@ -472,13 +480,12 @@ export class TtsService {
             },
           }, context => {
             failureStage = 'tts_setup';
-            this.executionIdentity = getTtsProfileIdentity(binding.profile,
-              ['llama.rn/0.13.0-rc.3', getLlamaBuildInfo(), LLAMA_SOURCE_PATCH_SHA256,
+            this.executionIdentity = getTtsProfileIdentity(executionProfile,
+              ['llama.rn/0.13.0', getLlamaBuildInfo(), LLAMA_SOURCE_PATCH_SHA256,
                 binding.profile.phonemizerLanguage ? LOCAL_PHONEMIZER_IDENTITY : null,
-                binding.profile.family === 'neutts' ? NEU_SYNTHETIC_VOICE_SHA256 : null,
-                voice.kind, 'voice' in voice ? voice.voice : referenceSha ?? null,
-                voice.kind === 'reference' ? voice.bake ?? 'eager' : null]);
-            const native = synthesizeTtsOnContext(context, binding.profile, {
+                voice.kind === 'builtin' ? getBundledVoiceInfo(voice.voice)?.sha256 ?? null : null,
+                voice.kind, 'voice' in voice ? voice.voice : referenceSha ?? null]);
+            const native = synthesizeTtsOnContext(context, executionProfile, {
               text: exactText, language: request.language, codecPath: binding.codecPath, signal: controller.signal,
               voice,
               ...(referenceSamples ? { referenceAudio: { samples: referenceSamples, sampleRate: binding.profile.reference!.sampleRate } } : {}),
@@ -587,7 +594,9 @@ export class TtsService {
     }
     try { await this.playback.stop(); }
     catch { this.publish({ ...this.state, phase: 'error', errorCode: 'release_failed' }); throw new TtsError('release_failed'); }
-    if (this.state.phase !== 'error') this.publish({ ...this.state, phase: 'stopped' });
+    // During this drain native playback updates are gated. Publish the manual
+    // rewind explicitly so the player distinguishes Stop from natural completion.
+    if (this.state.phase !== 'error') this.publish({ ...this.state, phase: 'stopped', position: 0 });
   }
   cancelAndClear(): Promise<void> {
     ++this.generation;

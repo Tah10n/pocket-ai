@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Linking } from 'react-native';
 import { useRouter } from 'expo-router';
+import { confirmChatModelSwitch } from '@/hooks/useChatModelSwitchGuard';
+import { prepareChatForActiveModel } from '@/services/ChatThreadActivationService';
 import { useTranslation } from 'react-i18next';
 import { useLLMEngine } from '@/hooks/useLLMEngine';
 import { useModelParametersSheetController } from '@/hooks/useModelParametersSheetController';
@@ -17,7 +19,7 @@ import {
 } from '@/services/ModelCatalogService';
 import { projectorArtifactService } from '@/services/ProjectorArtifactService';
 import { offloadModel } from '@/services/StorageManagerService';
-import { DEFAULT_TTS_PROFILE, RECOMMENDED_TTS_MODEL_ID } from '@/services/TtsExecutionProfiles';
+import { getManagedTtsRepository } from '@/services/TtsExecutionProfiles';
 import { LifecycleStatus, type ModelMetadata } from '@/types/models';
 import type { ModelDownloadRequestOptions } from '@/types/downloads';
 import { getReportedErrorMessage, toAppError } from '../services/AppError';
@@ -235,7 +237,7 @@ function shouldRequestReadinessRefreshAfterProjectorSelection({
 
 export function useModelDetailsController(modelId: string, initialVariantId?: string, chatOnly = false) {
   const router = useRouter();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const missingModelMessage = t('models.detailMissingModel');
   const normalizedInitialVariantId = typeof initialVariantId === 'string' && initialVariantId.trim().length > 0
     ? initialVariantId.trim()
@@ -277,7 +279,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
       };
     }
 
-    if (modelId === RECOMMENDED_TTS_MODEL_ID) {
+    if (getManagedTtsRepository(modelId)) {
       // The guided download uses a local alias. Never send that id to the catalog.
       previousModelIdRef.current = modelId;
       selectedVariantIdRef.current = null;
@@ -407,8 +409,8 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
   );
 
   const heroMetrics = useMemo(
-    () => (displayModel ? buildModelDetailsHeroMetrics(displayModel, t) : []),
-    [displayModel, t],
+    () => (displayModel ? buildModelDetailsHeroMetrics(displayModel, t, i18n?.language) : []),
+    [displayModel, i18n?.language, t],
   );
 
   const metadataMetrics = useMemo(
@@ -469,8 +471,7 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
     }
 
     try {
-      const repository = resolvedModelId === RECOMMENDED_TTS_MODEL_ID
-        ? DEFAULT_TTS_PROFILE.backbone.repository : resolvedModelId;
+      const repository = getManagedTtsRepository(resolvedModelId) ?? resolvedModelId;
       await Linking.openURL(getHuggingFaceModelUrl(repository));
     } catch (error) {
       showModelActionError('ModelDetailsScreen.handleOpenModelPage', error);
@@ -482,8 +483,15 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
   }, [router]);
 
   const handleChat = useCallback(() => {
-    router.push('/chat');
-  }, [router]);
+    confirmChatModelSwitch(t, modelId, () => {
+      try {
+        prepareChatForActiveModel(modelId);
+        router.push('/chat');
+      } catch (error) {
+        showModelActionError('ModelDetailsScreen.handleChat', error);
+      }
+    });
+  }, [modelId, router, showModelActionError, t]);
 
   const reportEngineError = useCallback(() => {
     const lastError = llmEngineService.getLastModelLoadError();
@@ -793,27 +801,32 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
       return;
     }
 
+    const loadWithConfirmation = (options?: LoadModelOptions) => (
+      confirmChatModelSwitch(t, displayModel.id, () => performLoad(displayModel.id, options), 'load')
+    );
     if (promptModelLoadMemoryPolicyIfNeeded({
       t,
       model: displayModel,
       onProceed: (nextOptions) => {
-        void performLoad(displayModel.id, nextOptions);
+        void loadWithConfirmation(nextOptions);
       },
     })) {
       return;
     }
 
-    await performLoad(displayModel.id);
+    await loadWithConfirmation();
   }, [displayModel, performLoad, t]);
 
   const handleUnload = useCallback(async () => {
-    try {
-      await unloadModel();
-      setRuntimeRevision((current) => current + 1);
-    } catch (error) {
-      showModelActionError('ModelDetailsScreen.handleUnload', error);
-    }
-  }, [showModelActionError, unloadModel]);
+    await confirmChatModelSwitch(t, modelId, async () => {
+      try {
+        await unloadModel();
+        setRuntimeRevision((current) => current + 1);
+      } catch (error) {
+        showModelActionError('ModelDetailsScreen.handleUnload', error);
+      }
+    }, 'unload');
+  }, [modelId, showModelActionError, t, unloadModel]);
 
   const handleDelete = useCallback(() => {
     if (!displayModel) {
@@ -838,34 +851,27 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
       setRuntimeRevision((current) => current + 1);
     };
 
+    const remove = (preserveSettings: boolean) => (
+      confirmChatModelSwitch(t, displayModel.id, async () => {
+        try {
+          await offloadModel(displayModel.id, { preserveSettings });
+          applyDeletedState();
+        } catch (error) {
+          showModelActionError(
+            preserveSettings ? 'ModelDetailsScreen.handleDelete.keepSettings' : 'ModelDetailsScreen.handleDelete.resetSettings',
+            error,
+          );
+        }
+      }, 'unload')
+    );
+
     Alert.alert(
       t('models.deleteTitle'),
       t('models.deleteMessage'),
       [
         { text: t('common.cancel'), style: 'cancel' },
-        {
-          text: t('models.deleteKeepSettings'),
-          onPress: async () => {
-            try {
-              await offloadModel(displayModel.id, { preserveSettings: true });
-              applyDeletedState();
-            } catch (error) {
-              showModelActionError('ModelDetailsScreen.handleDelete.keepSettings', error);
-            }
-          },
-        },
-        {
-          text: t('models.deleteResetSettings'),
-          style: 'destructive',
-          onPress: async () => {
-            try {
-              await offloadModel(displayModel.id, { preserveSettings: false });
-              applyDeletedState();
-            } catch (error) {
-              showModelActionError('ModelDetailsScreen.handleDelete.resetSettings', error);
-            }
-          },
-        },
+        { text: t('models.deleteKeepSettings'), onPress: () => remove(true) },
+        { text: t('models.deleteResetSettings'), style: 'destructive', onPress: () => remove(false) },
       ],
     );
   }, [closeModelParameters, displayModel, showModelActionError, t]);

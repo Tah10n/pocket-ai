@@ -10,6 +10,17 @@ import type { ChatDocumentAttachmentDraft } from '../../src/types/attachments';
 import type { ModelLoadParameters } from '../../src/services/SettingsStore';
 import type { LoadModelOptions } from '../../src/services/LLMEngineService';
 import { presetManager } from '../../src/services/PresetManager';
+import { getChatSearchSetup } from '../../src/hooks/useChatSearchSetup';
+import { getRetrievalModelMetadata, VERIFIED_RETRIEVAL_PROFILES } from '../../src/services/DocumentRetrievalProfiles';
+import { LifecycleStatus, type ModelMetadata } from '../../src/types/models';
+
+function installedSearchModel(): ModelMetadata {
+  const model = getRetrievalModelMetadata(VERIFIED_RETRIEVAL_PROFILES.find(profile => profile.role === 'embedding')!);
+  return {
+    ...model, lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: model.resolvedFileName,
+    downloadIntegrity: { kind: 'sha256', sizeBytes: model.size!, sha256: model.sha256, checkedAt: 1 },
+  };
+}
 
 jest.mock('react-native-css-interop', () => {
   const mockReact = require('react');
@@ -189,6 +200,10 @@ let mockHardwareBannerInputs = {
 };
 let mockEngineState: {
   activeModelId: string | null;
+  blockedLoadModelId?: string;
+  auxiliaryOperation?: boolean;
+  autotuneOwnerModelId?: string | null;
+  auxiliaryRestoreError?: string;
   loadProgress?: number;
   status: string;
   diagnostics?: {
@@ -339,6 +354,9 @@ jest.mock('../../src/components/ui/ChatHeader', () => {
   return {
     ChatHeader: ({
       androidContentBlurTargetRef,
+      onToggleActions,
+      onMoveInput,
+      actionsExpanded,
       title,
       canStartNewChat,
       onStartNewChat,
@@ -374,6 +392,12 @@ jest.mock('../../src/components/ui/ChatHeader', () => {
         View,
         null,
         mockReact.createElement(Text, null, title),
+        onToggleActions ? mockReact.createElement(Pressable, {
+          testID: 'chat-header-actions', onPress: onToggleActions, accessibilityState: { expanded: actionsExpanded },
+        }) : null,
+        onMoveInput ? mockReact.createElement(Pressable, {
+          testID: 'chat-move-input', onPress: onMoveInput,
+        }) : null,
         presetLabel
           ? mockReact.createElement(
               Pressable,
@@ -494,11 +518,14 @@ jest.mock('../../src/components/ui/ChatMessageBubble', () => {
   const { Pressable, Text, View } = require('react-native');
 
   return {
-    ChatMessageBubble: ({ id, content, canDelete, canRegenerate, onRegenerate, onDelete }: any) =>
+    ChatMessageBubble: ({ id, content, canDelete, canRegenerate, onRegenerate, onDelete, canSpeak, onSpeak }: any) =>
       mockReact.createElement(
         View,
         null,
         mockReact.createElement(Text, null, content),
+        canSpeak && onSpeak
+          ? mockReact.createElement(Pressable, { testID: `speak-message-${id}`, onPress: () => onSpeak(id) })
+          : null,
         canRegenerate && onRegenerate
           ? mockReact.createElement(
               Pressable,
@@ -1161,10 +1188,12 @@ describe('ChatScreen', () => {
     const view = render(React.createElement(ChatScreen));
     try {
       act(() => lastChatInputBarProps.onDraftChange('Keep this draft'));
+      fireEvent.press(view.getByTestId('chat-header-actions'));
       fireEvent.press(view.getByTestId('chat-speech-preview'));
+      expect(view.queryByTestId('chat-speech-preview')).toBeNull();
       await waitFor(() => expect(view.getByTestId('tts-preview-sheet')).toBeTruthy());
       cancel.mockReturnValueOnce(cleanup.promise);
-      fireEvent.press(view.getByTestId('tts-voice-options'));
+      fireEvent.press(view.getByTestId('tts-other-voices'));
       expect(mockRouterPush).not.toHaveBeenCalled();
       if (!focused) {
         navigation.__setIsFocused(false);
@@ -1183,6 +1212,118 @@ describe('ChatScreen', () => {
       cancel.mockRestore();
     }
   });
+
+  it.each(['edited', 'empty', 'background', 'thread', 'reset', 'source', 'new-preview', 'unmount', 'drain-failure'] as const)(
+    'returns from Other voices with only the current speech draft: %s', async outcome => {
+      const { AppState } = require('react-native') as typeof import('react-native');
+      const navigation = jest.requireMock('@react-navigation/native');
+      const tts = require('../../src/services/TtsService') as typeof import('../../src/services/TtsService');
+      const descriptor = Object.getOwnPropertyDescriptor(AppState, 'currentState');
+      const addEventListener = AppState.addEventListener;
+      const previousAdd = jest.isMockFunction(addEventListener)
+        ? jest.mocked(addEventListener).getMockImplementation() : undefined;
+      const listeners = new Set<(next: import('react-native').AppStateStatus) => void>();
+      const setAppState = (next: import('react-native').AppStateStatus) => {
+        Object.defineProperty(AppState, 'currentState', { configurable: true, value: next });
+        listeners.forEach(listener => listener(next));
+      };
+      setAppState('active');
+      const subscribe = jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
+        listeners.add(listener);
+        return { remove: () => { listeners.delete(listener); } };
+      });
+      const selection = jest.spyOn(tts, 'getTtsSelectionStatus').mockReturnValue({ errorCode: 'selection_missing' });
+      const cancel = jest.spyOn(tts.ttsService, 'cancelAndClear').mockResolvedValue(undefined);
+      const start = jest.spyOn(tts.ttsService, 'start').mockResolvedValue(undefined);
+      const drain = createDeferred<void>();
+      const thread = useChatStore.getState().threads['thread-1'];
+      const withSource = outcome === 'edited' || outcome === 'source';
+      const original = { ...thread, messages: [thread.messages[0], { ...thread.messages[1], content: '{"answer":42}' }] };
+      if (withSource) useChatStore.setState({ threads: { 'thread-1': original } });
+      if (outcome === 'reset' || outcome === 'empty') useChatStore.setState({ activeThreadId: null });
+      navigation.__setIsFocused(true);
+      let view = render(React.createElement(ChatScreen));
+      const focus = (focused: boolean) => {
+        navigation.__setIsFocused(focused);
+        view.rerender(React.createElement(ChatScreen));
+      };
+      try {
+        act(() => lastChatInputBarProps.onDraftChange('Separate chat draft'));
+        if (withSource) {
+          fireEvent.press(view.getByTestId('speak-message-message-2'));
+        } else {
+          fireEvent.press(view.getByTestId('chat-header-actions'));
+          fireEvent.press(view.getByTestId('chat-speech-preview'));
+        }
+        await waitFor(() => expect(view.getByTestId('tts-preview-sheet')).toBeTruthy());
+        const draft = outcome === 'empty' ? '' : '  Голос 👋\nEdited draft  ';
+        fireEvent.changeText(view.getByTestId('tts-text-input'), 'Before editing');
+        fireEvent.changeText(view.getByTestId('tts-text-input'), draft);
+        if (withSource) fireEvent.press(view.getByTestId('tts-confirm-review'));
+        fireEvent.press(view.getByTestId('tts-other-voices'));
+        await waitFor(() => expect(mockRouterPush.mock.calls).toEqual([['/speech']]));
+        await act(async () => { view.rerender(React.createElement(ChatScreen)); });
+        expect(view.queryByTestId('tts-preview-sheet')).toBeNull();
+
+        if (outcome === 'new-preview') {
+          fireEvent.press(view.getByTestId('chat-header-actions'));
+          fireEvent.press(view.getByTestId('chat-speech-preview'));
+          await waitFor(() => expect(view.getByTestId('tts-text-input').props.value).toBe(''));
+        }
+        cancel.mockReturnValueOnce(drain.promise);
+        focus(false);
+        if (outcome === 'background') {
+          await act(async () => { setAppState('background'); setAppState('active'); });
+        } else if (outcome === 'thread') {
+          act(() => {
+            useChatStore.getState().setActiveThread(null);
+            useChatStore.getState().setActiveThread('thread-1');
+          });
+        } else if (outcome === 'source') {
+          act(() => {
+            useChatStore.setState({ threads: { 'thread-1': { ...original, messages: [] } } });
+            useChatStore.setState({ threads: { 'thread-1': original } });
+          });
+        } else if (outcome === 'reset') {
+          act(() => { useChatStore.getState().beginNewThread(); });
+        } else if (outcome === 'unmount') {
+          view.unmount();
+          view = render(React.createElement(ChatScreen));
+        }
+        focus(true);
+        expect(view.queryByTestId('tts-preview-sheet')).toBeNull();
+        await act(async () => {
+          if (outcome === 'drain-failure') drain.reject(new Error('cleanup failed'));
+          else drain.resolve(undefined);
+        });
+        if (outcome === 'edited' || outcome === 'empty') {
+          expect(view.getByTestId('tts-text-input').props.value).toBe(draft);
+          if (withSource) {
+            expect(view.getByText('tts.confirmReview')).toBeTruthy();
+            expect(view.queryByText('tts.reviewConfirmed')).toBeNull();
+          }
+          expect(lastChatInputBarProps.draft).toBe('Separate chat draft');
+          focus(false);
+          await act(async () => { focus(true); });
+        }
+        expect(view.queryByTestId('tts-preview-sheet')).toBeNull();
+        expect(start).not.toHaveBeenCalled();
+        expect(mockRouterPush.mock.calls).toEqual([['/speech']]);
+      } finally {
+        drain.resolve(undefined);
+        view.unmount();
+        navigation.__setIsFocused(true);
+        start.mockRestore();
+        cancel.mockRestore();
+        selection.mockRestore();
+        subscribe.mockRestore();
+        if (previousAdd && jest.isMockFunction(AppState.addEventListener)) {
+          jest.mocked(AppState.addEventListener).mockImplementation(previousAdd);
+        }
+        if (descriptor) Object.defineProperty(AppState, 'currentState', descriptor);
+        else Reflect.deleteProperty(AppState, 'currentState');
+      }
+    });
 
   it.each(['success', 'cancel', 'background', 'close', 'thread', 'blur', 'model', 'unmount', 'timeout', 'drain-failure'] as const)(
     'owns the real speech reference picker through parent AppState: %s', async outcome => {
@@ -1238,6 +1379,7 @@ describe('ChatScreen', () => {
       const view = render(React.createElement(ChatScreen));
       let unmounted = false;
       try {
+        fireEvent.press(view.getByTestId('chat-header-actions'));
         fireEvent.press(view.getByTestId('chat-speech-preview'));
         await waitFor(() => expect(view.getByTestId('tts-preview-sheet')).toBeTruthy());
         fireEvent.changeText(view.getByTestId('tts-text-input'), 'Keep this preview.');
@@ -1349,6 +1491,14 @@ describe('ChatScreen', () => {
 
   it('keeps the conversation clear and opens only one set of chat controls at a time', () => {
     const view = render(React.createElement(ChatScreen));
+    expect(view.queryByTestId('chat-tools-expand')).toBeNull();
+    expect(view.queryByTestId('chat-retrieval-expand')).toBeNull();
+    expect(view.queryByTestId('chat-compare-two-answers')).toBeNull();
+    expect(view.queryByTestId('chat-speech-preview')).toBeNull();
+    fireEvent.press(view.getByTestId('chat-header-actions'));
+    expect(view.getByTestId('chat-header-actions').props.accessibilityState.expanded).toBe(true);
+    expect(view.getByTestId('chat-compare-two-answers')).toBeTruthy();
+    expect(view.getByTestId('chat-speech-preview')).toBeTruthy();
     expect(view.queryByTestId('chat-tools-toggle')).toBeNull();
     expect(view.queryByTestId('chat-retrieval-details')).toBeNull();
     fireEvent.press(view.getByTestId('chat-tools-expand'));
@@ -1360,9 +1510,51 @@ describe('ChatScreen', () => {
     fireEvent.press(view.getByTestId('chat-retrieval-expand'));
     expect(view.queryByTestId('chat-retrieval-details')).toBeNull();
     expect(view.getByTestId('chat-retrieval-expand').props.accessibilityState.expanded).toBe(false);
+    fireEvent.press(view.getByTestId('chat-header-actions'));
+    expect(view.getByTestId('chat-header-actions').props.accessibilityState.expanded).toBe(false);
+    expect(view.queryByTestId('chat-tools-expand')).toBeNull();
   });
 
-  it('only closes the iOS document panel for a keyboard opened on the focused chat', () => {
+  it('offers document search directly while a file is attached and keeps the draft intact', () => {
+    useChatStore.setState({ activeThreadId: null });
+    const view = render(React.createElement(ChatScreen));
+    const attachments = mockUseChatDocumentAttachments.mock.results[0].value;
+    act(() => lastChatInputBarProps.onDraftChange('Find the date'));
+    expect(view.queryByTestId('chat-retrieval-expand')).toBeNull();
+    mockUseChatDocumentAttachments.mockReturnValue({
+      ...attachments,
+      drafts: [{ id: 'doc-1', displayName: 'Schedule.txt', copyStatus: 'copied' }],
+    });
+    view.rerender(React.createElement(ChatScreen));
+    expect(view.getByTestId('chat-retrieval-expand').props.accessibilityLabel).toContain('chat.retrieval.modes.lexical');
+    expect(view.queryByTestId('chat-speech-preview')).toBeNull();
+    fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+    expect(view.getByTestId('chat-retrieval-details')).toBeTruthy();
+    fireEvent.press(view.getByTestId('chat-header-actions'));
+    expect(view.queryByTestId('chat-retrieval-details')).toBeNull();
+    expect(lastChatInputBarProps.draft).toBe('Find the date');
+    mockUseChatDocumentAttachments.mockReturnValue(attachments);
+    view.rerender(React.createElement(ChatScreen));
+    expect(view.queryByTestId('chat-retrieval-expand')).toBeNull();
+  });
+
+  it('keeps active tools and non-default search discoverable with the menu closed', () => {
+    useChatStore.setState({ activeThreadId: null });
+    const view = render(React.createElement(ChatScreen));
+    fireEvent.press(view.getByTestId('chat-header-actions'));
+    fireEvent.press(view.getByTestId('chat-tools-expand'));
+    fireEvent.press(view.getByTestId('chat-tools-toggle'));
+    fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+    fireEvent.press(view.getByTestId('chat-retrieval-mode-hybrid'));
+    fireEvent.press(view.getByTestId('chat-header-actions'));
+    expect(view.queryByTestId('chat-compare-two-answers')).toBeNull();
+    expect(view.getByTestId('chat-tools-expand').props.accessibilityLabel).toContain('chat.tools.on');
+    expect(view.getByTestId('chat-retrieval-expand').props.accessibilityLabel).toContain('chat.retrieval.modes.hybrid');
+    fireEvent.press(view.getByTestId('chat-tools-expand'));
+    expect(view.getByTestId('chat-tools-toggle').props.accessibilityState.checked).toBe(true);
+  });
+
+  it('only closes the iOS document panel for a keyboard opened on the focused chat', async () => {
     Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'ios' });
     const navigation = jest.requireMock('@react-navigation/native');
     navigation.__setIsFocused(true);
@@ -1374,9 +1566,10 @@ describe('ChatScreen', () => {
     });
     try {
       const view = render(React.createElement(ChatScreen));
+      fireEvent.press(view.getByTestId('chat-header-actions'));
       fireEvent.press(view.getByTestId('chat-retrieval-expand'));
       navigation.__setIsFocused(false);
-      view.rerender(React.createElement(ChatScreen));
+      await act(async () => { view.rerender(React.createElement(ChatScreen)); });
       act(() => listeners.forEach(show => show()));
       navigation.__setIsFocused(true);
       view.rerender(React.createElement(ChatScreen));
@@ -1432,10 +1625,13 @@ describe('ChatScreen', () => {
     const revision = useChatStore.getState().newThreadRevision;
     try {
       act(() => lastChatInputBarProps.onDraftChange('Question about a report'));
+      fireEvent.press(view.getByTestId('chat-header-actions'));
       fireEvent.press(view.getByTestId('chat-retrieval-expand'));
       fireEvent.press(view.getByTestId('chat-retrieval-mode-hybrid'));
       fireEvent.press(view.getByTestId('chat-retrieval-manage-models'));
-      expect(mockRouterPush).toHaveBeenCalledWith('/document-search');
+      expect(mockRouterPush).toHaveBeenCalledWith({ pathname: '/document-search', params: { chatSetup: expect.any(String) } });
+      const request = getChatSearchSetup(mockRouterPush.mock.calls[0][0].params.chatSetup);
+      expect(request).toBeDefined();
       expect(mockRouterNavigate).not.toHaveBeenCalled();
       navigation.__setIsFocused(false);
       await act(async () => { view.rerender(React.createElement(ChatScreen)); });
@@ -1444,13 +1640,59 @@ describe('ChatScreen', () => {
       expect(useChatStore.getState()).toMatchObject({ activeThreadId: null, newThreadRevision: revision });
       expect(lastChatInputBarProps.draft).toBe('Question about a report');
       expect(view.getByTestId('chat-retrieval-mode-hybrid').props.accessibilityState.selected).toBe(true);
+      expect(request?.current()).toBe(false);
     } finally {
       navigation.__setIsFocused(true);
     }
   });
 
+  it.each(['thread', 'draft'] as const)('enables a verified search model only for the originating %s', owner => {
+    if (owner === 'draft') useChatStore.setState({ activeThreadId: null });
+    const auxiliary = jest.requireActual('../../src/services/AuxiliaryModelService');
+    const selected = jest.spyOn(auxiliary, 'getAuxiliarySelection').mockReturnValue(undefined);
+    const view = render(React.createElement(ChatScreen));
+    try {
+      fireEvent.press(view.getByTestId('chat-header-actions'));
+      fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+      fireEvent.press(view.getByTestId('chat-retrieval-manage-models'));
+      const request = getChatSearchSetup(mockRouterPush.mock.calls[0][0].params.chatSetup)!;
+      expect(request.current()).toBe(true);
+      expect(request.enable()).toBe(false);
+      selected.mockReturnValue({ ...installedSearchModel(), downloadIntegrity: undefined });
+      expect(request.enable()).toBe(false);
+      expect(view.getByTestId('chat-retrieval-mode-lexical').props.accessibilityState.selected).toBe(true);
+      selected.mockReturnValue(installedSearchModel());
+      act(() => { expect(request.enable()).toBe(true); });
+      view.rerender(React.createElement(ChatScreen));
+      expect(view.getByTestId('chat-retrieval-mode-hybrid').props.accessibilityState.selected).toBe(true);
+      expect(view.getByTestId('chat-retrieval-rerank').props.accessibilityState.checked).toBe(false);
+      expect(request.enable()).toBe(false);
+      if (owner === 'draft') expect(useChatStore.getState().threads['thread-1'].documentRetrieval).toBeUndefined();
+    } finally {
+      selected.mockRestore();
+    }
+  });
+
+  it.each(['thread', 'draft'] as const)('rejects a search setup left open across a %s change', async owner => {
+    if (owner === 'draft') useChatStore.setState({ activeThreadId: null });
+    const view = render(React.createElement(ChatScreen));
+    fireEvent.press(view.getByTestId('chat-header-actions'));
+    fireEvent.press(view.getByTestId('chat-retrieval-expand'));
+    fireEvent.press(view.getByTestId('chat-retrieval-manage-models'));
+    const request = getChatSearchSetup(mockRouterPush.mock.calls[0][0].params.chatSetup)!;
+    await act(async () => {
+      useChatStore.setState(owner === 'draft'
+        ? { newThreadRevision: useChatStore.getState().newThreadRevision + 1 }
+        : { activeThreadId: null });
+    });
+    expect(request.current()).toBe(false);
+    expect(request.enable()).toBe(false);
+    expect(useChatStore.getState().threads['thread-1'].documentRetrieval).toBeUndefined();
+  });
+
   it('keeps document retrieval lexical for existing chats and scopes explicit new-chat options to their draft', async () => {
     const view = render(React.createElement(ChatScreen));
+    fireEvent.press(view.getByTestId('chat-header-actions'));
     fireEvent.press(view.getByTestId('chat-retrieval-expand'));
     expect(view.getByTestId('chat-retrieval-mode-lexical').props.accessibilityState.selected).toBe(true);
     expect(view.getByTestId('chat-retrieval-rerank').props.accessibilityState.checked).toBe(false);
@@ -1459,6 +1701,8 @@ describe('ChatScreen', () => {
     await act(async () => { fireEvent.press(view.getByTestId('chat-retrieval-rerank')); view.rerender(React.createElement(ChatScreen)); });
     expect(useChatStore.getState().getActiveThread().documentRetrieval).toEqual({ mode: 'hybrid', rerank: true });
     await act(async () => { useChatStore.setState({ activeThreadId: null }); view.rerender(React.createElement(ChatScreen)); });
+    expect(view.queryByTestId('chat-retrieval-expand')).toBeNull();
+    fireEvent.press(view.getByTestId('chat-header-actions'));
     fireEvent.press(view.getByTestId('chat-retrieval-expand'));
     expect(view.getByTestId('chat-retrieval-mode-lexical').props.accessibilityState.selected).toBe(true);
     await act(async () => { fireEvent.press(view.getByTestId('chat-retrieval-mode-hybrid')); });
@@ -1468,6 +1712,7 @@ describe('ChatScreen', () => {
       newThreadDocumentRetrieval: { mode: 'hybrid', rerank: true },
     }));
     await act(async () => { useChatStore.setState({ newThreadRevision: useChatStore.getState().newThreadRevision + 1 }); });
+    fireEvent.press(view.getByTestId('chat-header-actions'));
     fireEvent.press(view.getByTestId('chat-retrieval-expand'));
     expect(view.getByTestId('chat-retrieval-mode-lexical').props.accessibilityState.selected).toBe(true);
     expect(view.getByTestId('chat-retrieval-rerank').props.accessibilityState.checked).toBe(false);
@@ -1483,7 +1728,7 @@ describe('ChatScreen', () => {
     const documents = jest.spyOn(preparation, 'getDocumentRetrievalPreparationDocuments').mockReturnValue([
       { attachmentId: 'doc-1', displayName: 'Report', status: 'not_ready' },
     ]);
-    const selected = jest.spyOn(auxiliary, 'getAuxiliarySelection').mockImplementation(() => ({ name: 'Embedding B' }));
+    const selected = jest.spyOn(auxiliary, 'getAuxiliarySelection').mockImplementation(() => installedSearchModel());
     const prepare = jest.spyOn(preparation, 'prepareDocumentRetrieval').mockReturnValue(pending.promise);
     const cancel = jest.spyOn(preparation, 'cancelDocumentRetrievalPreparation').mockImplementation(() => undefined);
     const view = render(React.createElement(ChatScreen));
@@ -1535,7 +1780,7 @@ describe('ChatScreen', () => {
     const documents = jest.spyOn(preparation, 'getDocumentRetrievalPreparationDocuments').mockReturnValue([
       { attachmentId: 'doc-1', displayName: 'Report', status: 'not_ready' },
     ]);
-    const selected = jest.spyOn(auxiliary, 'getAuxiliarySelection').mockImplementation(() => ({ name: 'Embedding B' }));
+    const selected = jest.spyOn(auxiliary, 'getAuxiliarySelection').mockImplementation(() => installedSearchModel());
     const prepare = jest.spyOn(preparation, 'prepareDocumentRetrieval')
       .mockRejectedValueOnce(new Error('work admission denied')).mockResolvedValue(undefined);
     const view = render(React.createElement(ChatScreen));
@@ -1715,6 +1960,31 @@ describe('ChatScreen', () => {
     }
   });
 
+  it('releases the QA task on unmount before promotion and ignores its delayed outcome', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
+    const { backgroundTaskService } = require('../../src/services/BackgroundTaskService');
+    const pending = createDeferred<unknown>();
+    const active = jest.spyOn(backgroundTaskService, 'isTaskActive').mockReturnValueOnce(false).mockReturnValue(true);
+    const start = jest.spyOn(backgroundTaskService, 'startBackgroundInference').mockReturnValueOnce(pending.promise);
+    const stop = jest.spyOn(backgroundTaskService, 'stopBackgroundTask').mockResolvedValue(undefined);
+    try {
+      const view = render(React.createElement(ChatScreen));
+      fireEvent.press(view.getByTestId('chat-qa-start-background-task'));
+      expect(start).toHaveBeenCalledTimes(1);
+      view.unmount();
+      expect(stop).toHaveBeenCalledWith('inference');
+      await act(async () => {
+        pending.resolve({ status: 'start_failed', serviceRunning: false, requirementSatisfied: false });
+        await pending.promise;
+      });
+      expect(stop).toHaveBeenCalledTimes(1);
+    } finally {
+      active.mockRestore();
+      start.mockRestore();
+      stop.mockRestore();
+    }
+  });
+
   it('publishes only a privacy-safe failure category and clears degraded QA work', async () => {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
     const { backgroundTaskService } = require('../../src/services/BackgroundTaskService');
@@ -1842,7 +2112,7 @@ describe('ChatScreen', () => {
     }));
   });
 
-  it('reports runtime unavailable when the displayed audio model differs from the engine model', () => {
+  it('reports runtime unavailable when the displayed audio model differs from the engine model', async () => {
     const projector = createVisionProjector();
     registry.saveModels([
       createVisionModel({
@@ -1864,13 +2134,15 @@ describe('ChatScreen', () => {
       status: 'ready',
     };
 
-    render(React.createElement(ChatScreen));
+    const view = render(React.createElement(ChatScreen));
 
     expect(lastChatInputBarProps).toEqual(expect.objectContaining({
       audioAttachmentsSupported: true,
       audioAttachmentsEnabled: false,
       audioAttachmentsDisabledReason: 'chat.attachments.audioRuntimeUnavailable',
     }));
+    await act(async () => { view.rerender(React.createElement(ChatScreen)); });
+    expect(mockLoadModel).toHaveBeenCalledWith('author/model-q4', expect.anything());
   });
 
   it('never enables image attachments for an active audio-only variant', () => {
@@ -3186,12 +3458,13 @@ describe('ChatScreen', () => {
         });
       });
 
+      fireEvent.press(getByTestId('chat-header-actions'));
       fireEvent.press(getByTestId('chat-tools-expand'));
       expect(getByTestId('chat-tools-expand').props.accessibilityState.expanded).toBe(true);
       expect(dismissKeyboardSpy).toHaveBeenCalledTimes(1);
       dismissKeyboardSpy.mockClear();
       act(emitKeyboardShow);
-      expect(getByTestId('chat-tools-expand').props.accessibilityState.expanded).toBe(false);
+      expect(getByTestId('chat-header-actions').props.accessibilityState.expanded).toBe(false);
       expect(getByTestId('model-warmup-banner-container').props.style.bottom)
         .toBeGreaterThan(hiddenKeyboardBannerBottom);
 
@@ -3251,6 +3524,91 @@ describe('ChatScreen', () => {
       Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
       measure.mockRestore();
       observe.mockRestore();
+    }
+  });
+
+  it.each(['default', 'glass'] as const)('moves the %s composer only on request for a stable floating IME', themeId => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, get: () => 'android' });
+    jest.useFakeTimers();
+    const observe = jest.spyOn(keyboardInsets, 'observeAndroidKeyboardInsets').mockReturnValue(jest.fn());
+    const measure = jest.spyOn(View.prototype, 'measure').mockImplementation(callback => {
+      callback(0, 0, 360, 56, 0, 477);
+    });
+    const navigation = jest.requireMock('@react-navigation/native');
+    const chat = () => (
+      <StaticThemeProvider themeId={themeId} resolvedMode="light"><ChatScreen /></StaticThemeProvider>
+    );
+    try {
+      const view = render(chat());
+      const update = observe.mock.calls[0][1];
+      const input = view.getByTestId('chat-input-bar');
+      const button = () => view.queryByTestId('chat-move-input');
+      const move = () => fireEvent.press(view.getByTestId('chat-move-input'));
+      const raised = () => view.getByTestId('chat-composer-layout').props.style?.flexDirection === 'column-reverse';
+      const settle = () => act(() => { jest.advanceTimersByTime(500); });
+
+      act(() => update(null, true));
+      settle();
+      expect(button()).toBeNull();
+      act(() => lastChatInputBarProps.onInputFocusChange(true));
+      act(() => { jest.advanceTimersByTime(100); });
+      expect(button()).toBeNull();
+      // A fully resized window has zero overlap too, but the IME has a real edge.
+      act(() => update(533));
+      settle();
+      expect(button()).toBeNull();
+      act(() => update(null));
+      settle();
+      expect(button()).toBeNull();
+
+      act(() => update(null, true));
+      settle();
+      expect(raised()).toBe(false);
+      act(() => lastChatInputBarProps.onDraftChange('Keep this draft'));
+      move();
+      expect(raised()).toBe(true);
+      expect(view.getByTestId('chat-input-bar')).toBe(input);
+      expect(lastChatInputBarProps.draft).toBe('Keep this draft');
+      expect(view.getByTestId('chat-keyboard-avoiding-view').props.style).toBeUndefined();
+      expect(view.queryByTestId('chat-android-keyboard-spacer')).toBeNull();
+      move();
+      expect(raised()).toBe(false);
+      move();
+      act(() => update(533));
+      expect(button()).toBeNull();
+      expect(raised()).toBe(false);
+
+      const raiseAgain = () => {
+        act(() => update(null, true));
+        settle();
+        move();
+        expect(raised()).toBe(true);
+      };
+      raiseAgain();
+      act(() => update(null));
+      expect(raised()).toBe(false);
+      raiseAgain();
+      act(() => lastChatInputBarProps.onInputFocusChange(false));
+      expect(raised()).toBe(false);
+      expect(button()).toBeNull();
+      act(() => lastChatInputBarProps.onInputFocusChange(true));
+      raiseAgain();
+      act(() => { useChatStore.getState().setActiveThread(null); });
+      // The session mock reads the current store once per render.
+      view.rerender(chat());
+      expect(raised()).toBe(false);
+      raiseAgain();
+      navigation.__setIsFocused(false);
+      view.rerender(chat());
+      expect(raised()).toBe(false);
+      expect(button()).toBeNull();
+      view.unmount();
+    } finally {
+      navigation.__setIsFocused(true);
+      Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
+      measure.mockRestore();
+      observe.mockRestore();
+      jest.useRealTimers();
     }
   });
 
@@ -4141,7 +4499,7 @@ describe('ChatScreen', () => {
 
     expect(getByTestId('chat-model-selector-sheet')).toBeTruthy();
     expect(getByTestId('model-option-author/model-q4')).toBeTruthy();
-    expect(getByTestId('model-option-author/model-q8')).toBeTruthy();
+    expect(getByTestId('model-option-author/model-q8').props.accessibilityLabel).toBe('Model Q8, Test');
     expect(queryByTestId('model-option-author/model-remote')).toBeNull();
   });
 
@@ -4212,7 +4570,7 @@ describe('ChatScreen', () => {
     expect(afterThread?.messages.some((message: any) => message.kind === 'model_switch')).toBe(true);
 
     expect(queryByTestId('chat-model-selector-sheet')).toBeNull();
-    expect(lastChatHeaderProps.modelLabel).toBe('model-q8');
+    expect(lastChatHeaderProps.modelLabel).toBe('Model Q8');
   });
 
   it('rejects model switching while deferred document preparation is active', async () => {
@@ -4390,7 +4748,7 @@ describe('ChatScreen', () => {
       await waitFor(() => expect(mockLoadModel).toHaveBeenCalledTimes(2));
       await waitFor(() => {
         expect(lastChatInputBarProps.disabled).toBe(false);
-        expect(lastChatHeaderProps.modelLabel).toBe('model-q4');
+        expect(lastChatHeaderProps.modelLabel).toBe('Model Q4');
       });
 
       expect(mockLoadModel).toHaveBeenNthCalledWith(1, 'author/model-q8', undefined);
@@ -4455,7 +4813,7 @@ describe('ChatScreen', () => {
 
       await waitFor(() => expect(mockLoadModel).toHaveBeenCalledTimes(2));
       await waitFor(() => {
-        expect(lastChatHeaderProps.modelLabel).toBe('model-q4');
+        expect(lastChatHeaderProps.modelLabel).toBe('Model Q4');
         expect(lastChatInputBarProps.disabled).toBe(true);
       });
 
@@ -4639,7 +4997,7 @@ describe('ChatScreen', () => {
     const { getThreadActiveModelId } = require('../../src/types/chat');
 
     expect(queryByTestId('chat-model-selector-sheet')).toBeNull();
-    expect(lastChatHeaderProps.modelLabel).toBe('model-q8');
+    expect(lastChatHeaderProps.modelLabel).toBe('Model Q8');
     expect(getThreadActiveModelId(useChatStore.getState().getActiveThread())).toBe('author/model-q4');
 
     await act(async () => {
@@ -4971,6 +5329,7 @@ describe('ChatScreen', () => {
       expect(mockLoadModel).not.toHaveBeenCalled();
       expect(alertSpy).not.toHaveBeenCalled();
       expect(useChatStore.getState().activeThreadId).toBe(ownedThreadId);
+      fireEvent.press(view.getByTestId('chat-header-actions'));
       fireEvent.press(view.getByTestId('chat-speech-preview'));
       expect(view.queryByTestId('tts-preview-sheet')).toBeNull();
       mockLoadModel.mockImplementation(() => ordinaryLoad.promise);
@@ -5522,7 +5881,7 @@ describe('ChatScreen', () => {
       fireEvent.press(getByTestId('model-option-author/model-q8'));
 
       await waitFor(() => {
-        expect(lastChatHeaderProps.modelLabel).toBe('model-q8');
+        expect(lastChatHeaderProps.modelLabel).toBe('Model Q8');
         expect(lastChatInputBarProps.disabled).toBe(true);
       });
 
@@ -5532,7 +5891,7 @@ describe('ChatScreen', () => {
       rerender(React.createElement(ChatScreen));
 
       await waitFor(() => {
-        expect(lastChatHeaderProps.modelLabel).toBe('model-q4');
+        expect(lastChatHeaderProps.modelLabel).toBe('Model Q4');
         expect(lastChatInputBarProps.disabled).toBe(false);
       });
       expect(getThreadActiveModelId(useChatStore.getState().getActiveThread())).toBe(
@@ -5669,7 +6028,7 @@ describe('ChatScreen', () => {
 
     await waitFor(() => {
       expect(lastChatHeaderProps.title).toBe('Second conversation');
-      expect(lastChatHeaderProps.modelLabel).toBe('model-q6');
+      expect(lastChatHeaderProps.modelLabel).toBe('Model Q6');
       expect(lastChatHeaderProps.canOpenModelSelector).toBe(true);
     });
 
@@ -5727,7 +6086,7 @@ describe('ChatScreen', () => {
     fireEvent.press(getByTestId('model-option-author/model-q8'));
 
     expect(queryByTestId('chat-model-selector-sheet')).toBeNull();
-    expect(lastChatHeaderProps.modelLabel).toBe('model-q8');
+    expect(lastChatHeaderProps.modelLabel).toBe('Model Q8');
     expect(lastChatHeaderProps.canOpenModelSelector).toBe(true);
 
     await act(async () => {
@@ -5736,7 +6095,7 @@ describe('ChatScreen', () => {
     });
 
     await waitFor(() => {
-      expect(lastChatHeaderProps.modelLabel).toBe('model-q8');
+      expect(lastChatHeaderProps.modelLabel).toBe('Model Q8');
       expect(lastChatHeaderProps.canOpenModelSelector).toBe(true);
       expect(lastChatHeaderProps.canOpenModelControls).toBe(true);
     });
@@ -5776,7 +6135,7 @@ describe('ChatScreen', () => {
     });
 
     await waitFor(() => {
-      expect(lastChatHeaderProps.modelLabel).toBe('model-q8');
+      expect(lastChatHeaderProps.modelLabel).toBe('Model Q8');
       expect(lastChatHeaderProps.canOpenModelSelector).toBe(true);
       expect(lastChatHeaderProps.canOpenModelControls).toBe(false);
     });
@@ -5788,7 +6147,7 @@ describe('ChatScreen', () => {
 
     await waitFor(() => {
       expect(lastChatHeaderProps.title).toBe('Restored conversation');
-      expect(lastChatHeaderProps.modelLabel).toBe('model-q4');
+      expect(lastChatHeaderProps.modelLabel).toBe('Model Q4');
       expect(lastChatHeaderProps.canOpenModelSelector).toBe(true);
       expect(lastChatHeaderProps.canOpenModelControls).toBe(true);
     });
@@ -5799,7 +6158,7 @@ describe('ChatScreen', () => {
     });
 
     await waitFor(() => {
-      expect(lastChatHeaderProps.modelLabel).toBe('model-q4');
+      expect(lastChatHeaderProps.modelLabel).toBe('Model Q4');
       expect(lastChatHeaderProps.canOpenModelSelector).toBe(true);
       expect(lastChatHeaderProps.canOpenModelControls).toBe(true);
     });
@@ -5884,7 +6243,7 @@ describe('ChatScreen', () => {
       expect(alertSpy).toHaveBeenCalledWith('common.actionFailed', expect.any(String));
     });
     expect(queryByTestId('chat-model-selector-sheet')).toBeNull();
-    expect(lastChatHeaderProps.modelLabel).toBe('model-q4');
+    expect(lastChatHeaderProps.modelLabel).toBe('Model Q4');
     expect(lastChatHeaderProps.canOpenModelSelector).toBe(true);
     expect(lastChatHeaderProps.canOpenModelControls).toBe(true);
     expect(lastChatInputBarProps.disabled).toBe(false);
@@ -6267,11 +6626,11 @@ describe('ChatScreen', () => {
     expect(queryByText('should-not-render-as-bubble')).toBeNull();
   });
 
-  it('starts a new chat and clears the current thread from the screen', () => {
+  it('starts a new chat and clears the current thread from the screen', async () => {
     const { getByTestId, getByText, queryByText, rerender } = render(React.createElement(ChatScreen));
 
     expect(getByText('Saved user prompt')).toBeTruthy();
-    fireEvent.press(getByTestId('new-chat-button'));
+    await act(async () => { fireEvent.press(getByTestId('new-chat-button')); });
     rerender(React.createElement(ChatScreen));
 
     expect(mockStartNewChat).toHaveBeenCalledTimes(1);
@@ -6346,6 +6705,102 @@ describe('ChatScreen', () => {
 
     expect(getByText('chat.threadModelUnavailableTitle')).toBeTruthy();
     expect(queryByTestId('regenerate-message-message-1')).toBeNull();
+  });
+
+  it.each(['idle', 'initializing'])('keeps the chat visible while speech temporarily detaches its model (%s)', status => {
+    mockEngineState = { activeModelId: null, status, auxiliaryOperation: true };
+    useChatStore.setState({ threads: {}, activeThreadId: null });
+    updateSettings({ activeModelId: 'author/model-q4' });
+    const view = render(React.createElement(ChatScreen));
+    expect(view.queryByText('chat.loadModelWarning')).toBeNull();
+    expect(view.queryByTestId('model-warmup-banner-container')).toBeNull();
+    expect(view.getByText('chat.noMessages')).toBeTruthy();
+    expect(lastChatInputBarProps.disabled).toBe(true);
+    mockEngineState = { activeModelId: null, status: 'idle', auxiliaryOperation: false, auxiliaryRestoreError: 'restore_failed' };
+    view.rerender(React.createElement(ChatScreen));
+    expect(view.getByText('chat.loadModelWarning')).toBeTruthy();
+  });
+
+  it('retains a new chat document through failed autotune restoration and manual reload', async () => {
+    const modelId = 'author/model-q4';
+    registry.saveModels([createVisionModel({ name: 'Downloaded Q4' })]);
+    useChatStore.setState({ threads: {}, activeThreadId: null });
+    updateSettings({ activeModelId: modelId });
+    mockEngineState = { activeModelId: modelId, status: 'ready' };
+    const view = render(React.createElement(ChatScreen));
+    const attachments = mockUseChatDocumentAttachments.mock.results[0].value;
+    const ownerKey = mockUseChatDocumentAttachments.mock.calls[0][0].ownerKey;
+    const drafts = [{ id: 'doc-1', displayName: 'Schedule.txt', copyStatus: 'copied' }];
+    mockUseChatDocumentAttachments.mockReturnValue({ ...attachments, drafts });
+    act(() => lastChatInputBarProps.onDraftChange('Find the date'));
+    mockEngineState = { activeModelId: 'author/temporary', status: 'ready', autotuneOwnerModelId: modelId };
+    view.rerender(React.createElement(ChatScreen));
+    expect(mockUseChatDocumentAttachments).toHaveBeenLastCalledWith(expect.objectContaining({
+      ownerKey, enabled: false, preserveDraftsWhileDisabled: true,
+    }));
+    mockEngineState = { activeModelId: null, status: 'idle' };
+    view.rerender(React.createElement(ChatScreen));
+    expect(mockUseChatDocumentAttachments).toHaveBeenLastCalledWith(expect.objectContaining({
+      ownerKey, enabled: false, preserveDraftsWhileDisabled: true,
+    }));
+    expect(lastChatHeaderProps.modelLabel).toBe('Downloaded Q4');
+    mockEngineState = { activeModelId: null, status: 'error' };
+    act(() => { updateSettings({ activeModelId: null }); });
+    view.rerender(React.createElement(ChatScreen));
+    expect(mockUseChatDocumentAttachments).toHaveBeenLastCalledWith(expect.objectContaining({
+      ownerKey, enabled: false, preserveDraftsWhileDisabled: true,
+    }));
+    const blocked = createDeferred<void>();
+    mockLoadModel.mockImplementationOnce(() => blocked.promise);
+    fireEvent.press(view.getByText('chat.loadThreadModel'));
+    mockEngineState = { activeModelId: modelId, status: 'initializing' };
+    view.rerender(React.createElement(ChatScreen));
+    expect(mockUseChatDocumentAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ ownerKey }));
+    mockEngineState = { activeModelId: null, status: 'idle', blockedLoadModelId: modelId };
+    await act(async () => { blocked.reject(Object.assign(new Error('Memory warning'), { code: 'model_memory_warning' })); });
+    view.rerender(React.createElement(ChatScreen));
+    expect(mockUseChatDocumentAttachments).toHaveBeenLastCalledWith(expect.objectContaining({
+      ownerKey, enabled: false, preserveDraftsWhileDisabled: true,
+    }));
+    await act(async () => { fireEvent.press(view.getByText('chat.loadThreadModel')); });
+    expect(mockLoadModel).toHaveBeenCalledTimes(2);
+    expect(mockLoadModel).toHaveBeenCalledWith(modelId, { preferLastWorkingProfile: true });
+    expect(mockRouterNavigate).not.toHaveBeenCalled();
+    view.rerender(React.createElement(ChatScreen));
+    expect(mockUseChatDocumentAttachments).toHaveBeenLastCalledWith(expect.objectContaining({ ownerKey, enabled: true }));
+    expect(lastChatInputBarProps.documentAttachmentDrafts).toEqual(drafts);
+    expect(lastChatInputBarProps.draft).toBe('Find the date');
+    mockEngineState = { activeModelId: null, status: 'idle' };
+    view.rerender(React.createElement(ChatScreen));
+    expect(mockUseChatDocumentAttachments).toHaveBeenLastCalledWith(expect.objectContaining({
+      ownerKey: expect.not.stringContaining(modelId), preserveDraftsWhileDisabled: false,
+    }));
+  });
+
+  it('keeps the original chat and disables switching while a candidate is being tuned', () => {
+    registry.saveModels([createVisionModel({ name: 'Downloaded Q4' })]);
+    mockEngineState = { activeModelId: 'author/temporary', status: 'ready', autotuneOwnerModelId: 'author/model-q4' };
+    useChatStore.setState({ threads: {}, activeThreadId: null });
+    updateSettings({ activeModelId: 'author/temporary' });
+    const view = render(React.createElement(ChatScreen));
+    expect(view.queryByText('chat.loadModelWarning')).toBeNull();
+    expect(lastChatInputBarProps.disabled).toBe(true);
+    expect(lastChatInputBarProps.disabledPlaceholder).toBe('chat.inputTuning');
+    expect(lastChatHeaderProps.canOpenModelSelector).toBe(false);
+    expect(lastChatHeaderProps.modelLabel).toBe('Downloaded Q4');
+    mockEngineState = { activeModelId: 'author/model-q4', status: 'ready' };
+    act(() => { updateSettings({ activeModelId: 'author/model-q4' }); });
+    view.rerender(React.createElement(ChatScreen));
+    expect(lastChatInputBarProps.disabled).toBe(false);
+  });
+
+  it('does not invite a manual reload in the middle of document retrieval', () => {
+    mockEngineState = { activeModelId: null, status: 'idle', auxiliaryOperation: true };
+    const view = render(React.createElement(ChatScreen));
+    expect(view.queryByText('chat.threadModelUnavailableTitle')).toBeNull();
+    expect(view.queryByText('chat.threadModelRequiredTitle')).toBeNull();
+    expect(lastChatInputBarProps.disabled).toBe(true);
+    expect(view.queryByTestId('regenerate-message-message-1')).toBeNull();
   });
 
   it('replaces the empty-state prompt with a recovery card when no model is loaded for a new chat', () => {
@@ -6436,6 +6891,29 @@ describe('ChatScreen', () => {
 
     expect(queryByText('chat.statusGenerating')).toBeNull();
     fireEvent.press(getByTestId('stop-button'));
+    expect(mockStop).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['', '', 'chat.inputAnalyzingVideo'],
+    ['Red and blue', '', 'chat.inputAnswering'],
+    ['', 'I can see', 'chat.inputAnswering'],
+  ])('signals video processing until the first output (%s / %s)', (content, thoughtContent, expected) => {
+    setVideoOnlyRegenerateThread();
+    const thread = useChatStore.getState().threads['thread-1'];
+    useChatStore.setState({
+      threads: {
+        'thread-1': {
+          ...thread,
+          status: 'generating',
+          messages: [thread.messages[0], { ...thread.messages[1], content, thoughtContent, state: 'streaming' }],
+        },
+      },
+      activeThreadId: 'thread-1',
+    });
+    const view = render(React.createElement(ChatScreen));
+    expect(lastChatInputBarProps.disabledPlaceholder).toBe(expected);
+    fireEvent.press(view.getByTestId('stop-button'));
     expect(mockStop).toHaveBeenCalledTimes(1);
   });
 

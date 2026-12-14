@@ -118,17 +118,12 @@ function getAttachmentIconName(attachment: ChatAttachment): React.ComponentProps
   }
 }
 
-function getAttachmentLabel(attachment: ChatAttachment): string {
+function getAttachmentLabelKey(attachment: ChatAttachment): string {
   switch (attachment.kind) {
-    case 'audio':
-      return 'Audio';
-    case 'document':
-      return 'Document';
-    case 'video':
-      return 'Video';
-    case 'image':
-    default:
-      return 'Image';
+    case 'audio': return 'chat.attachments.audioLabel';
+    case 'document': return 'chat.attachments.documentLabel';
+    case 'video': return 'chat.attachments.videoSilent';
+    default: return 'chat.attachments.imageLabel';
   }
 }
 
@@ -188,7 +183,8 @@ function IconActionButton({
       accessibilityLabel={label}
       iconName={iconName}
       iconSize="sm"
-      size="micro"
+      size="compact"
+      hitSlop={6}
       tone={isDestructive ? 'danger' : 'neutral'}
       className="border-0"
     />
@@ -543,6 +539,7 @@ const ChatMessageBubbleComponent = ({
                     };
                     if (!isImageMessageAttachment(attachment) && 'kind' in attachment) {
                       const displayName = attachment.displayName ?? attachment.fileName;
+                      const label = t(getAttachmentLabelKey(attachment));
                       return (
                         <Box
                           key={attachment.id}
@@ -551,18 +548,20 @@ const ChatMessageBubbleComponent = ({
                           accessibilityRole="summary"
                           accessibilityLabel={t('chat.attachments.messageFileIndexedAccessibilityLabel', {
                             ...attachmentLabelOptions,
-                            kind: getAttachmentLabel(attachment),
+                            kind: label,
                             name: displayName,
                           })}
-                          className="w-44 flex-row items-center gap-2 px-2.5 py-2"
+                          className={userAttachments.length === 1
+                            ? 'w-64 max-w-full flex-row items-center gap-2 px-2.5 py-2'
+                            : 'w-44 max-w-full flex-row items-center gap-2 px-2.5 py-2'}
                         >
                           <ScreenIconTile iconName={getAttachmentIconName(attachment)} tone="neutral" size="sm" iconSize="sm" className="h-8 w-8" />
                           <Box className="min-w-0 flex-1">
-                            <Text colorRole="onAccent" numberOfLines={1} className="text-xs font-semibold  ">
+                            <Text colorRole="onAccent" numberOfLines={1} ellipsizeMode="middle" className="text-xs font-semibold">
                               {displayName}
                             </Text>
-                            <Text colorRole="onAccent" numberOfLines={1} className="mt-0.5 text-xs leading-4  ">
-                              {getAttachmentLabel(attachment)}
+                            <Text colorRole="onAccent" numberOfLines={2} className="mt-0.5 text-xs leading-4">
+                              {label}
                             </Text>
                           </Box>
                         </Box>
@@ -659,7 +658,7 @@ const ChatMessageBubbleComponent = ({
       {shouldShowMetadataRow ? (
         <Box
           testID={`message-metadata-${id}`}
-          className={`mt-0.5 flex-row items-center gap-1.5 ${metadataRowClassName}`}
+          className={`max-w-full flex-row flex-wrap items-center gap-x-3 gap-y-1 py-1.5 ${metadataRowClassName}`}
         >
           {showPerformanceLabel ? (
             <ScreenBadge

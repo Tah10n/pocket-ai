@@ -6,7 +6,6 @@ import type {
   ParallelStatus,
 } from 'llama.rn';
 import DeviceInfo from 'react-native-device-info';
-import { assertAudioDecoderAdmission } from './AudioDecoderAdmission';
 import { fileUriToNativePath } from '../utils/safeFilePath';
 import { Platform } from 'react-native';
 import appPackageJson from '../../package.json';
@@ -16,6 +15,8 @@ import { exactPromptTokenCache } from './ExactPromptTokenCache';
 import { getCompanionBindingIdentity } from '../utils/modelArtifacts';
 import { PreparedLlamaRequestCache } from './PreparedLlamaRequest';
 import { admitComparisonMemory, buildComparisonNativeProfile, type ComparisonMemoryProfile } from './LLMEngineService.parallel';
+import { getDecisionOnlyGguf, getNativeDecisionOnlyMarker } from '../utils/modelRoles';
+import { ChatPromptSession, getReusedPromptTokens } from './ChatPromptSession';
 import { startParallelCompletion, enableParallelContext, disableParallelContext,
   cancelParallelCompletions, hasPendingParallelRequests, getParallelContextStatus,
   subscribeParallelStatus, type ParallelRequestState } from './LlamaParallelRequests';
@@ -191,9 +192,10 @@ import { getReadinessStatusForProjectorLifecycle, projectorArtifactService } fro
 import {
   MAX_CHAT_IMAGE_ATTACHMENTS,
   normalizeChatAttachmentMediaPath,
-  getChatImageAttachmentMediaPaths,
   summarizeChatImageAttachments,
 } from '../utils/chatImageAttachments';
+import { getChatVisionAttachmentMediaPaths } from '../utils/chatVideoAttachments';
+import { assertMediaDecoderAdmission } from './VideoPreparationService';
 import {
   sanitizeMultimodalFailureCategory,
   sanitizeMultimodalFailureReason,
@@ -596,7 +598,7 @@ function countMessageTextContentOccurrences(message: LlmChatMessage): number {
 function getMessageLegacyMediaPaths(message: LlmChatMessage): string[] {
   return normalizeMediaPaths([
     ...(message.mediaPaths ?? []),
-    ...getChatImageAttachmentMediaPaths(message.attachments),
+    ...getChatVisionAttachmentMediaPaths(message.attachments),
   ]);
 }
 
@@ -613,7 +615,7 @@ function getMessageMediaPathOccurrences(message: LlmChatMessage): string[] {
     ...getMessageContentPartImagePathOccurrences(message),
   ]);
   const attachmentMediaPaths = normalizeMediaPathOccurrences(
-    getChatImageAttachmentMediaPaths(message.attachments),
+    getChatVisionAttachmentMediaPaths(message.attachments),
   );
   if (explicitMediaPaths.length === 0) {
     return attachmentMediaPaths;
@@ -1432,7 +1434,8 @@ function normalizeMessagesForStrictRoleAlternation(
 
 class LLMEngineService {
   private context: LlamaContext | null = null;
-  private queuedPromptCacheActive = false;
+  private queuedPromptCache: { threadId?: string } | null = null;
+  private readonly promptSession = new ChatPromptSession();
   private activeNativeInitParams: LlamaContextInitParams | null = null;
   private nextParallelRequestId = 0;
   private comparisonDiagnostics: ComparisonMemoryProfile | undefined;
@@ -1728,7 +1731,8 @@ class LLMEngineService {
       this.loadedContextDisablesContextShiftForMultimodal = false;
     }
     this.context = context;
-    this.queuedPromptCacheActive = false;
+    this.queuedPromptCache = null;
+    this.promptSession.reset();
     this.contextGeneration += 1;
     exactPromptTokenCache.invalidateContext();
     this.preparedRequestCache.clear();
@@ -2506,7 +2510,9 @@ class LLMEngineService {
   }
 
   private persistActiveModelIdSettingBestEffort(activeModelId: string | null): void {
-    if (this.auxiliaryOperation) return;
+    // Candidate contexts never replace the user's selection, even if restoring
+    // the original model fails. Chat can retry it with the original drafts.
+    if (this.auxiliaryOperation || this.autotuneReserved) return;
     try {
       updateSettings({ activeModelId });
     } catch (error) {
@@ -3864,14 +3870,59 @@ class LLMEngineService {
       throw new AppError('engine_busy', 'The engine is busy. Retry after the current operation finishes.');
     }
     this.autotuneReserved = true;
+    // Candidate loads replace the native context but never own the chat draft.
+    this.state = { ...this.state, autotuneOwnerModelId: this.state.activeModelId ?? null };
+    this.notifyStateListeners();
     let released = false;
     return () => {
-      if (!released) { released = true; this.autotuneReserved = false; }
+      if (released) return;
+      released = true;
+      this.autotuneReserved = false;
+      this.state = { ...this.state, autotuneOwnerModelId: undefined };
+      this.notifyStateListeners();
     };
   }
 
   public invalidateAuxiliaryContextOperation(): void {
     if (this.auxiliaryOperation) this.auxiliaryOperation.cancelled = true;
+  }
+
+  /** History deletion and storage lock must not leave a resumable chat in the live slot. */
+  public async clearLiveChatSession(threadId?: string): Promise<void> {
+    // The two JS caches key by content and can include several conversations.
+    // Only the live sequence has a single owner and needs a native operation.
+    this.preparedRequestCache.clear();
+    exactPromptTokenCache.invalidateContext();
+    if (threadId !== undefined && this.queuedPromptCache?.threadId !== threadId) return;
+    this.promptSession.reset();
+    if (!this.context || !this.queuedPromptCache) return;
+    this.assertContextRecoveryNotRequired();
+    if (this.auxiliaryOperation || this.autotuneReserved || this.exclusiveOperationCount > 0
+      || this.hasActiveCompletion() || this.hasActiveContextOperation() || this.isUnloading || this.initPromise) {
+      throw new AppError('chat_history_busy', 'The chat model is still in use. Please retry after it finishes.');
+    }
+    const { context, generation } = this.getReadyContextOrThrow();
+    const modelId = this.state.activeModelId ?? '';
+    const owner: AuxiliaryOperationOwner = { modelId, cancelled: false };
+    // Reserve synchronously. A load, prompt or auxiliary job may not race the native clear.
+    this.auxiliaryOperation = owner;
+    try {
+      await this.runExclusiveOperation(async () => {
+        this.assertContextStillCurrent(context, generation);
+        const clearing = context.clearCache(true);
+        const drainPromise = clearing.then(() => undefined, () => undefined);
+        const outcome = await this.waitForUnloadPromise(drainPromise, 30_000);
+        if (outcome === 'timed_out') {
+          const error = new AppError('engine_recovery_required', 'The native chat cache is still being cleared.');
+          this.detachCurrentContextAfterTimedOutOperation(modelId, error, { drainPromise });
+          throw error;
+        }
+        await clearing;
+        this.queuedPromptCache = null;
+      });
+    } finally {
+      if (this.auxiliaryOperation === owner) this.auxiliaryOperation = null;
+    }
   }
 
   /** File deletion must cross this barrier even while the visible chat is idle. */
@@ -4049,7 +4100,7 @@ class LLMEngineService {
                 );
               } finally { observeTiming('backbone_init', 'settled'); }
               assertPhaseCurrent();
-              // rc.3 exposes no generic cancel for embedding/rerank. Await the
+              // Serial embedding and reranking have no stop method. Await the
               // actual callback, retaining native ownership throughout its drain.
               let value!: R;
               let nativeOperationError: unknown;
@@ -4358,7 +4409,7 @@ class LLMEngineService {
           }
           await subscription;
           assertCurrent();
-          // Subscription admission does not emit an initial snapshot in rc.3.
+          // Subscribing does not emit an initial queue snapshot.
           // Give native QA a pre-admission timing anchor without prompt content.
           const initialStatus = await getParallelContextStatus(context);
           try { options.onNativeStatus?.(initialStatus); } catch { /* Diagnostics cannot change ownership. */ }
@@ -4438,6 +4489,7 @@ class LLMEngineService {
     generation,
     toolRequest,
     runOwner,
+    promptTurn,
   }: LlmChatCompletionOptions): Promise<LlamaCompletionResult> {
     this.assertLocalToolRunOwner(runOwner);
     const predictTokens = params?.n_predict === undefined ? 512 : params.n_predict;
@@ -4545,7 +4597,7 @@ class LLMEngineService {
           ? { ...this.configuredSpeculativeDecoding }
           : null;
         const completionStartedAtMs = Date.now();
-        await assertAudioDecoderAdmission(requestMessages, () => {
+        await assertMediaDecoderAdmission(requestMessages, requestMediaPaths, requestMediaPathOccurrenceCount, () => {
           this.assertCompletionNotInterrupted(interruptGeneration);
           this.assertContextStillCurrent(context, contextGeneration);
         });
@@ -4693,19 +4745,20 @@ class LLMEngineService {
           };
           this.updateState(this.state);
           const executeCompletion = async (request: Parameters<typeof runCompletionOnContext>[0]) => {
-            // llama.rn rc.3 queues sample even for prefill and omit token probabilities
-            // from the final result. Both requests need the exclusive completion path.
+            // Keep prefill and probability probes on the exclusive decoder. Neither
+            // must inherit sequence zero from a previously queued answer.
             if (request.params.n_predict === 0 || (request.params.n_probs ?? 0) > 0
               || runOwner || toolRequest || hasToolProtocol(requestMessages)
               || requestMediaInputOccurrenceCount > 0 || activeSpeculativeConfig) {
               // Slot zero overwrites the KV sequence without updating the serial
               // decoder's prefix and checkpoints. Invalidate both before reuse.
-              if (this.queuedPromptCacheActive) {
+              this.promptSession.reset();
+              if (this.queuedPromptCache) {
                 await context.clearCache(true);
                 this.assertContextStillCurrent(context, contextGeneration);
                 this.assertExpectedCompletionModel(expectedModelId);
                 this.assertCompletionNotInterrupted(interruptGeneration);
-                this.queuedPromptCacheActive = false;
+                this.queuedPromptCache = null;
               }
               return runCompletionOnContext(request);
             }
@@ -4717,8 +4770,14 @@ class LLMEngineService {
               this.assertContextStillCurrent(context, contextGeneration);
               this.assertCompletionNotInterrupted(interruptGeneration);
               const id = `chat-${contextGeneration}-${++this.nextParallelRequestId}`;
-              this.queuedPromptCacheActive = true;
-              return await startParallelCompletion({ ...request, context, onToken: data => {
+              this.queuedPromptCache = { threadId: promptTurn?.threadId };
+              const session = this.promptSession.begin(this.activeBackendMode === 'cpu'
+                && context.gpu === false && this.activeGpuLayers === 0 && this.initNParallel === 1
+                && output.mode === 'text'
+                && !requestGeneration.template?.prefillText && !requestGeneration.template?.chatTemplate
+                ? promptTurn : undefined);
+              const nativeParams = session ? { ...request.params, memory_session: session.key } : request.params;
+              const queued = await startParallelCompletion({ ...request, params: nativeParams, context, onToken: data => {
                 if (this.context !== context || this.contextGeneration !== contextGeneration) return;
                 clearTimeout(watchdog);
                 watchdog = setTimeout(() => this.quarantineQueuedCompletion(context), 120_000);
@@ -4728,6 +4787,18 @@ class LLMEngineService {
                 fileIdentity: JSON.stringify(this.loadedArtifactIdentity), contextEpoch: contextGeneration,
                 profileIdentity: auxiliaryLoadProfileIdentity(this.getEffectiveLoadParameters()), outputMode: output.mode,
               } }).promise;
+              // An unload may have started while the native callback was draining.
+              // Preserve its terminal result without publishing stale sequence ownership.
+              if (!session || this.isUnloading || this.context !== context || this.contextGeneration !== contextGeneration
+                || this.completionInterruptGeneration !== interruptGeneration) return queued;
+              this.promptSession.finish(session, queued);
+              if (this.lastGenerationDiagnostics) {
+                const reusedPromptTokens = getReusedPromptTokens(queued);
+                if (reusedPromptTokens !== undefined) {
+                  this.lastGenerationDiagnostics = { ...this.lastGenerationDiagnostics, reusedPromptTokens };
+                }
+              }
+              return queued;
             } finally {
               clearTimeout(watchdog);
               try { await disableParallelContext(context); }
@@ -4808,7 +4879,7 @@ class LLMEngineService {
                 ? probabilities.slice(0, maxProbabilityTokens).map((entry) => ({
                     content: entry.content.slice(0, 256),
                     probs: entry.probs.slice(0, probabilityLimit).map((item) => ({
-                      tok_str: item.tok_str.slice(0, 256), prob: item.prob,
+                      tok_id: item.tok_id, tok_str: item.tok_str.slice(0, 256), prob: item.prob,
                     })),
                   })) : [],
               probabilitiesSummary: probabilityLimit > 0 ? {
@@ -5072,6 +5143,7 @@ class LLMEngineService {
                 && typeof (adapter.scaled ?? 1) === 'number'
                 && Math.fround(adapter.scaled ?? 1) === Math.fround(expected.scaled);
             })) throw new Error('Adapter readback did not match the requested set.');
+          this.promptSession.reset();
           await context.clearCache(true);
         })().catch((error: unknown) => { nativeError = error; });
         const outcome = await this.waitForUnloadPromise(nativeOperation, 30_000);
@@ -5698,10 +5770,12 @@ class LLMEngineService {
       let strictRoleSystemNormalization: StrictRoleSystemNormalization = 'plain';
       const countTokens = async (promptMessages: LlmChatMessage[]) => {
         this.assertContextStillCurrent(context, contextGeneration);
-        await assertAudioDecoderAdmission(promptMessages, () => {
-          cancellation.throwIfCancelled();
-          this.assertContextStillCurrent(context, contextGeneration);
-        });
+        await assertMediaDecoderAdmission(
+          promptMessages, shouldUseMediaPaths ? mediaPaths : [], mediaPathOccurrenceCount, () => {
+            cancellation.throwIfCancelled();
+            this.assertContextStillCurrent(context, contextGeneration);
+          },
+        );
         let formatted: LlamaFormattedChatResult;
         try {
           const prepared = await this.preparedRequestCache.prepare({
@@ -7225,10 +7299,15 @@ class LLMEngineService {
     this.state = {
       ...newState,
       ...(newState.status === EngineStatus.READY && !canPublishReady ? { status: EngineStatus.INITIALIZING } : {}),
+      autotuneOwnerModelId: this.autotuneReserved ? this.state.autotuneOwnerModelId ?? null : undefined,
       auxiliaryOperation: this.auxiliaryOperation !== null,
       auxiliaryRestoreError: this.auxiliaryRestoreError,
       diagnostics: this.buildDiagnosticsSnapshot(),
     };
+    this.notifyStateListeners();
+  }
+
+  private notifyStateListeners(): void {
     this.listeners.forEach((listener) => {
       try {
         listener(this.state);
@@ -7517,6 +7596,25 @@ class LLMEngineService {
         }
       }
 
+      const rejectDecisionOnly = (): never => {
+        // A metadata read or native init can outlive a registry update. Never
+        // attach a negative capability to a replacement file or an unverified download.
+        try {
+          const current = registry.getModel(modelId);
+          const decisionOnly = modelForLora && getNativeDecisionOnlyMarker(modelForLora);
+          if (decisionOnly && current?.localPath === localPath && modelForLora?.localPath === localPath
+            && current.size === fileInfo.size && current.downloadedAt === modelForLora.downloadedAt
+            && getNativeDecisionOnlyMarker(current)?.fileIdentity === decisionOnly.fileIdentity) {
+            registry.updateModel({ ...current, decisionOnly });
+          }
+        } catch (error) {
+          if (process.env.NODE_ENV !== 'test') {
+            console.warn('[LLMEngine] Failed to record model incompatibility', buildSafeErrorLogDetails(error));
+          }
+        }
+        throw new AppError('model_incompatible', 'This model cannot generate text.');
+      };
+      if (getDecisionOnlyGguf(modelInfo)) rejectDecisionOnly();
       const ggufArchitecture = getModelInfoString(modelInfo, 'general.architecture')?.toLowerCase() ?? null;
       const ggufType = getModelInfoString(modelInfo, 'general.type')?.toLowerCase() ?? null;
       if (ggufType === 'mmproj' || ggufArchitecture === 'clip') {
@@ -9580,6 +9678,9 @@ class LLMEngineService {
       if (!this.context) {
         throw lastBackendInitError ?? new Error('Failed to initialize inference backend');
       }
+      // The native check also covers legacy rank heads without a typed declaration.
+      // Fail outside the backend retry loop so normal cleanup releases this context.
+      if (this.context.model?.decision?.textGeneration === false) rejectDecisionOnly();
 
       // If the user explicitly requested an accelerator but we ended up initializing a CPU profile,
       // reflect that in the effective backend policy so diagnostics/UI make the fallback obvious.
@@ -9823,7 +9924,7 @@ class LLMEngineService {
       }
 
       this.updateState({ ...this.state, status: EngineStatus.READY, loadProgress: 1 });
-      if (!this.auxiliaryOperation) updateSettings({ activeModelId: modelId });
+      if (!this.auxiliaryOperation && !this.autotuneReserved) updateSettings({ activeModelId: modelId });
 
       const modelForThinkingProbe = registry.getModel(modelId);
       if (retryBlockedCapabilityProbes && modelForThinkingProbe?.thinkingCapability === undefined) {
@@ -9908,6 +10009,7 @@ class LLMEngineService {
         this.resetRuntimeTelemetry();
         this.updateState({
           status: EngineStatus.IDLE,
+          blockedLoadModelId: modelId,
           activeModelId: undefined,
           loadProgress: 0,
           lastError: undefined,

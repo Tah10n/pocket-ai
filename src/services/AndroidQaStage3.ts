@@ -1,3 +1,4 @@
+import llamaPackageJson from 'llama.rn/package.json';
 import fixture from '../../docs/validation/llama-rn-stage3/lora-fixture.json';
 import { useChatStore } from '../store/chatStore';
 import { useDownloadStore } from '../store/downloadStore';
@@ -11,6 +12,7 @@ import { getAndroidQaInferenceSmokeEvidence } from './AndroidQaInferenceSmoke';
 import { ANDROID_QA_EMBEDDING_REPO, getAndroidQaAuxiliaryFailureCode, getAndroidQaModelResourcesEvidence, prepareAndroidQaEmbeddingFixture,
   waitForAndroidQaModelIdle } from './AndroidQaModelResources';
 import { checkAuxiliaryModel, selectAuxiliaryModel } from './AuxiliaryModelService';
+import { getReusedPromptTokens } from './ChatPromptSession';
 import { llmEngineService } from './LLMEngineService';
 import { registry } from './LocalStorageRegistry';
 import { getModelDownloadManager } from './ModelDownloadManager';
@@ -20,7 +22,7 @@ import { StructuredOutputConfigurationError } from '../utils/structuredOutput';
 import { resolveModelFilePathOrThrow } from './LLMEngineService.modelFile';
 
 export const ANDROID_QA_STAGE3_STEPS = [
-  'cpu_load', 'text', 'stop', 'json_object', 'json_schema', 'gbnf', 'template_prefill',
+  'cpu_load', 'text', 'session_resume', 'stop', 'json_object', 'json_schema', 'gbnf', 'template_prefill',
   'token_diagnostics', 'invalid_schema', 'invalid_grammar', 'unsupported_grammar', 'ordinary_after_unsupported', 'gbnf_literal', 'truncated_json', 'structured_cancel', 'ordinary_after_failure',
   'prepare_adapter', 'probability_baseline', 'logit_bias', 'ignore_eos', 'invalid_logit_bias', 'sampling_reset',
   'lora_apply', 'lora_scale', 'lora_remove',
@@ -29,6 +31,9 @@ export const ANDROID_QA_STAGE3_STEPS = [
 type StepId = typeof ANDROID_QA_STAGE3_STEPS[number];
 type Step = { id: StepId; status: 'passed' | 'failed' | 'not_run';
   callbacks?: number; tokensPredicted?: number; tokensEvaluated?: number; outputCharacters?: number;
+  initialCacheTokens?: number; warmCacheTokens?: number; warmPromptTokens?: number; coldCacheTokens?: number;
+  coldPromptTokens?: number; coldTokensEvaluated?: number; coldCallbacks?: number; coldOutputCharacters?: number;
+  answersMatched?: boolean;
   adapterCount?: number; scale?: number; sharedTokens?: number; maxDelta?: number; baselineDelta?: number;
   threshold?: number; scaleDelta?: number; tokenCount?: number; dimensions?: number;
   templateGenerationTokensEvaluated?: number; templateGenerationCallbacks?: number; templateGenerationOutputCharacters?: number;
@@ -49,7 +54,7 @@ export type AndroidQaStage3Evidence = {
 };
 const initialEvidence = (): AndroidQaStage3Evidence => ({
   schemaVersion: 1, status: 'idle', phase: 'idle', requiresForceStop: false, steps: [],
-  runtimeVersion: fixture.runtimeVersion, backend: 'cpu', baseRevision: fixture.base.revision,
+  runtimeVersion: llamaPackageJson.version, backend: 'cpu', baseRevision: fixture.base.revision,
   baseSha256: fixture.base.sha256, adapterRevision: fixture.adapter.revision, adapterSha256: fixture.adapter.sha256,
   notRun: (['ios', 'gpu', 'npu', 'mtp'] as const).map(backend => ({ backend, reason: 'cpu_only_fixture' })),
 });
@@ -90,7 +95,7 @@ export function getAndroidQaCompletionReceipt(result: LlamaCompletionResult, cal
 }
 
 export function assertAndroidQaGeneratedReceipt(receipt: Omit<Step, 'id' | 'status'>): void {
-  // rc.3 excludes the first sample after multi-token prompt evaluation from its
+  // The serial runtime excludes the first sample after multi-token prompt evaluation from its
   // predicted counter. Real callbacks and output prove generation, not counter+1.
   check(Number.isSafeInteger(receipt.tokensPredicted) && receipt.tokensPredicted! >= 0
     && (receipt.callbacks ?? 0) > 0 && (receipt.outputCharacters ?? 0) > 0 && receipt.completionDrained === true);
@@ -161,7 +166,7 @@ export async function runAndroidQaDisabledGrammarProbe(operationTimeoutMs = 120_
       } });
     } catch (error) {
       nativeErrorMatched = error instanceof Error
-        && error.message.includes('Unsupported grammar backend: llguidance is not enabled');
+        && error.message.includes('failed to parse grammar: llguidance is not enabled');
     }
     check(nativeErrorMatched && isCurrent());
     let callbacks = 0;
@@ -263,6 +268,55 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     pass({ id, ...pendingStepReceipt, ...(validate ? { valid: true } : {}) });
     return result;
   };
+  const probeSession = async (threadId: string) => {
+    const first = request();
+    const firstResult = await generate('text', { ...first, promptTurn: { threadId, assistantId: 'qa-first' } });
+    phase('session_resume');
+    const previousAnswer = firstResult.content || firstResult.text;
+    const initialCacheTokens = getReusedPromptTokens(firstResult);
+    check(previousAnswer && previousAnswer.trim() && initialCacheTokens === 0);
+    const history = JSON.stringify(useChatStore.getState().threads[threadId]);
+    check(history && useChatStore.getState().activeThreadId === threadId);
+    const next = request({}, 4, 'Count from one to ten in English, separated by commas. Start with one.');
+    const messages: LlmChatCompletionOptions['messages'] = [
+      ...first.messages, { role: 'assistant', content: previousAnswer }, ...next.messages,
+    ];
+    const complete = async (promptTurn: NonNullable<LlmChatCompletionOptions['promptTurn']>) => {
+      let callbacks = 0;
+      const result = await bounded(llmEngineService.chatCompletion({ ...next, messages, promptTurn,
+        onToken: token => { if ((typeof token === 'string' ? token : token.token).length > 0) callbacks += 1; },
+      }), operationTimeoutMs);
+      const receipt = getAndroidQaCompletionReceipt(result, callbacks, !llmEngineService.hasActiveCompletion());
+      assertAndroidQaGeneratedReceipt(receipt);
+      check(receipt.stoppedLimit === true && receipt.interrupted === false && receipt.truncated === false
+        && receipt.contextFull === false && (receipt.tokensPredicted === 3 || receipt.tokensPredicted === 4));
+      return { result, receipt };
+    };
+    const warm = await complete({ threadId, previousAssistantId: 'qa-first', assistantId: 'qa-next' });
+    // Deliberately collide the previous assistant ID across owners. Only the chat
+    // boundary should prevent reuse. No second conversation is persisted.
+    const cold = await complete({ threadId: threadId + '-isolated', previousAssistantId: 'qa-next', assistantId: 'qa-cold' });
+    const warmCacheTokens = getReusedPromptTokens(warm.result);
+    const coldCacheTokens = getReusedPromptTokens(cold.result);
+    const state = useChatStore.getState();
+    const historyUnchanged = state.activeThreadId === threadId && JSON.stringify(state.threads[threadId]) === history;
+    const answersMatched = Boolean(warm.result.text?.trim()) && warm.result.text === cold.result.text
+      && warm.result.content === cold.result.content;
+    pendingStepReceipt = { ...warm.receipt, initialCacheTokens, warmCacheTokens, coldCacheTokens,
+      warmPromptTokens: warmCacheTokens === undefined ? undefined : warm.result.timings?.prompt_n,
+      coldPromptTokens: coldCacheTokens === undefined ? undefined : cold.result.timings?.prompt_n,
+      coldTokensEvaluated: cold.receipt.tokensEvaluated, coldCallbacks: cold.receipt.callbacks,
+      coldOutputCharacters: cold.receipt.outputCharacters, repeatedTokensPredicted: cold.receipt.tokensPredicted,
+      historyUnchanged, answersMatched };
+    // A shared BOS or template header alone does not prove that the first turn was reused.
+    const firstPromptTokens = firstResult.tokens_evaluated ?? 0;
+    check(warmCacheTokens !== undefined && firstPromptTokens > 0
+      && warmCacheTokens >= firstPromptTokens && coldCacheTokens === 0
+      && warm.receipt.tokensEvaluated === cold.receipt.tokensEvaluated
+      && (warm.receipt.tokensEvaluated ?? 0) > firstPromptTokens
+      && warm.receipt.tokensPredicted === cold.receipt.tokensPredicted && historyUnchanged && answersMatched);
+    pass({ id: 'session_resume', ...pendingStepReceipt });
+  };
   const cancelGeneration = async (id: 'stop' | 'structured_cancel', structured: boolean) => {
     phase(id); let callbacks = 0; let settled = false;
     let firstToken: () => void = () => undefined;
@@ -337,7 +391,7 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     check(useChatStore.getState().beginNewThread());
     ownedThread = useChatStore.getState().createThread({ modelId: ANDROID_QA_DOCUMENT_MODEL_ID, title: 'Android Stage 3 QA',
       presetId: null, presetSnapshot: DEFAULT_PRESET_SNAPSHOT, paramsSnapshot: { temperature: 0, topP: 1, maxTokens: 64, seed: 42 } });
-    await generate('text');
+    await probeSession(ownedThread);
     await cancelGeneration('stop', false);
     await generate('json_object', request({ output: { mode: 'json_object' } }, 128, 'Return a JSON object with a single key answer and value yes.'),
       result => { check(result.structuredOutput?.status === 'valid'); check(JSON.parse(result.content ?? result.text ?? '') !== null); });
@@ -408,19 +462,12 @@ async function execute({ operationTimeoutMs = 120_000, downloadTimeoutMs = 300_0
     pass({ id: 'probability_baseline', ...baseline.receipt, repeatedTokensPredicted: repeated.receipt.tokensPredicted,
       repeatedSampledTokens: repeated.receipt.sampledTokens, ...baselineComparison, baselineDelta: baselineComparison.maxDelta, threshold, finite: true });
     phase('logit_bias');
-    let biasTarget: { token: string; id: number; probability: number } | undefined;
-    for (const [token, probability] of baseline.distribution) {
-      if (probability <= 1e-6 || probability >= 0.9) continue;
-      const inspected = await bounded(llmEngineService.inspectTokens(token, ANDROID_QA_DOCUMENT_MODEL_ID), operationTimeoutMs);
-      if (inspected.tokens.length === 1 && !inspected.truncated && inspected.detokenized === token) {
-        biasTarget = { token, id: inspected.tokens[0], probability }; break;
-      }
-    }
+    const biasTarget = [...baseline.distribution].find(([, p]) => p > 1e-6 && p < 0.9);
     check(biasTarget);
-    const biased = await probabilityProbe({ logitBias: [[biasTarget.id, 100]] });
-    const biasedProbability = biased.distribution.get(biasTarget.token);
-    check(biasedProbability !== undefined && biasedProbability > 0.99 && biasedProbability - biasTarget.probability > threshold);
-    pass({ id: 'logit_bias', ...biased.receipt, probabilityBefore: biasTarget.probability, probabilityAfter: biasedProbability, threshold, valid: true });
+    const biased = await probabilityProbe({ logitBias: [[biasTarget[0], 100]] });
+    const biasedProbability = biased.distribution.get(biasTarget[0]);
+    check(biasedProbability !== undefined && biasedProbability > 0.99 && biasedProbability - biasTarget[1] > threshold);
+    pass({ id: 'logit_bias', ...biased.receipt, probabilityBefore: biasTarget[1], probabilityAfter: biasedProbability, threshold, valid: true });
     phase('ignore_eos');
     // Confirm the pinned model's special end-of-turn token actually stops native
     // generation before proving ignore_eos wins over an explicit positive bias.

@@ -400,6 +400,82 @@ describe('LLMEngineService Stability', () => {
         expect(() => llmEngineService.assertModelResourcesIdle()).toThrow();
     });
 
+    it('holds the chat owner across autotune candidate loads and publishes release exactly once', async () => {
+        await llmEngineService.load(mockModel.id);
+        const candidate = 'repo/candidate';
+        (registry.getModel as jest.Mock).mockImplementation((id: string) => ({
+            id, localPath: id === candidate ? 'candidate.gguf' : 'model.gguf', lifecycleStatus: 'downloaded',
+        }));
+        (updateSettings as jest.Mock).mockClear();
+        const owners: (string | null | undefined)[] = [];
+        const unsubscribe = llmEngineService.subscribe(state => { owners.push(state.autotuneOwnerModelId); });
+        const release = llmEngineService.reserveAutotuneContext();
+        try {
+            expect(owners).toEqual([undefined, mockModel.id]);
+            await llmEngineService.unload();
+            expect(llmEngineService.getState().activeModelId).toBeUndefined();
+            await llmEngineService.load(candidate);
+            expect(llmEngineService.getState().activeModelId).toBe(candidate);
+            await llmEngineService.unload();
+            await llmEngineService.load(mockModel.id);
+            expect(owners.slice(1).every(owner => owner === mockModel.id)).toBe(true);
+            const beforeRelease = owners.length;
+            release();
+            release();
+            expect(owners).toHaveLength(beforeRelease + 1);
+            expect(updateSettings).not.toHaveBeenCalledWith(expect.objectContaining({ activeModelId: expect.anything() }));
+            expect(updateSettings).not.toHaveBeenCalledWith(expect.objectContaining({ activeModelId: null }));
+            expect(llmEngineService.getState().autotuneOwnerModelId).toBeUndefined();
+            expect(llmEngineService.getState().activeModelId).toBe(mockModel.id);
+        } finally {
+            unsubscribe();
+            release();
+            await llmEngineService.unload();
+        }
+    });
+
+    it('keeps the original selection when autotune cannot reload the previous model', async () => {
+        await llmEngineService.load(mockModel.id);
+        (updateSettings as jest.Mock).mockClear();
+        const release = llmEngineService.reserveAutotuneContext();
+        try {
+            await llmEngineService.unload();
+            (registry.getModel as jest.Mock).mockReturnValue(undefined);
+            await expect(llmEngineService.load(mockModel.id)).rejects.toThrow();
+        } finally {
+            release();
+        }
+        expect(llmEngineService.getState().autotuneOwnerModelId).toBeUndefined();
+        expect(llmEngineService.getState().activeModelId).toBeUndefined();
+        expect(updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('clears a no-model reservation after an error without allowing stale release to break the next run', () => {
+        const unsubscribe = llmEngineService.subscribe(state => {
+            if (state.autotuneOwnerModelId !== undefined) throw new Error('failed observer');
+        });
+        try {
+            const first = llmEngineService.reserveAutotuneContext();
+            try {
+                expect(llmEngineService.getState().autotuneOwnerModelId).toBeNull();
+                expect(() => llmEngineService.reserveAutotuneContext()).toThrow();
+            } finally {
+                first();
+            }
+            const second = llmEngineService.reserveAutotuneContext();
+            try {
+                first();
+                expect(llmEngineService.getState().autotuneOwnerModelId).toBeNull();
+                expect(() => llmEngineService.reserveAutotuneContext()).toThrow();
+            } finally {
+                second();
+            }
+            expect(llmEngineService.getState().autotuneOwnerModelId).toBeUndefined();
+        } finally {
+            unsubscribe();
+        }
+    });
+
     it('excludes auxiliary loads and file deletion throughout autotune gaps then resumes after lease release', async () => {
         const release = llmEngineService.reserveAutotuneContext();
         expect(() => llmEngineService.reserveAutotuneContext()).toThrow();

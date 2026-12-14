@@ -16,6 +16,7 @@ import { confirmModelDownloadNetwork } from '../utils/modelDownloadFlow';
 import { getModelFileIdentity, getModelRoleEvidence } from '../utils/modelRoles';
 import { useModelDownload } from './useModelDownload';
 import { useModelRegistryRevision } from './useModelRegistryRevision';
+import { isInstalledSearchModel } from './useChatSearchSetup';
 
 function selectionKey(role: AuxiliaryModelRole) {
   const binding = getSettings().auxiliaryModels?.[role];
@@ -63,24 +64,26 @@ export function useFeatureModels(feature: ModelFeature) {
   };
   const current = (role: AuxiliaryModelRole) => focused.current && selectionKey(role) === selectionKeys[role];
 
-  function choose(role: AuxiliaryModelRole, option?: FeatureModelOption) {
+  function choose(role: AuxiliaryModelRole, option?: FeatureModelOption): boolean {
     try {
-      if (busy || !current(role)) return;
+      if (busy || !current(role)) return false;
       if (!option) {
         selectAuxiliaryModel(role, null);
-        return;
+        return true;
       }
       const model = option.installed;
-      if (!option.complete || option.needsCheck || !model || option.role !== role) return;
+      if (!option.complete || option.needsCheck || !model || option.role !== role) return false;
       const live = registry.getModel(model.id);
-      if (!live || live.localPath !== model.localPath || getModelFileIdentity(live) !== getModelFileIdentity(model)) {
+      if (!live || live.localPath !== model.localPath || getModelFileIdentity(live) !== getModelFileIdentity(model)
+        || (role !== 'tts' && !isInstalledSearchModel(role, live))) {
         reportFailure();
-        return;
+        return false;
       }
       // Older files may predate role metadata. Only a matching pinned profile can supply it here.
       selectAuxiliaryModel(role, getModelRoleEvidence(live).some(entry => entry.role === role)
         ? live : { ...live, roleEvidence: option.source.roleEvidence });
-    } catch { reportFailure(); }
+      return true;
+    } catch { reportFailure(); return false; }
   }
 
   function download(option: FeatureModelOption) {

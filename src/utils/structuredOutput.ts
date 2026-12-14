@@ -138,8 +138,8 @@ function matchesSchema(value: JsonValue, schema: Schema): boolean {
 }
 
 /**
- * Deliberately restricted Draft 7 subset, checked against rc.3's
- * cpp/common/json-schema-to-grammar.cpp. No generated code or external resolver.
+ * Restricted Draft 7 subset for the pinned vendor/llama.cpp/common/
+ * json-schema.cpp and json-schema-to-grammar.cpp. No external resolver.
  * Reject constraints that the converter ignores/weakens (e.g. number bounds,
  * patterns, oneOf exclusivity, allOf intersections), rather than claiming support.
  */
@@ -222,7 +222,7 @@ export function parseStructuredOutputSchema(source: string): Schema {
           || new Set(value.required).size !== value.required.length) fail('shape');
         result.required = [...value.required];
       }
-      // rc.3 defaults missing additionalProperties to false in object grammar.
+      // The native parser closes an object with properties unless extras are explicitly allowed.
       // Make standard JSON Schema's true default explicit on the native side.
       result.additionalProperties = value.additionalProperties === undefined ? true
         : typeof value.additionalProperties === 'boolean' ? value.additionalProperties
@@ -254,8 +254,8 @@ export function parseStructuredOutputSchema(source: string): Schema {
     const upper = typeof value.maximum === 'number' ? value.maximum
       : typeof value.exclusiveMaximum === 'number' ? value.exclusiveMaximum - 1 : undefined;
     if (lower !== undefined && upper !== undefined && lower > upper) fail('shape');
-    // rc.3 treats an entirely empty schema as object; a harmless description
-    // chooses its generic JSON value rule, preserving {} semantics instead.
+    // Keep unconstrained schemas non-empty across the JS bridge. The native
+    // parser ignores descriptions when choosing the generic JSON value rule.
     if (Object.keys(result).length === 0) result.description = '';
     return result;
   };

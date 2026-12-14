@@ -1,5 +1,7 @@
 import { createMaterialEnvironment } from '../../src/design-system/materials/environment';
 import {
+  canScrollUnderCatalogControls,
+  canScrollUnderTabBar,
   resolveMaterialRecipe,
   themeNeedsAndroidTargetBlur,
   themeUsesAndroidLiquidGlass,
@@ -7,6 +9,23 @@ import {
 import { resolveTheme } from '../../src/design-system/themes/resolver';
 import { withMaterialPaintOpacity } from '../../src/design-system/materials/style';
 import { compositePaint, contrastRatio } from '../../testUtils/contrast';
+
+it('keeps the catalog readable when only a tint or a self-referential Android blur is possible', () => {
+  const materials = resolveTheme('glass', 'dark').materials;
+  const active = createMaterialEnvironment('android', {
+    androidSdkVersion: 33, androidLiquidGlassAvailable: true,
+    androidTargetBlurSupported: true, transparencyState: 'allowed',
+  });
+  expect(canScrollUnderTabBar(materials, active)).toBe(true);
+  expect(canScrollUnderTabBar(materials, { ...active, androidSdkVersion: 31 })).toBe(true);
+  expect(canScrollUnderTabBar(materials, { ...active, transparencyState: 'reduced' })).toBe(false);
+  expect(canScrollUnderTabBar(materials, { ...active, androidSdkVersion: 30 })).toBe(false);
+  expect(canScrollUnderCatalogControls(materials, active)).toBe(true);
+  expect(canScrollUnderCatalogControls(resolveTheme('default', 'dark').materials, active)).toBe(false);
+  expect(canScrollUnderCatalogControls(materials, { ...active, androidSdkVersion: 31 })).toBe(false);
+  expect(canScrollUnderCatalogControls(materials, { ...active, androidLiquidGlassAvailable: false })).toBe(false);
+  expect(canScrollUnderCatalogControls(materials, { ...active, transparencyState: 'reduced' })).toBe(false);
+});
 
 const iosNativeEnvironment = createMaterialEnvironment('ios', {
   blurViewAvailable: true,
@@ -280,31 +299,36 @@ describe('material resolver', () => {
     },
   );
 
-  it.each([
-    ['light', { color: '#f8fafc', opacity: 0.24 }, null],
-    ['dark', { color: '#060b14', opacity: 0.24 }, { color: '#f4f7fb', opacity: 0.22 }],
-  ] as const)(
-    'preserves the legacy %s dense tab bar fallback paints',
-    (mode, fill, tint) => {
+  it.each(['light', 'dark'] as const)(
+    'keeps %s floating chrome readable without a working blur target',
+    (mode) => {
       const theme = resolveTheme('glass', mode);
-      const recipe = resolveMaterialRecipe(
-        theme.materials,
-        { role: 'chrome', variant: 'tabBar' },
-        createMaterialEnvironment('android', {
-          androidSdkVersion: 31,
-          androidTargetBlurSupported: false,
-          transparencyState: 'allowed',
-        }),
-      );
-
-      expect(recipe).toMatchObject({
-        renderer: 'tinted',
-        fill,
-        tint,
-        contrastFilm: null,
-        rim: { opacity: 0, width: 0 },
-        shadow: { opacity: 0, elevation: 0 },
-      });
+      for (const variant of ['tabBar', 'header', 'composer', 'sheet'] as const) {
+        const request = { role: 'chrome', variant } as const;
+        const pending = createMaterialEnvironment('android', { androidSdkVersion: 35, transparencyState: 'unknown' });
+        const unavailable = createMaterialEnvironment('android', {
+          androidSdkVersion: 31, androidTargetBlurSupported: false, transparencyState: 'allowed',
+        });
+        const reduced = createMaterialEnvironment('ios', { transparencyState: 'reduced' });
+        for (const environment of [pending, unavailable, reduced]) {
+          const recipe = resolveMaterialRecipe(theme.materials, request, environment);
+          const background = withMaterialPaintOpacity(recipe.fill.color, recipe.fill.opacity);
+          expect(recipe).toMatchObject({ renderer: 'tinted', tint: null, contrastFilm: null });
+          expect(compositePaint(background, '#ffffff')).toEqual(compositePaint(background, '#000000'));
+          const labels = variant === 'tabBar'
+            ? [theme.colors.tabBarActive, theme.colors.tabBarInactive]
+            : [theme.colors.text];
+          for (const label of labels) expect(contrastRatio(label, compositePaint(background, '#ffffff'))).toBeGreaterThanOrEqual(4.5);
+        }
+        const native = resolveMaterialRecipe(theme.materials, request, createMaterialEnvironment('android', {
+          androidSdkVersion: 35, androidLiquidGlassAvailable: true, transparencyState: 'allowed',
+        }));
+        expect(native.renderer).toBe('android-liquid-glass');
+        if (native.renderer === 'android-liquid-glass') {
+          expect(native.androidGlass.fallbackFill)
+            .toEqual(resolveMaterialRecipe(theme.materials, request, unavailable).fill);
+        }
+      }
     },
   );
 

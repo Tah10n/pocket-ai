@@ -10,6 +10,10 @@ import { ScreenSegmentedControl } from './ScreenShell';
 import { Surface } from '@/design-system/materials/Surface';
 import type { DocumentIndexCacheFailure, DocumentRetrievalIssue, DocumentRetrievalSettings } from '@/types/documentRetrieval';
 import type { ActualDocumentRetrievalMode } from '@/services/DocumentRetrievalService';
+import { getRetrievalModelMetadata, VERIFIED_RETRIEVAL_PROFILES } from '@/services/DocumentRetrievalProfiles';
+
+const embeddingProfile = VERIFIED_RETRIEVAL_PROFILES.find(profile => profile.role === 'embedding');
+const searchModel = embeddingProfile && getRetrievalModelMetadata(embeddingProfile);
 
 export interface DocumentPreparationCardItem {
   attachmentId: string;
@@ -97,6 +101,10 @@ export function ChatDocumentRetrievalControl({ settings, onChange, disabled = fa
   const requestedMode: ActualDocumentRetrievalMode = settings.rerank ? `${settings.mode}+rerank` : settings.mode;
   const preparingDocument = documents.find(document => document.status === 'preparing');
   if (toolbarExpanded === false && !preparingDocument && !actualMode && !cacheFailures?.length) return null;
+  const setup = !embeddingModelName && searchModel?.size
+    ? `${searchModel.name} · ${t('featureModels.size', { mib: Math.round(searchModel.size / (1024 * 1024)) })}`
+    : undefined;
+  const manageLabel = t(setup ? 'chat.retrieval.setupSearch' : 'chat.retrieval.manageModels');
   return (
     <Surface material={{ role: 'content', variant: 'raised' }} className="mx-3 mb-1 px-3"
       testID="chat-document-retrieval-control">
@@ -132,6 +140,17 @@ export function ChatDocumentRetrievalControl({ settings, onChange, disabled = fa
       {expanded ? <ScrollView className="max-h-80" nestedScrollEnabled keyboardShouldPersistTaps="handled"
         testID="chat-retrieval-details">
         <Box className="gap-2 pb-3">
+          {onManageModels ? (
+            <Pressable testID="chat-retrieval-manage-models" className="min-h-14 flex-row items-center gap-2"
+              accessibilityRole="button" accessibilityLabel={setup ? `${manageLabel}. ${setup}` : manageLabel}
+              accessibilityState={{ disabled }} disabled={disabled} onPress={onManageModels}>
+              <Box className="min-w-0 flex-1">
+                <Text colorRole={disabled ? 'tertiary' : 'accent'} textRole="action">{manageLabel}</Text>
+                {setup ? <Text testID="chat-retrieval-setup-file" colorRole="secondary" textRole="caption">{setup}</Text> : null}
+              </Box>
+              <MaterialSymbols name="chevron-right" colorRole={disabled ? 'tertiary' : 'accent'} />
+            </Pressable>
+          ) : null}
           <Text colorRole="secondary" textRole="caption">{t('chat.retrieval.description')}</Text>
           <ScreenSegmentedControl activeKey={settings.mode} disabled={disabled} density="compact" itemClassName="min-h-14"
             options={(['lexical', 'hybrid'] as const).map(mode => ({ key: mode, label: t(`chat.retrieval.modes.${mode}`),
@@ -145,22 +164,12 @@ export function ChatDocumentRetrievalControl({ settings, onChange, disabled = fa
               {t('chat.retrieval.rerank')} · {t(settings.rerank ? 'chat.tools.on' : 'chat.tools.off')}
             </Text>
           </Pressable>
-          {onManageModels ? (
-            <Pressable testID="chat-retrieval-manage-models" className="min-h-14 flex-row items-center gap-2"
-              accessibilityRole="button" accessibilityLabel={t('chat.retrieval.manageModels')}
-              accessibilityState={{ disabled }} disabled={disabled} onPress={onManageModels}>
-              <Text className="min-w-0 flex-1" colorRole={disabled ? 'tertiary' : 'accent'} textRole="action">
-                {t('chat.retrieval.manageModels')}
-              </Text>
-              <MaterialSymbols name="chevron-right" colorRole={disabled ? 'tertiary' : 'accent'} />
-            </Pressable>
-          ) : null}
-          <Text colorRole="secondary" textRole="caption" testID="chat-retrieval-embedding-model">
+          {embeddingModelName || settings.mode === 'hybrid' ? <Text colorRole="secondary" textRole="caption" testID="chat-retrieval-embedding-model">
             {t('chat.retrieval.embeddingModel', { name: embeddingModelName ?? t('chat.retrieval.modelNotSelected') })}
-          </Text>
-          <Text colorRole="secondary" textRole="caption" testID="chat-retrieval-reranker-model">
+          </Text> : null}
+          {rerankerModelName || settings.rerank ? <Text colorRole="secondary" textRole="caption" testID="chat-retrieval-reranker-model">
             {t('chat.retrieval.rerankerModel', { name: rerankerModelName ?? t('chat.retrieval.modelNotSelected') })}
-          </Text>
+          </Text> : null}
           <Text colorRole="secondary" textRole="caption">{t('chat.retrieval.preparationDescription')}</Text>
           {documents.map(document => <DocumentPreparationCard key={document.attachmentId} document={document}
             disabled={disabled || settings.mode !== 'hybrid' || !embeddingModelName}

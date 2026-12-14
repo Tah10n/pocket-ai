@@ -144,6 +144,9 @@ describe('SearchHeader', () => {
       embedded: true,
       variant: 'composer',
     }));
+    expect(screen.getByTestId('models-search-glass').props.className.split(' ')).toContain('min-h-12');
+    expect(screen.getByTestId('models-tabs-glass').props.className.split(' ')).toContain('min-h-10');
+    expect(screen.getByTestId('models-tab-control').props.className.split(' ')).not.toContain('h-full');
     expect(screen.getByTestId('models-tabs-glass').props.androidBlurTargetRef)
       .toBe(androidContentBlurTargetRef);
     expect(screen.getByTestId('models-tab-control').props).toEqual(expect.objectContaining({
@@ -157,6 +160,10 @@ describe('SearchHeader', () => {
       nativeEvent: { layout: { height: 94 } },
     });
     expect(onControlsContentOffsetChange).toHaveBeenCalledWith(152);
+    fireEvent(screen.getByTestId('models-catalog-controls-base'), 'layout', {
+      nativeEvent: { layout: { height: 112 } },
+    });
+    expect(onControlsContentOffsetChange).toHaveBeenLastCalledWith(170);
   });
 
   it('keeps the catalog inset fixed when a filter popover expands the floating controls', () => {

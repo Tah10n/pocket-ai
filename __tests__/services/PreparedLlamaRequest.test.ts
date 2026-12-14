@@ -5,7 +5,7 @@ import { freezeGenerationParameters } from '../../src/utils/generationControls';
 function setup() {
   const getFormattedChat = jest.fn().mockResolvedValue({
     type: 'jinja', prompt: '<bos>user<assistant>', additional_stops: ['  END  '], has_media: false,
-    grammar: 'template grammar', grammar_lazy: true, grammar_triggers: [{ type: 0, value: 'x', token: 1 }],
+    grammar: 'template grammar', grammar_from_chat_template: true, grammar_lazy: true, grammar_triggers: [{ type: 0, value: 'x', token: 1 }],
     preserved_tokens: ['keep'], chat_format: 1, chat_parser: 'parser', generation_prompt: '<assistant>',
     thinking_start_tag: '<think>', thinking_end_tag: '</think>', thinking_forced_open: false,
   });
@@ -22,6 +22,27 @@ function setup() {
 }
 
 describe('one prepared llama request for counting and completion', () => {
+  it('does not republish an old format after clearing and reopening the same context', async () => {
+    const { cache, getFormattedChat, request } = setup();
+    let finish!: () => void;
+    getFormattedChat.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ type: 'jinja', prompt: 'old' });
+    }));
+    const pending = cache.prepare(request);
+    cache.clear();
+    const fresh = await cache.prepare(request);
+    finish();
+    expect((await pending).completion.prompt).toBe('old');
+    expect(await cache.prepare(request)).toBe(fresh);
+    expect(getFormattedChat).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves the source of an unmodified template grammar', async () => {
+    const { cache, request } = setup();
+    expect((await cache.prepare(request)).completion).toMatchObject({
+      grammar: 'template grammar', grammar_from_chat_template: true,
+    });
+  });
   it.each([
     { now: 0 }, { kwargs: { value: false } }, { addGenerationPrompt: false },
     { forcePureContent: true }, { chatTemplate: '{{ custom }}', jinja: true },
@@ -80,7 +101,7 @@ describe('one prepared llama request for counting and completion', () => {
     const { cache, request } = setup();
     const grammar = 'root ::= "ok"\n';
     const prepared = await cache.prepare({ ...request, generation: freezeGenerationParameters({ output: { mode: 'gbnf', grammar } }, 1) });
-    expect(prepared.completion).toMatchObject({ grammar, grammar_lazy: false, grammar_triggers: [], preserved_tokens: [],
+    expect(prepared.completion).toMatchObject({ grammar, grammar_from_chat_template: false, grammar_lazy: false, grammar_triggers: [], preserved_tokens: [],
       chat_parser: '', chat_format: 0, generation_prompt: '', prefill_text: '', thinking_forced_open: false });
     expect(prepared.formatted.chat_parser).toBe('parser');
   });
@@ -105,7 +126,7 @@ describe('one prepared llama request for counting and completion', () => {
     const { cache, getFormattedChat, request } = setup();
     const prepared = await cache.prepare({ ...request, enableThinking: true, reasoningFormat: 'auto',
       generation: freezeGenerationParameters({ output: { mode: 'json_schema', schema: '{"type":"boolean"}' } }, 1) });
-    expect(prepared.completion).toMatchObject({ grammar: '', json_schema: '{"type":"boolean"}', grammar_lazy: false, enable_thinking: false, reasoning_format: 'none',
+    expect(prepared.completion).toMatchObject({ grammar: '', json_schema: '{"type":"boolean"}', grammar_from_chat_template: false, grammar_lazy: false, enable_thinking: false, reasoning_format: 'none',
       generation_prompt: '', prefill_text: '', chat_parser: '', chat_format: 0, thinking_start_tag: '', thinking_end_tag: '' });
     expect(prepared.formatted).toMatchObject({ generation_prompt: '<assistant>', chat_parser: 'parser', thinking_start_tag: '<think>' });
     expect(getFormattedChat.mock.calls[0][2]).toMatchObject({ enable_thinking: false, reasoning_format: 'none', response_format: { type: 'json_schema' } });

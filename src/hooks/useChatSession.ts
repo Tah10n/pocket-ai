@@ -1,4 +1,5 @@
 import { createLocalToolRequest, runLocalToolCompletion, type LocalToolCompletionResult } from '../services/LocalToolRun';
+import { getChatPromptTurn } from '../services/ChatPromptSession';
 import type { LlamaCompletionResult } from '../services/LlamaRuntimeAdapter';
 import { hasToolProtocol } from '../services/LocalToolRequest';
 import { sanitizeLocalToolSettings, sanitizeLocalToolRun, type LocalToolRun, type LocalToolSettings } from '../types/localTools';
@@ -122,7 +123,6 @@ import { sanitizeMultimodalFailureReason } from '../utils/multimodalFailureReaso
 import {
   MAX_CHAT_IMAGE_ATTACHMENTS,
   MAX_CHAT_IMAGE_ATTACHMENT_BYTES,
-  getChatImageAttachmentMediaPaths,
   getSendableDraftImageAttachments,
   normalizeChatAttachmentLocalUri,
   resolveSupportedChatImageExtensionFromMimeType,
@@ -130,6 +130,9 @@ import {
   validateChatImageAttachmentLimit,
   validateChatImageAttachmentBounds,
 } from '../utils/chatImageAttachments';
+import { getChatVisionAttachmentMediaPaths, isPreparedVideoAttachment } from '../utils/chatVideoAttachments';
+import { isVideoMediaPath } from '../utils/videoClip';
+import { isVideoPreparationAvailable } from '../services/VideoPreparationService';
 import {
   getSendableDraftDocumentAttachments,
   getSendableDraftMediaAttachments,
@@ -644,7 +647,8 @@ function resolveReadyMediaAttachmentDrafts({
 
   const audioCount = nonFailedDrafts.filter((draft) => draft.kind === 'audio').length;
   const audioLimit = validateChatMediaAttachmentLimit('audio', 0, audioCount);
-  if (!audioLimit.ok) {
+  const videoCount = nonFailedDrafts.filter((draft) => draft.kind === 'video').length;
+  if (!audioLimit.ok || !validateChatMediaAttachmentLimit('video', 0, videoCount).ok || (videoCount && audioCount)) {
     throw new AppError('chat_attachment_limit_exceeded', 'Too many media attachments.');
   }
 
@@ -654,6 +658,10 @@ function resolveReadyMediaAttachmentDrafts({
     || sendableDrafts.some((draft) => draft.copyStatus !== 'copied')
   ) {
     throw new AppError('chat_attachment_not_ready', 'Media attachments are not ready to send.');
+  }
+
+  if (videoCount && (!isVideoPreparationAvailable() || !isVisionReady(readiness, expectedModelId))) {
+    throw new AppError('multimodal_not_ready', 'A ready vision model is required for video.');
   }
 
   if (sendableDrafts.some((draft) => draft.kind === 'audio')) {
@@ -1326,7 +1334,7 @@ function assertActiveMultimodalReadyForAttachmentMediaPaths({
   });
 }
 
-function getDraftImageAttachmentMediaPaths(drafts: readonly AttachmentDraft[]): string[] {
+function getDraftImageAttachmentMediaPaths(drafts: readonly Pick<AttachmentDraft, 'localUri'>[]): string[] {
   return Array.from(new Set(drafts
     .map((draft) => normalizeChatAttachmentLocalUri(draft.localUri))
     .filter((localUri): localUri is string => localUri !== null)
@@ -1777,6 +1785,8 @@ function shouldRetainAttachmentForInference(
     case 'image':
       return isVisionReady(readiness, expectedModelId);
     case 'video':
+      return isVisionReady(readiness, expectedModelId)
+        && isPreparedVideoAttachment(attachment) && isVideoPreparationAvailable();
     default:
       return false;
   }
@@ -1824,7 +1834,7 @@ function resolveLlmMessageSupportedInferenceContent(
   const retainedAttachments = attachments.filter((attachment) => (
     shouldRetainAttachmentForInference(attachment, readiness, expectedModelId)
   ));
-  const mediaPaths = getChatImageAttachmentMediaPaths(retainedAttachments);
+  const mediaPaths = getChatVisionAttachmentMediaPaths(retainedAttachments);
   const contentParts = resolveLlmContentPartsForResolvedAttachments(message, attachments, retainedAttachments);
   const {
     attachments: _attachments,
@@ -1857,12 +1867,12 @@ function getLlmInferenceMessageMediaPaths(message: LlmChatMessage): string[] {
     ...(message.contentParts
       ?.filter((part) => part.type === 'image_url')
       .map((part) => part.image_url.url) ?? []),
-    ...getChatImageAttachmentMediaPaths(message.attachments),
+    ...getChatVisionAttachmentMediaPaths(message.attachments),
   ]);
 }
 
 function getInferenceImageAttachmentCount(attachments: ChatMessage['attachments'] | undefined): number {
-  return getChatImageAttachmentMediaPaths(attachments).length;
+  return getChatVisionAttachmentMediaPaths(attachments).length;
 }
 
 function getLlmInferenceMessagesMediaPaths(messages: readonly LlmChatMessage[]): string[] {
@@ -2131,11 +2141,12 @@ async function assertUserMessageAttachmentsReadyForRegeneration(
 
   const unsupportedVideoCount = message.attachments?.filter((attachment) => (
     isGenericChatAttachment(attachment) && attachment.kind === 'video'
+    && (!isPreparedVideoAttachment(attachment) || !isVideoPreparationAvailable())
   )).length ?? 0;
   if (unsupportedVideoCount > 0) {
     throw new AppError(
       'chat_attachment_unsupported_type',
-      'Video attachments cannot be regenerated because video input is disabled.',
+      'The saved video is not a supported private clip.',
       { details: { attachmentKind: 'video', attachmentCount: unsupportedVideoCount } },
     );
   }
@@ -2143,7 +2154,7 @@ async function assertUserMessageAttachmentsReadyForRegeneration(
   assertMultimodalReadyForInferenceAttachments([message], readiness, expectedModelId);
   assertAudioReadyForInferenceAttachments([message], readiness, expectedModelId);
   const attachments = message.attachments ?? [];
-  const mediaPaths = getChatImageAttachmentMediaPaths(attachments);
+  const mediaPaths = getChatVisionAttachmentMediaPaths(attachments);
   if (mediaPaths.length === 0) {
     await assertMessageAttachmentFilesExist(message, resolveAttachmentFile);
     return readiness;
@@ -2227,7 +2238,7 @@ async function resolveLlmMessageAttachmentsForInference(
     return message;
   }
 
-  const mediaPaths = getChatImageAttachmentMediaPaths(nextAttachments);
+  const mediaPaths = getChatVisionAttachmentMediaPaths(nextAttachments);
 
   return {
     ...message,
@@ -2255,7 +2266,7 @@ function hasLlmMessageInferenceContent(message: LlmChatMessage): boolean {
     || getLlmInferenceMessageContentPartTextCount(message) > 0
     || (message.mediaPaths?.length ?? 0) > 0
     || getLlmInferenceMessageContentPartMediaCount(message) > 0
-    || getChatImageAttachmentMediaPaths(message.attachments).length > 0;
+    || getChatVisionAttachmentMediaPaths(message.attachments).length > 0;
 }
 
 function filterEmptyLlmInferenceMessages(messages: readonly LlmChatMessage[]): LlmChatMessage[] {
@@ -2416,7 +2427,7 @@ function withConstrainedInferenceAttachments<T extends InferenceAttachmentMessag
   message: T,
   attachments: NonNullable<ChatMessage['attachments']> | undefined,
 ): T {
-  const mediaPaths = getChatImageAttachmentMediaPaths(attachments);
+  const mediaPaths = getChatVisionAttachmentMediaPaths(attachments);
   return {
     ...message,
     attachments: attachments && attachments.length > 0 ? attachments : undefined,
@@ -2427,7 +2438,7 @@ function withConstrainedInferenceAttachments<T extends InferenceAttachmentMessag
 function isInferenceImageAttachment(
   attachment: NonNullable<ChatMessage['attachments']>[number],
 ): boolean {
-  return getChatImageAttachmentMediaPaths([attachment]).length > 0;
+  return getChatVisionAttachmentMediaPaths([attachment]).length > 0;
 }
 
 function constrainMessageAttachmentsToRemainingImageSlots(
@@ -2457,8 +2468,10 @@ function constrainMessageAttachmentsToRemainingImageSlots(
       continue;
     }
 
-    if (retainedImageCount < remainingSlots) {
-      retainedImageCount += 1;
+    // One sampled clip occupies the whole visual budget, including earlier turns.
+    const cost = isPreparedVideoAttachment(attachment) ? MAX_CHAT_IMAGE_ATTACHMENTS : 1;
+    if (retainedImageCount + cost <= remainingSlots) {
+      retainedImageCount += cost;
       reversedRetained.push(attachment);
     } else {
       didConstrain = true;
@@ -2746,10 +2759,10 @@ async function prepareRegeneratedDocumentInferenceContent({
   materializedImages: MaterializedDocumentImageDraft[];
   multimodalReadiness?: MultimodalReadinessState;
 }> {
-  const retainedImageMediaPaths = getChatImageAttachmentMediaPaths(retainedAttachments);
+  const retainedImageMediaPaths = getChatVisionAttachmentMediaPaths(retainedAttachments);
   const remainingDocumentImageSlots = Math.max(
     0,
-    MAX_CHAT_IMAGE_ATTACHMENTS - retainedImageMediaPaths.length,
+    retainedImageMediaPaths.some(isVideoMediaPath) ? 0 : MAX_CHAT_IMAGE_ATTACHMENTS - retainedImageMediaPaths.length,
   );
   let effectiveMultimodalReadiness = multimodalReadiness;
   let retainNativeDocumentAssetLeases = false;
@@ -3760,6 +3773,8 @@ export const useChatSession = () => {
         throwIfGenerationStopped();
 
         const mediaPaths = getLlmInferenceMessagesMediaPaths(resolvedWindowMessages);
+        // A clip can expand to several frames. Its true cost depends on the active projector.
+        if (mediaPaths.some(isVideoMediaPath)) return countExactPromptTokens(resolvedWindowMessages, params);
         if (mediaPaths.length > 0) {
           const textOnlyMessages = resolvedWindowMessages.map(omitLlmInferenceAttachments);
           let textOnlyPromptTokens: number;
@@ -3852,6 +3867,7 @@ export const useChatSession = () => {
           messages = await waitForGenerationWork(
             resolvePreparedMessages(getThreadInferenceWindow(thread, windowOptions).messages),
           );
+          if (getLlmInferenceMessagesMediaPaths(messages).some(isVideoMediaPath)) throw appError;
           promptTokens = estimateLlmMessagesTokens(messages);
           promptSafetyMarginTokens = Math.max(
             0,
@@ -4029,6 +4045,8 @@ export const useChatSession = () => {
       generationState.nativeCompletionStarted = true;
       notifyNativeCompletionSettlementChanged();
       const requestOptions: LlmChatCompletionOptions = {
+        ...(!toolRequest && !completionOptions.transientDocumentContentParts?.length
+          ? { promptTurn: getChatPromptTurn(storedThread, assistantMessageId) } : {}),
         messages,
         generation,
         expectedModelId: modelId,
@@ -4432,6 +4450,10 @@ export const useChatSession = () => {
       readiness: options.multimodalReadiness,
       expectedModelId: targetModelId,
     });
+    const videoDrafts = mediaAttachmentDrafts.filter((draft) => draft.kind === 'video');
+    if (videoDrafts.length && (attachmentDrafts.length || documentAttachmentDrafts.length)) {
+      throw new AppError('chat_attachment_limit_exceeded', 'Attach the clip separately.');
+    }
 
     if (
       llmEngineService.hasActiveCompletion()
@@ -4498,7 +4520,7 @@ export const useChatSession = () => {
       await generationWork.waitFor(
         assertMediaDraftAttachmentFilesExist(mediaAttachmentDrafts, attachmentResolution.resolveFile),
       );
-      const imageAttachmentMediaPaths = getDraftImageAttachmentMediaPaths(attachmentDrafts);
+      const imageAttachmentMediaPaths = getDraftImageAttachmentMediaPaths([...attachmentDrafts, ...videoDrafts]);
       let effectiveMultimodalReadiness = imageAttachmentMediaPaths.length > 0
         ? assertActiveMultimodalReadyForAttachmentMediaPaths({
             mediaPaths: imageAttachmentMediaPaths,
@@ -4510,7 +4532,7 @@ export const useChatSession = () => {
       attachmentResolution.updateReadinessIdentity(effectiveMultimodalReadiness, targetModelId);
       const remainingDocumentImageSlots = Math.max(
         0,
-        MAX_CHAT_IMAGE_ATTACHMENTS - imageAttachmentMediaPaths.length,
+        videoDrafts.length ? 0 : MAX_CHAT_IMAGE_ATTACHMENTS - imageAttachmentMediaPaths.length,
       );
       const canMaterializeDocumentAssets = remainingDocumentImageSlots > 0
         && isVisionReady(effectiveMultimodalReadiness, targetModelId);
@@ -5468,12 +5490,12 @@ export const useChatSession = () => {
           ];
           replacementContentParts = regeneratedDocumentSelection.contentParts;
         }
-        const retainedReplacementImagePaths = getChatImageAttachmentMediaPaths(
+        const retainedReplacementImagePaths = getChatVisionAttachmentMediaPaths(
           replacementAttachments ?? [],
         );
         const remainingDocumentImageSlots = Math.max(
           0,
-          MAX_CHAT_IMAGE_ATTACHMENTS - retainedReplacementImagePaths.length,
+          retainedReplacementImagePaths.some(isVideoMediaPath) ? 0 : MAX_CHAT_IMAGE_ATTACHMENTS - retainedReplacementImagePaths.length,
         );
         const cachedSelectedDocuments = projectDocumentContextSelection(
           transientRegenerationDocuments,
@@ -5756,12 +5778,12 @@ export const useChatSession = () => {
           lastUserMessage,
           transientRegenerationAttachmentIds,
         );
-        const retainedImagePaths = getChatImageAttachmentMediaPaths(
+        const retainedImagePaths = getChatVisionAttachmentMediaPaths(
           retainedLastUserMessage.attachments ?? [],
         );
         const remainingDocumentImageSlots = Math.max(
           0,
-          MAX_CHAT_IMAGE_ATTACHMENTS - retainedImagePaths.length,
+          retainedImagePaths.some(isVideoMediaPath) ? 0 : MAX_CHAT_IMAGE_ATTACHMENTS - retainedImagePaths.length,
         );
         if (
           remainingDocumentImageSlots > 0
@@ -5982,6 +6004,9 @@ export const useChatSession = () => {
 
     deleteThreadState(threadId);
     if (thread && !useChatStore.getState().getThread(threadId)) {
+      void llmEngineService.clearLiveChatSession(threadId).catch((error) => {
+        console.warn('[ChatSession] Failed to clear deleted conversation cache', getPrivacySafeErrorLogDetails(error));
+      });
       void documentSessionContextCache.clearThread(threadId);
       void notificationService.dismissInferenceNotificationForThread(threadId);
     }

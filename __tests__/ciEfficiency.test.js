@@ -210,7 +210,7 @@ describe('CI efficiency event and condition matrix', () => {
       'docs/validation/llama-rn-stage7/ui-recommended-voice.png'];
     expect(native(reportCommit)).toBe(false);
     expect(native([...reportCommit, 'modules/pocket-audio-preparation/android/build.gradle', 'package-lock.json'])).toBe(true);
-    for (const path of ['patches/llama-rn-0.13.0-rc.3.js', 'scripts/llama-hexagon-sdk.js',
+    for (const path of ['patches/llama-rn-0.13.0.js', 'scripts/llama-hexagon-sdk.js',
       'scripts/llama-hexagon-sdk-manifest.json', 'scripts/eas-llama-build-setup.js']) {
       expect(native([path])).toBe(true);
     }

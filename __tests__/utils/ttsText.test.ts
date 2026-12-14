@@ -1,4 +1,22 @@
-import { prepareSpeechText, TtsTextError } from '../../src/utils/ttsText';
+import { getTtsTextCompatibility, isTtsTextCompatible, prepareSpeechText, TtsTextError } from '../../src/utils/ttsText';
+
+describe('speech text and voice alphabet', () => {
+  it.each([['Привет, мир!', 'en'], ['Hello', 'ru'], ['مرحبا', 'en'], ['Привет', 'zh-tw'], ['你好', 'ru']])(
+    'refuses an entirely mismatched alphabet in %s for %s', (text, language) => {
+      expect(isTtsTextCompatible(text, language)).toBe(false);
+    });
+  it.each([['2026, 50 %', 'ru'], ['🙂', 'en'], ['Crème brûlée.', 'en'], ['Тёплый вечер', 'ru'],
+    ['漢字', 'zh-tw'], ['ㄅㄆㄇㄈ', 'zh-tw'], ['Hello', 'en-us']])('admits %s with %s', (text, language) => {
+    expect(getTtsTextCompatibility(text, language)).toBe('compatible');
+  });
+  it('allows abbreviations in mixed text', () => {
+    expect(getTtsTextCompatibility('Версия API 2.0', 'ru')).toBe('mixed');
+    expect(isTtsTextCompatible('Версия API 2.0', 'ru')).toBe(true);
+  });
+  it.each(['hello <__voice__>', '<__codec:text__> hi', '<__codec:bos__>'])('blocks native markers in %s', text => {
+    expect(() => prepareSpeechText(text, { structured: true })).toThrow(TtsTextError);
+  });
+});
 
 describe('prepareSpeechText', () => {
   it('uses the visible final body and predictably removes ordinary Markdown display markers', () => {

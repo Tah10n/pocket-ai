@@ -1,6 +1,6 @@
 import type { NativeTokenizeResult } from 'llama.rn';
 
-// Pinned 0.13.0-rc.3: rn-llama.cpp tokenizes text with add_special=false;
+// Pinned 0.13.0: rn-llama.cpp tokenizes text with add_special=false;
 // rn-completion.cpp uses add_bos || llama_model_has_encoder instead. Mirror only
 // the special-token insertion from llama-vocab.cpp, never guess from filenames.
 const BPE_BOS_DEFAULTS = new Set([

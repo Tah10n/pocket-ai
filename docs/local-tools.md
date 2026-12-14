@@ -1,11 +1,11 @@
 # Local tools
 
-Local tools let a compatible on-device model request a small set of functions and
-use their results in its next response. Enable them explicitly in the current
-chat's **Local tools** control, open **Available tools**, then send a request. Existing
-chats keep tools off by default. No confirmation is needed for each calculation.
+A compatible on-device model can request local functions and use their results
+in its reply. In **More chat actions → Local tools**, enable tools for the
+current chat. **Available tools** lists the functions. Existing chats start with
+tools off. Once enabled, calculations run without a confirmation for every call.
 
-[Android CPU native acceptance](llama-rn-013-stage4-acceptance.md) verifies required calculator execution, attached-document search, structured final output, Stop recovery and cold reopen on the pinned Qwen fixture. Automatic calculator selection was observed with zero native calls; ordinary JSON was correctly not executed. This does not establish compatibility for every model, platform or document format.
+The [earlier Android CPU check](llama-rn-013-stage4-acceptance.md) covered required calculator execution, document search, structured final output, Stop recovery and cold reopen with the recorded Qwen fixture. In automatic mode the model made zero calls. Ordinary JSON did not trigger execution. Those observations apply only to the tested build and model.
 
 ## Available functions
 
@@ -17,7 +17,7 @@ chats keep tools off by default. No confirmation is needed for each calculation.
 
 Document IDs, current-chat ownership, attachment identity and availability are checked before reading, after asynchronous work and before returning results. Search shares `DocumentRetrievalService` with ordinary document context and editing/regeneration. Keywords preserves lexical filtering; Hybrid can return a semantically selected paraphrase even when it shares no query word. The model's proposed IDs never grant access to another chat or arbitrary file.
 
-Choose the chat's **Document search** options independently from **Local tools** permissions. Select compatible models under **Settings → Document search**, then prepare documents in the chat or through an ordinary document request. The tool reads compatible prepared vectors after restart and embeds only its current query. It passes `prepareMissing: false` to keep index creation out of the tool's ten-second deadline. Missing or stale indexes can fall back to Keywords where allowed. Local reranking can also run on Keywords candidates without an embedding model.
+Choose the chat's **Document search** options independently from **Local tools** permissions. Select compatible models under **Settings → Chat features → Document search**, then prepare documents in the chat or through an ordinary document request. The tool reads compatible prepared vectors after restart and embeds only its current query. It passes `prepareMissing: false` to keep index creation out of the tool's ten-second deadline. Missing or stale indexes can fall back to Keywords where allowed. Local reranking can also run on Keywords candidates without an embedding model.
 
 Requested and actual mode are separate. Auxiliary results include `retrievalMode` and an optional bounded `fallbackReason`; a Hybrid request that used Keywords is not a successful embedding result. Stop, changed ownership, unknown native drain and failed A restoration cannot return a hidden lexical result or start the next model completion.
 
@@ -44,8 +44,9 @@ JSON Schema or GBNF final response uses a separate final phase with tool choice
 also uses this final phase so the prefix is preserved without corrupting tool parsing. Immutable definitions remain available
 to render the same tool-aware history template. No final-phase call executes, and
 invalid or incomplete structured output is not marked successful. Custom GBNF with
-content prefill remains unsupported. Original image/audio attachments remain in
-the history for subsequent steps; media requests still disable MTP.
+content prefill remains unsupported. Original attachments stay in the history.
+A media request disables speculative decoding. Tool runs and conversations
+with tool records are ineligible for [live prompt reuse](parallel-requests.md#live-prompt-reuse).
 
 Stop cancels the whole run, including gaps between native completions. Chat/model/
 LoRA changes, revoked permissions, document removal and private-data clearing
@@ -65,7 +66,7 @@ are discarded.
 
 The genuine `LocalToolRun` engine lease spans the native proposal, document retrieval and result-to-model continuation. A is temporarily suspended while Hybrid uses embedding B and optional reranker C sequentially; Keywords with reranking uses only C. Selection/permission ownership remains valid during that suspension; full native readiness is required again before continuation. Verified internal restoration updates the lease's context epoch only after the same actual A profile, ordered LoRA bindings/scales and companion identity are restored. A user-provided or model-generated owner token is never accepted.
 
-The existing limits remain **180 seconds per run and ten seconds per tool**, plus byte/token/context limits. Explicit document preparation has its own bounded preparation budget and does not enlarge tool deadlines. A deadline requests cancellation and blocks further calls/completions; it is not proof that native memory or an opaque document source was released. Ownership stays retained through the real callback, including tokenization, source enumeration and the complete in-flight rerank batch. rc.3 exposes no operation-wide embedding/rerank cancellation API, so Stop cannot release that batch early. Stop after confirmed drain may restore the unchanged A selection for the next request; changed selection/private-storage/document ownership cannot restore stale A or publish late results. Uncertain drain requires engine recovery or process restart.
+The limits are **180 seconds per run and ten seconds per tool**, plus byte, token and context limits. Explicit preparation has its own time budget. Stop or a deadline prevents further calls and completions. The running operation retains ownership through tokenization, source enumeration and the complete rerank batch. The queue provides no individual Stop handle for embedding or reranking. After those jobs settle, the engine may restore the unchanged chat model for the next request. Changed ownership blocks stale restoration and late results. Unconfirmed settlement requires engine recovery or process restart.
 
 Completed call/result history remains encrypted and never reexecutes on hydration. [Stage 5 Android CPU acceptance](llama-rn-013-stage5-acceptance.md) verified genuine Hybrid feedback with reranking off, committed history and constrained final output with 641 prompt/native evaluated tokens under the unchanged ten-second deadline. Cold vector reuse and pre-native stale-ID rejection after deletion also passed. Separate corpus and LoRA cases establish C execution; Tool+C continuation within that deadline remains unverified. Ordinary control verification is recorded separately.
 
@@ -106,15 +107,14 @@ early Stop/error and cold recovery restore the original branch and attachment
 owners. Actual parsed content and tool call/result records remain recoverable
 without reexecution.
 
-The pinned runtime remains **llama.rn 0.13.0-rc.3**. Its implemented `tool_choice`
-values are exactly `auto`, `none` and `required`; named-function strings and provider
-object forms are unsupported. Its public formatter incorrectly serializes
-`parallel_tool_calls` to a string while JSI reads a strict boolean. The app omits
-that option, preserving the effective native default **false**. Multiple returned
-calls are handled sequentially. This is independent of `context.parallel`:
-[queued requests](parallel-requests.md) use it for eligible text and auxiliary
-retrieval. Tool completions retain exclusive execution; two-answer comparison is
-unavailable for tool history.
+Pocket AI uses the string choices `auto`, `none` and `required` with
+**llama.rn 0.13.0**. Its [public formatter](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts)
+passes `parallel_tool_calls` as a boolean. Pocket AI leaves it off and
+processes any returned calls sequentially. The app accepts no named-function
+or provider-specific object overrides. Tool completions run exclusively.
+The [native request queue](parallel-requests.md) remains available for
+eligible text and document retrieval. A chat with tool history cannot use
+two-answer comparison.
 
 A compatible loaded Jinja template must support tools and tool calls and produce
 usable native parser metadata. Specialized handlers and compatible differential
@@ -125,16 +125,14 @@ default template to preserve the protocol; unsupported history is a clear error.
 These checks establish formatting eligibility, not that a particular GGUF can
 reliably choose and use functions.
 
-The package README advertises an older `GENERIC` fallback with a
-`{"response":"..."}` wrapper. The installed rc.3 implementation instead has
-content-only and PEG formats, specialized handlers and a differential autoparser;
-it contains no such generic fallback. The app does not reproduce that obsolete
-contract or unwrap arbitrary assistant JSON. Only native parsed content is shown
-from tool-selection output.
+For tool selection the app displays only content parsed by the native
+formatter. It never unwraps arbitrary JSON or infers calls from text.
+The vendored formatting and parser sources are under
+`node_modules/llama.rn/vendor/llama.cpp/common/`.
 
 Technical diagnostics may contain function names, counts, durations, sizes and
 error categories, but not arguments, document results, prompts, generated text or
 reconstructible token sequences. Local protocol history remains protected by the
 existing private-storage controls. See the [runtime inventory](llama-rn-capabilities.md)
-and [source patch](validation/llama-rn-stage3/native-probability-patch.md) for the
+and the [current source patch](../patches/llama-rn-0.13.0.js) for the
 implementation and verification boundaries.

@@ -30,17 +30,19 @@ const CHAT_COMPOSER_MATERIAL = { role: 'chrome', variant: 'composer' } as const;
 const CHAT_PRIMARY_ACTION_MATERIAL = { role: 'control', variant: 'selected', tone: 'primary' } as const;
 const CHAT_DISABLED_ACTION_MATERIAL = { role: 'control', variant: 'inline', tone: 'neutral' } as const;
 const CHAT_MODE_MATERIAL = { role: 'content', variant: 'composerMode' } as const;
-const CHAT_COMPOSER_ACTION_SIZE = 'compact' as const;
-const CHAT_COMPOSER_ACTION_ICON_SIZE = 'sm' as const;
+const CHAT_COMPOSER_ACTION_SIZE = 'default' as const;
+const CHAT_COMPOSER_ACTION_ICON_SIZE = 'md' as const;
 
 interface ChatInputBarProps {
     onSendMessage: (content: string) => Promise<void> | void;
     onStopGeneration?: () => Promise<void> | void;
     disabled?: boolean;
+    disabledPlaceholder?: string;
     sendDisabled?: boolean;
     isSending?: boolean;
     draft?: string;
     onDraftChange?: (value: string) => void;
+    onInputFocusChange?: (focused: boolean) => void;
     allowEmptyMessageSend?: boolean;
     androidContentBlurTargetRef?: AndroidBlurTargetRef | null;
     modeLabel?: string;
@@ -55,6 +57,7 @@ interface ChatInputBarProps {
     onAttachImages?: () => Promise<void> | void;
     onAttachDocuments?: () => Promise<void> | void;
     onAttachAudio?: () => Promise<void> | void;
+    onAttachVideo?: () => Promise<void> | void;
     onRecordAudio?: () => Promise<void> | void;
     onRemoveAttachmentDraft?: (draft: AttachmentDraft, index: number) => void;
     onRemoveDocumentAttachmentDraft?: (draft: ChatDocumentAttachmentDraft, index: number) => void;
@@ -63,6 +66,7 @@ interface ChatInputBarProps {
     documentAttachmentsEnabled?: boolean;
     audioAttachmentsSupported?: boolean;
     audioAttachmentsEnabled?: boolean;
+    videoAttachmentsEnabled?: boolean;
     imageAttachmentsDisabledReason?: string;
     documentAttachmentsDisabledReason?: string;
     audioAttachmentsDisabledReason?: string;
@@ -70,6 +74,7 @@ interface ChatInputBarProps {
     isImageAttachmentActionBusy?: boolean;
     isDocumentAttachmentActionBusy?: boolean;
     isAudioAttachmentActionBusy?: boolean;
+    isVideoAttachmentActionBusy?: boolean;
 }
 
 const CHAT_INPUT_DRAFT_CONSUMED_ERROR_KEY = 'chatInputDraftConsumed';
@@ -230,10 +235,12 @@ export const ChatInputBar = ({
     onSendMessage,
     onStopGeneration,
     disabled = false,
+    disabledPlaceholder,
     sendDisabled = false,
     isSending = false,
     draft,
     onDraftChange,
+    onInputFocusChange,
     allowEmptyMessageSend = false,
     androidContentBlurTargetRef,
     modeLabel,
@@ -248,6 +255,7 @@ export const ChatInputBar = ({
     onAttachImages,
     onAttachDocuments,
     onAttachAudio,
+    onAttachVideo,
     onRecordAudio,
     onRemoveAttachmentDraft,
     onRemoveDocumentAttachmentDraft,
@@ -256,6 +264,7 @@ export const ChatInputBar = ({
     documentAttachmentsEnabled = false,
     audioAttachmentsSupported = false,
     audioAttachmentsEnabled = false,
+    videoAttachmentsEnabled = false,
     imageAttachmentsDisabledReason,
     documentAttachmentsDisabledReason,
     audioAttachmentsDisabledReason,
@@ -263,6 +272,7 @@ export const ChatInputBar = ({
     isImageAttachmentActionBusy = false,
     isDocumentAttachmentActionBusy = false,
     isAudioAttachmentActionBusy = false,
+    isVideoAttachmentActionBusy = false,
 }: ChatInputBarProps) => {
     const [internalMessage, setInternalMessage] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
@@ -304,6 +314,12 @@ export const ChatInputBar = ({
             && attachmentDraft.errorReason !== 'unsupported_type'
         ));
     const audioMediaAttachmentDrafts = mediaAttachmentDrafts.filter((attachmentDraft) => attachmentDraft.kind === 'audio');
+    const hasVideo = mediaAttachmentDrafts.some((item) => item.kind === 'video');
+    const attachmentCount = attachmentDrafts.length + documentAttachmentDrafts.length + mediaAttachmentDrafts.length;
+    const fileChipClassName = attachmentCount === 1
+        ? 'relative min-h-16 w-64 justify-center rounded-2xl px-3 py-2'
+        : 'relative min-h-16 w-44 justify-center rounded-2xl px-3 py-2';
+    const videoOnly = hasVideo || isVideoAttachmentActionBusy;
     const hasTooLargeAudioAttachmentFailures = audioMediaAttachmentDrafts.some((attachmentDraft) => (
         attachmentDraft.copyStatus === 'failed'
         && attachmentDraft.errorReason === 'too_large'
@@ -325,6 +341,7 @@ export const ChatInputBar = ({
         : [];
     const mediaAttachmentDraftsWithEnabledCapability = mediaAttachmentDrafts.filter((attachmentDraft) => (
         (attachmentDraft.kind === 'audio' && audioAttachmentsEnabled)
+        || (attachmentDraft.kind === 'video' && videoAttachmentsEnabled)
     ));
     const sendableMediaAttachmentDrafts = getSendableDraftMediaAttachments(mediaAttachmentDraftsWithEnabledCapability);
     const nonFailedAttachmentDrafts = imageAttachmentsEnabled
@@ -358,16 +375,23 @@ export const ChatInputBar = ({
         && !isImageAttachmentActionBusy
         && !isDocumentAttachmentActionBusy
         && !isAudioAttachmentActionBusy
+        && !isVideoAttachmentActionBusy
+        && (!hasVideo || (attachmentCount === 1 && hasReadyMediaAttachmentDrafts))
         && !hasNonFailedAttachmentDraftsBlockedFromSend
         && !hasNonFailedDocumentAttachmentDraftsBlockedFromSend
         && !hasNonFailedMediaAttachmentDraftsBlockedFromSend
         && (message.trim().length > 0 || hasReadyAttachmentDrafts || hasReadyDocumentAttachmentDrafts || hasReadyMediaAttachmentDrafts || allowEmptyMessageSend);
-    const placeholder = disabled ? t('chat.inputPlaceholderDisabled') : t('chat.inputPlaceholder');
+    const placeholder = (disabled || isSending) && disabledPlaceholder
+        ? disabledPlaceholder
+        : isSending
+            ? t('chat.inputAnswering')
+            : disabled ? t('chat.inputPlaceholderDisabled') : t('chat.inputPlaceholder');
     const attachmentLimitReached = imageAttachmentsEnabled && attachmentDrafts.length >= MAX_CHAT_IMAGE_ATTACHMENTS;
     const documentAttachmentLimitReached = documentAttachmentsEnabled
         && documentAttachmentDrafts.length >= MAX_CHAT_ATTACHMENTS_BY_KIND.document;
     const audioAttachmentLimitReached = audioMediaAttachmentDrafts.length >= MAX_CHAT_ATTACHMENTS_BY_KIND.audio;
     const canAttachImages = Boolean(onAttachImages)
+        && !videoOnly
         && imageAttachmentsEnabled
         && !disabled
         && !isSending
@@ -375,6 +399,7 @@ export const ChatInputBar = ({
         && !isImageAttachmentActionBusy
         && !attachmentLimitReached;
     const canAttachDocuments = Boolean(onAttachDocuments)
+        && !videoOnly
         && documentAttachmentsEnabled
         && !disabled
         && !isSending
@@ -382,6 +407,7 @@ export const ChatInputBar = ({
         && !isDocumentAttachmentActionBusy
         && !documentAttachmentLimitReached;
     const canAddAudio = audioAttachmentsSupported
+        && !videoOnly
         && audioAttachmentsEnabled
         && !disabled
         && !isSending
@@ -390,6 +416,9 @@ export const ChatInputBar = ({
         && !audioAttachmentLimitReached;
     const canAttachAudio = Boolean(onAttachAudio) && canAddAudio;
     const canRecordAudio = canAddAudio && !recordingDisabledReason;
+    const canAttachVideo = Boolean(onAttachVideo) && videoAttachmentsEnabled && !attachmentCount
+        && !disabled && !isSending && !isSubmitting && !isImageAttachmentActionBusy
+        && !isAudioAttachmentActionBusy && !isDocumentAttachmentActionBusy && !isVideoAttachmentActionBusy;
     const setMessage = (value: string) => {
         if (isControlled) {
             onDraftChange?.(value);
@@ -495,6 +524,16 @@ export const ChatInputBar = ({
         }
     };
 
+    const handleAttachVideo = async () => {
+        if (!canAttachVideo) return;
+        markInteractiveWorkStarted();
+        try {
+            await onAttachVideo?.();
+        } catch {
+            Alert.alert(t('chat.attachments.attachVideo'), t('chat.attachments.videoImportFailed'));
+        }
+    };
+
     const closeAttachmentMenu = () => {
         markInteractiveWorkStarted();
         setIsAttachmentMenuVisible(false);
@@ -544,6 +583,7 @@ export const ChatInputBar = ({
             imageAttachmentDisabledReasonText
             && imageAttachmentsDisabledReason !== 'chat.visionReadiness.ready'
             && imageAttachmentsDisabledReason !== 'chat.visionReadiness.textOnly'
+            && (attachmentDrafts.length > 0 || imageAttachmentsDisabledReason !== 'chat.visionReadiness.initializing')
         ) {
             return imageAttachmentDisabledReasonText;
         }
@@ -606,9 +646,13 @@ export const ChatInputBar = ({
     // Readiness for an optional modality belongs to that menu action. The
     // composer-level status is reserved for an attachment the user already
     // selected or an actionable preparation/validation failure.
-    const mediaAttachmentHelperText = audioAttachmentIssueText;
+    const mediaAttachmentHelperText = hasVideo && !videoAttachmentsEnabled
+        ? t('chat.attachments.videoRegenerateUnsupported') : audioAttachmentIssueText;
+    const otherAttachmentHint = videoOnly ? t('chat.attachments.videoSeparate') : null;
+    const videoHint = attachmentCount ? t('chat.attachments.videoSeparate') : t('chat.attachments.videoLimits');
     const attachmentHelperText = joinUniqueHelperTexts([imageAttachmentHelperText, documentAttachmentHelperText, mediaAttachmentHelperText]);
     const attachImageDisabledContext = [
+        otherAttachmentHint,
         isImageAttachmentActionBusy ? t('chat.attachments.preparingImage') : null,
         imageAttachmentHelperText ?? imageAttachmentDisabledReasonText,
         disabled ? placeholder : null,
@@ -616,6 +660,7 @@ export const ChatInputBar = ({
         .filter((entry): entry is string => Boolean(entry))
         .join(' ');
     const attachDocumentDisabledContext = [
+        otherAttachmentHint,
         isDocumentAttachmentActionBusy ? t('chat.attachments.preparingDocument') : null,
         documentAttachmentHelperText,
         disabled ? placeholder : null,
@@ -623,6 +668,7 @@ export const ChatInputBar = ({
         .filter((entry): entry is string => Boolean(entry))
         .join(' ');
     const attachAudioDisabledContext = [
+        otherAttachmentHint,
         isAudioAttachmentActionBusy ? t('chat.attachments.preparingAudio') : null,
         audioAttachmentHelperText,
         disabled ? placeholder : null,
@@ -646,16 +692,19 @@ export const ChatInputBar = ({
         ? { disabled: !canAttachAudio, busy: true }
         : { disabled: !canAttachAudio };
     const isSupportedAudioAttachmentActionBusy = audioAttachmentsSupported && isAudioAttachmentActionBusy;
+    const mediaBusyLabel = isVideoAttachmentActionBusy
+        ? t('chat.attachments.preparingVideo') : t('chat.attachments.preparingAudio');
     // Android keeps the previous content description if the busy state is dropped instead of cleared.
     const isAnyAttachmentActionBusy = isImageAttachmentActionBusy
         || isDocumentAttachmentActionBusy
+        || isVideoAttachmentActionBusy
         || isSupportedAudioAttachmentActionBusy;
     const attachmentStatusAnnouncement = isImageAttachmentActionBusy
         ? t('chat.attachments.preparingImage')
         : isDocumentAttachmentActionBusy
             ? t('chat.attachments.preparingDocument')
-            : isSupportedAudioAttachmentActionBusy
-                ? t('chat.attachments.preparingAudio')
+            : isSupportedAudioAttachmentActionBusy || isVideoAttachmentActionBusy
+                ? mediaBusyLabel
                 : attachmentHelperText;
 
     useEffect(() => {
@@ -689,6 +738,18 @@ export const ChatInputBar = ({
             accessibilityHint: !canAttachImages && attachImageDisabledContext ? attachImageDisabledContext : undefined,
             accessibilityState: attachImageAccessibilityState,
             testID: 'chat-attach-image-button',
+        } : null,
+        onAttachVideo && videoAttachmentsEnabled ? {
+            key: 'video',
+            title: t('chat.attachments.attachVideo'),
+            description: videoHint,
+            iconName: 'movie',
+            disabled: !canAttachVideo,
+            onPress: () => selectAttachmentMenuAction(handleAttachVideo),
+            accessibilityLabel: t('chat.attachments.attachVideo'),
+            accessibilityHint: videoHint,
+            accessibilityState: { disabled: !canAttachVideo, busy: isVideoAttachmentActionBusy },
+            testID: 'chat-attach-video-button',
         } : null,
         onAttachDocuments ? {
             key: 'document',
@@ -757,12 +818,10 @@ export const ChatInputBar = ({
     const inputRow = (
         <Box
             testID="chat-input-bar-row"
-            className={isCapsuleComposer
-                ? 'h-full flex-row items-center gap-2'
-                : 'flex-row items-center gap-2'}
+            className="min-h-[48px] flex-row items-center gap-1"
         >
             {attachmentAction || leadingActions ? (
-                <Box testID="chat-input-bar-leading-actions" className="flex-row items-center gap-2">
+                <Box testID="chat-input-bar-leading-actions" className="min-h-[48px] min-w-[48px] flex-row self-end items-center justify-center gap-2">
                     {attachmentAction}
                     {leadingActions}
                 </Box>
@@ -780,6 +839,7 @@ export const ChatInputBar = ({
                 style={isCapsuleComposer ? styles.transparentInlineInput : undefined}
                 accessibilityLabel={t('chat.inputAccessibilityLabel')}
                 placeholder={placeholder}
+                multiline
                 keyboardType="default"
                 returnKeyType="send"
                 enterKeyHint="send"
@@ -787,14 +847,18 @@ export const ChatInputBar = ({
                 textAlignVertical="center"
                 value={message}
                 onChangeText={handleMessageChange}
-                onFocus={markInteractiveWorkStarted}
+                onFocus={() => {
+                    markInteractiveWorkStarted();
+                    onInputFocusChange?.(true);
+                }}
+                onBlur={() => onInputFocusChange?.(false)}
                 onSubmitEditing={() => {
                     void handlePrimaryAction();
                 }}
                 editable={!disabled && !isSending && !isSubmitting}
             />
 
-            <Box testID="chat-input-bar-trailing-actions" className="flex-row items-center gap-2">
+            <Box testID="chat-input-bar-trailing-actions" className="min-h-[48px] min-w-[48px] flex-row self-end items-center justify-center gap-2">
                 {resolvedTrailingActions}
             </Box>
         </Box>
@@ -806,7 +870,7 @@ export const ChatInputBar = ({
         || attachmentHelperText
         || isImageAttachmentActionBusy
         || isDocumentAttachmentActionBusy
-        || isSupportedAudioAttachmentActionBusy ? (
+        || isSupportedAudioAttachmentActionBusy || isVideoAttachmentActionBusy ? (
         <Box testID="chat-image-attachments-tray" className="gap-2">
             {isImageAttachmentActionBusy ? (
                 <Box
@@ -854,11 +918,11 @@ export const ChatInputBar = ({
                 </Box>
             ) : null}
 
-            {isSupportedAudioAttachmentActionBusy ? (
+            {isSupportedAudioAttachmentActionBusy || isVideoAttachmentActionBusy ? (
                 <Box
-                    testID="chat-audio-attachment-busy-indicator"
+                    testID={isVideoAttachmentActionBusy ? 'chat-video-attachment-busy-indicator' : 'chat-audio-attachment-busy-indicator'}
                     accessibilityRole="progressbar"
-                    accessibilityLabel={t('chat.attachments.preparingAudio')}
+                    accessibilityLabel={mediaBusyLabel}
                     accessibilityLiveRegion={Platform.OS === 'android' ? 'polite' : undefined}
                     accessibilityState={{ busy: true }}
                     className="flex-row items-center gap-2 self-start rounded-full border border-primary-500/20 bg-primary-500/10 px-3 py-1.5"
@@ -871,7 +935,7 @@ export const ChatInputBar = ({
                         className="h-6 w-6 border-0 bg-transparent"
                     />
                     <Text colorRole="accent" className="text-xs font-semibold  ">
-                        {t('chat.attachments.preparingAudio')}
+                        {mediaBusyLabel}
                     </Text>
                 </Box>
             ) : null}
@@ -973,12 +1037,12 @@ export const ChatInputBar = ({
                                 <ScreenSurface
                                     material={{ role: 'content', variant: isFailed ? 'messageError' : 'messageAttachment' }}
                                     shape="md"
-                                    className="relative h-16 w-44 rounded-2xl px-3 py-2"
+                                    className={fileChipClassName}
                                     accessibilityRole="summary"
                                     accessibilityLabel={accessibilityLabel}
                                     testID={`chat-document-attachment-chip-${index}`}
                                 >
-                                    <Box className="min-w-0 flex-1 flex-row items-center gap-2">
+                                    <Box className="min-w-0 flex-row items-center gap-2">
                                         <ScreenIconTile
                                             iconName={isFailed ? 'warning' : 'description'}
                                             tone={isFailed ? 'error' : 'neutral'}
@@ -987,10 +1051,10 @@ export const ChatInputBar = ({
                                             className="h-8 w-8"
                                         />
                                         <Box className="min-w-0 flex-1">
-                                            <Text colorRole="primary" numberOfLines={1} className="text-xs font-semibold  ">
+                                            <Text colorRole="primary" numberOfLines={1} ellipsizeMode="middle" className="text-xs font-semibold">
                                                 {title}
                                             </Text>
-                                            <Text colorRole="secondary" numberOfLines={1} className="mt-0.5 text-xs leading-4  ">
+                                            <Text colorRole="secondary" numberOfLines={2} className="mt-0.5 text-xs leading-4">
                                                 {subtitle}
                                             </Text>
                                         </Box>
@@ -1017,26 +1081,29 @@ export const ChatInputBar = ({
                     })}
                     {mediaAttachmentDrafts.map((draft, index) => {
                         const draftKey = getMediaAttachmentDisplayName(draft);
+                        const isVideo = draft.kind === 'video';
+                        const kind = t(isVideo ? 'chat.attachments.videoLabel' : 'chat.attachments.audioLabel');
                         const isFailed = draft.copyStatus === 'failed';
                         const attachmentLabelOptions = { index: index + 1, count: mediaAttachmentDrafts.length };
-                        const failedAttachmentReason = draft.errorReason === 'too_large'
-                            ? t('chat.attachments.audioTooLarge')
+                        const failedAttachmentReason = isVideo ? t('chat.attachments.videoImportFailed')
+                            : draft.errorReason === 'too_large' ? t('chat.attachments.audioTooLarge')
                             : draft.errorReason === 'unsupported_type'
                                 ? t('chat.attachments.audioUnsupported')
                                 : t('chat.attachments.audioCopyFailed');
                         const title = getMediaAttachmentDisplayName(draft);
                         const subtitle = isFailed
                             ? failedAttachmentReason
-                            : formatDocumentAttachmentSize(draft.sizeBytes) ?? t('chat.attachments.audioReady');
+                            : isVideo ? t('chat.attachments.videoSilent')
+                                : formatDocumentAttachmentSize(draft.sizeBytes) ?? t('chat.attachments.audioReady');
                         const accessibilityLabel = isFailed
                             ? t('chat.attachments.failedMediaPreviewIndexedAccessibilityLabel', {
                                 ...attachmentLabelOptions,
-                                kind: draft.kind,
+                                kind,
                                 reason: failedAttachmentReason,
                             })
                             : t('chat.attachments.mediaPreviewIndexedAccessibilityLabel', {
                                 ...attachmentLabelOptions,
-                                kind: draft.kind,
+                                kind: isVideo ? subtitle : kind,
                                 name: title,
                             });
 
@@ -1045,24 +1112,24 @@ export const ChatInputBar = ({
                                 <ScreenSurface
                                     material={{ role: 'content', variant: isFailed ? 'messageError' : 'messageAttachment' }}
                                     shape="md"
-                                    className="relative h-16 w-44 rounded-2xl px-3 py-2"
+                                    className={fileChipClassName}
                                     accessibilityRole="summary"
                                     accessibilityLabel={accessibilityLabel}
                                     testID={`chat-media-attachment-chip-${index}`}
                                 >
-                                    <Box className="min-w-0 flex-1 flex-row items-center gap-2">
+                                    <Box className="min-w-0 flex-row items-center gap-2">
                                         <ScreenIconTile
-                                            iconName={isFailed ? 'warning' : 'graphic-eq'}
+                                            iconName={isFailed ? 'warning' : isVideo ? 'movie' : 'graphic-eq'}
                                             tone={isFailed ? 'error' : 'neutral'}
                                             iconSize="sm"
                                             size="sm"
                                             className="h-8 w-8"
                                         />
                                         <Box className="min-w-0 flex-1">
-                                            <Text colorRole="primary" numberOfLines={1} className="text-xs font-semibold  ">
+                                            <Text colorRole="primary" numberOfLines={1} ellipsizeMode="middle" className="text-xs font-semibold">
                                                 {title}
                                             </Text>
-                                            <Text colorRole="secondary" numberOfLines={1} className="mt-0.5 text-xs leading-4  ">
+                                            <Text colorRole="secondary" numberOfLines={2} className="mt-0.5 text-xs leading-4">
                                                 {subtitle}
                                             </Text>
                                         </Box>
@@ -1078,7 +1145,7 @@ export const ChatInputBar = ({
                                             }}
                                             accessibilityLabel={t('chat.attachments.removeMediaIndexedAccessibilityLabel', {
                                                 ...attachmentLabelOptions,
-                                                kind: draft.kind,
+                                                kind,
                                             })}
                                             iconName="close"
                                             iconSize="xs"
@@ -1182,8 +1249,8 @@ export const ChatInputBar = ({
                 testID="chat-input-bar-capsule"
                 androidBlurTargetRef={androidContentBlurTargetRef}
                 material={CHAT_COMPOSER_MATERIAL}
-                shape="full"
-                className="h-12 rounded-full px-1.5 py-1"
+                shape="xl"
+                className="min-h-[48px] justify-center px-0.5"
             >
                 {inputRow}
             </EffectSurface>

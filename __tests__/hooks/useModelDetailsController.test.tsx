@@ -276,8 +276,12 @@ describe('useModelDetailsController', () => {
     expect(getCurrentValue()?.displayModel?.resolvedFileName).toBe(chatOnly ? 'chat.gguf' : 'alternative-tts.gguf');
   });
 
-  it('keeps the local speech alias out of remote lookups and opens the real source page', async () => {
-    const id = 'pocket-ai/default-tts-outetts-1.0-q4_k_m';
+  it.each([
+    ['pocket-ai/default-tts-outetts-1.0-q4_k_m', 'OuteAI/OuteTTS-1.0-0.6B-GGUF'],
+    ['pocket-ai/default-tts-outetts-1.0-q4_k_m-v2', 'BricksDisplay/OuteTTS-1.0-0.6B-GGUF'],
+    ['pocket-ai/neutts-nano-q4_k_m-neucodec-q8_0-v2', 'BricksDisplay/NeuTTS-Nano-GGUF'],
+    ['pocket-ai/qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0-v2', 'BricksDisplay/Qwen3-TTS-12Hz-0.6B-GGUF'],
+  ])('keeps %s out of remote lookups and opens the real source page', async (id, repository) => {
     const voice = buildModel({ id, lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'voice.gguf' });
     mockRegistryGetModel.mockReturnValue(voice);
     mockGetCachedModel.mockReturnValue(voice);
@@ -286,7 +290,7 @@ describe('useModelDetailsController', () => {
     expect(getCurrentValue()?.displayModel?.id).toBe(id);
     expect(mockGetModelDetails).not.toHaveBeenCalled();
     await getCurrentValue()?.handleOpenModelPage();
-    expect(openUrlSpy).toHaveBeenCalledWith('https://huggingface.co/OuteAI/OuteTTS-1.0-0.6B-GGUF');
+    expect(openUrlSpy).toHaveBeenCalledWith('https://huggingface.co/' + repository);
   });
 
   it('preserves a user-selected variant when delayed model details resolve', async () => {

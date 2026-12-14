@@ -1,3 +1,4 @@
+import llamaPackageJson from 'llama.rn/package.json';
 import type { HuggingFaceModelSummary } from '../types/huggingFace';
 import type { ModelRole, ModelRoleEvidence, ModelRoleValidation } from '../types/modelRoles';
 import type { ModelGgufMetadata, ModelMetadata } from '../types/models';
@@ -65,6 +66,49 @@ export function getModelFileIdentity(model: Pick<ModelMetadata,
   ]);
 }
 
+// Exact declarations in llama.rn 0.13.0 common_get_decision_type and
+// llama_rn_decision_context::can_generate_text. Other decision heads can also generate text.
+const decisionOnlyTypes = new Set([
+  'laya', 'kev', 'clef', 'cloudflare-clef-omni', 'lfm2-d1-omni', 'vllm-decision2', 'openbmb-minicpm-ocr-jev',
+]);
+
+export function getDecisionOnlyGguf(gguf?: Record<string, unknown> | null): ModelGgufMetadata | undefined {
+  const architecture = gguf?.['general.architecture'] ?? gguf?.architecture;
+  if (typeof architecture !== 'string' || !architecture || architecture.trim() !== architecture) return undefined;
+  const key = `${architecture}.decision.type`;
+  const type = gguf?.[key];
+  return typeof type === 'string' && decisionOnlyTypes.has(type)
+    ? { 'general.architecture': architecture, [key]: type } : undefined;
+}
+
+type DecisionFile = Parameters<typeof getModelFileIdentity>[0]
+  & Pick<ModelMetadata, 'localPath' | 'downloadIntegrity' | 'gguf'>;
+
+export function getNativeDecisionOnlyMarker(model: DecisionFile): ModelMetadata['decisionOnly'] {
+  const receipt = model.downloadIntegrity;
+  const digest = normalizeSha256Digest(model.sha256);
+  if (!model.localPath || !digest || receipt?.kind !== 'sha256' || !(receipt.sizeBytes > 0)
+    || normalizeSha256Digest(receipt.sha256) !== digest || receipt.sizeBytes !== model.size) return undefined;
+  return { source: 'runtime', fileIdentity: getModelFileIdentity(model), runtimeVersion: llamaPackageJson.version };
+}
+
+export function resolveDecisionOnlyMarker(
+  model: DecisionFile,
+  marker: ModelMetadata['decisionOnly'],
+): ModelMetadata['decisionOnly'] {
+  if (getDecisionOnlyGguf(model.gguf)) {
+    return { source: 'gguf', fileIdentity: getModelFileIdentity(model), runtimeVersion: llamaPackageJson.version };
+  }
+  if (marker?.source !== 'runtime' || marker.runtimeVersion !== llamaPackageJson.version) return undefined;
+  const current = getNativeDecisionOnlyMarker(model);
+  return current && marker.fileIdentity === current.fileIdentity ? current : undefined;
+}
+
+export function isDecisionOnlyModel(model: ModelMetadata): boolean {
+  if (model.decisionOnly?.source === 'gguf' && model.decisionOnly.fileIdentity !== getModelFileIdentity(model)) return false;
+  return Boolean(resolveDecisionOnlyMarker(model, model.decisionOnly));
+}
+
 export function normalizeModelRoleValidation(
   value: unknown,
   model: Parameters<typeof getModelFileIdentity>[0],
@@ -115,11 +159,27 @@ function taskRole(value: string): ModelRole | undefined {
   }
 }
 
+// Exact GGUF architectures that lack an autoregressive text head for this chat path.
+// Generic families such as llama and qwen3 can also serve embeddings. Keep them neutral.
+const speechArchitectures = new Set([
+  'qwen3tts', 'pockettts', 'zonos3', 'kokoro', 'tiny-voca', 'cosyvoice', 'wavtokenizer-dec',
+]);
+const encoderArchitectures = new Set([
+  'bert', 'modern-bert', 'nomic-bert', 'nomic-bert-moe', 'neo-bert', 'jina-bert-v2', 'jina-bert-v3',
+  'eurobert', 't5encoder', 'gemma-embedding', 'gemma-embedding2', 'llama-embed',
+]);
+
+export function getResourceArchitectureHint(value: unknown): 'embedding' | 'tts' | undefined {
+  if (typeof value !== 'string') return undefined;
+  const key = value.trim().toLowerCase();
+  return speechArchitectures.has(key) ? 'tts' : encoderArchitectures.has(key) ? 'embedding' : undefined;
+}
+
 /** A name is a discovery hint, never proof of file compatibility. */
 export function getResourceNameHint(name: string): Exclude<ModelRole, 'chat'> | undefined {
   if (/(?:^|[\s/_.-])(?:rerank(?:er|ing)?|cross[-_ ]encoder)(?:$|[\s/_.-])/i.test(name)) return 'reranker';
   if (/(?:^|[\s/_.-])(?:embed(?:dings?)?|sentence[-_ ]?transformers?|multilingual-e5)(?:$|[\s/_.-])/i.test(name)) return 'embedding';
-  if (/(?:^|[\s/_.-])(?:(?:oute|neu)?tts|text[-_ ]?to[-_ ]?speech)(?:$|[\s/_.-])/i.test(name)) return 'tts';
+  if (/(?:^|[\s/_.-])(?:(?:oute|neu|pocket|qwen3)?tts|cosyvoice|zonos3|text[-_ ]?to[-_ ]?speech)(?:$|[\s/_.-])/i.test(name)) return 'tts';
   return nameRole(name);
 }
 
@@ -134,9 +194,9 @@ function nameRole(value: string): Exclude<ModelRole, 'chat'> | undefined {
 export function withoutModelGgufRoleMetadata(gguf: ModelGgufMetadata | undefined): ModelGgufMetadata | undefined {
   if (!gguf) return undefined;
   return Object.fromEntries(Object.entries(gguf).filter(([key, value]) => (
-    key !== 'general.task' && key !== 'general.finetune' && !key.endsWith('.pooling_type')
+    key !== 'general.task' && key !== 'general.finetune' && !key.endsWith('.pooling_type') && !key.endsWith('.decision.type')
     && !((key === 'architecture' || key === 'general.architecture')
-      && typeof value === 'string' && nameRole(value))
+      && typeof value === 'string' && (nameRole(value) || getResourceArchitectureHint(value)))
   )));
 }
 
@@ -156,13 +216,25 @@ export function inferModelRoleEvidence(
   // Only an explicit GGUF task declaration is authoritative; architecture alone
   // cannot distinguish, for example, a chat decoder from its embedding variant.
   addTask(model.gguf?.['general.task'], 'gguf_metadata', 'declared');
-  const architecture = model.gguf?.architecture ?? model.gguf?.['general.architecture'];
+  const architecture = model.gguf?.['general.architecture'] ?? model.gguf?.architecture;
   const poolingType = typeof architecture === 'string' ? model.gguf?.[`${architecture}.pooling_type`] : undefined;
-  // llama.rn 0.13.0-rc.3 bundles these llama_pooling_type values in cpp/llama.h.
+  // llama.rn 0.13.0 bundles these llama_pooling_type values in vendor/llama.cpp/include/llama.h.
   // A declared pooling head establishes purpose, not successful native execution.
-  if (poolingType === 1 || poolingType === 2 || poolingType === 3 || poolingType === 4) {
+  if (!getDecisionOnlyGguf(model.gguf) && (poolingType === 1 || poolingType === 2 || poolingType === 3 || poolingType === 4)) {
     evidence.push({ role: poolingType === 4 ? 'reranker' : 'embedding',
       source: 'gguf_metadata', confidence: 'declared', value: `${architecture}.pooling_type=${poolingType}` });
+  }
+  // File observations expire on replacement. A remote summary describes the repository
+  // and stays a discovery hint for sibling quantizations without their own role.
+  const fileRole = getResourceArchitectureHint(architecture);
+  if (fileRole && typeof architecture === 'string' && !evidence.some(entry => entry.source === 'gguf_metadata'
+    && entry.confidence === 'declared' && entry.role !== 'chat')) {
+    evidence.push({ role: fileRole, source: 'gguf_metadata', confidence: 'inferred', value: architecture });
+  }
+  const repositoryArchitecture = summary?.gguf?.architecture;
+  const repositoryRole = getResourceArchitectureHint(repositoryArchitecture);
+  if (repositoryRole && typeof repositoryArchitecture === 'string') {
+    evidence.push({ role: repositoryRole, source: 'architecture', confidence: 'inferred', value: repositoryArchitecture });
   }
   for (const tag of summary?.tags ?? model.tags ?? []) addTask(tag, 'tag', 'inferred');
   const names: [unknown, ModelRoleEvidence['source']][] = [
@@ -187,6 +259,7 @@ export function inferModelRoleEvidence(
 }
 
 export function getModelRoleEvidence(model: ModelMetadata): ModelRoleEvidence[] {
+  if (isDecisionOnlyModel(model)) return [];
   const variant = resolveActiveModelVariant(model);
   // Explicit variant evidence is more specific than the repository purpose.
   return filterModelRoleEvidenceForFile(
@@ -199,7 +272,7 @@ export function isChatModelEligibleWithEvidence(
   model: ModelMetadata,
   evidence: readonly ModelRoleEvidence[],
 ): boolean {
-  if (model.artifactRole === 'projector_companion') return false;
+  if (isDecisionOnlyModel(model) || model.artifactRole === 'projector_companion') return false;
   if (model.resolvedFileName && isManagedCompanionFileName(model.resolvedFileName)) return false;
   if (evidence.some((entry) => entry.role === 'chat' && entry.confidence === 'declared')) return true;
   return !evidence.some((entry) => entry.role !== 'chat' && entry.confidence === 'declared');

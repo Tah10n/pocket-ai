@@ -1,11 +1,12 @@
 import { VERIFIED_RETRIEVAL_PROFILES } from '../services/DocumentRetrievalProfiles';
 import { isSupportedGgufFileName } from '../services/ModelCatalogFileSelector';
-import { TTS_EXECUTION_PROFILES } from '../services/TtsExecutionProfiles';
+import { RETIRED_TTS_SHA256, TTS_EXECUTION_PROFILES } from '../services/TtsExecutionProfiles';
 import type { ModelMetadata } from '../types/models';
 import type { ModelRole } from '../types/modelRoles';
 import { resolveActiveModelVariant } from './activeModelVariant';
-import { getModelRoleEvidence, getResourceNameHint, isChatModelEligibleWithEvidence } from './modelRoles';
+import { getModelRoleEvidence, getResourceArchitectureHint, getResourceNameHint, isChatModelEligibleWithEvidence, isDecisionOnlyModel } from './modelRoles';
 import { normalizeSha256Digest } from './sha256';
+import { hasSplitGgufSelection } from './splitGguf';
 
 type AuxiliaryRole = Exclude<ModelRole, 'chat'>;
 
@@ -16,6 +17,7 @@ for (const profile of VERIFIED_RETRIEVAL_PROFILES) {
   resourceDigests.set(profile.modelSha256, profile.role);
   resourceRepositories.set(profile.modelRepository.toLowerCase(), profile.role);
 }
+for (const digest of RETIRED_TTS_SHA256) resourceDigests.set(digest, 'tts');
 for (const profile of TTS_EXECUTION_PROFILES) {
   resourceDigests.set(profile.backbone.sha256, 'tts');
   resourceDigests.set(profile.codec.sha256, 'tts');
@@ -29,6 +31,7 @@ export function getPinnedResourceRole(sha256?: string): AuxiliaryRole | undefine
 }
 
 export function getModelDiscovery(model: ModelMetadata) {
+  if (hasSplitGgufSelection(model) || isDecisionOnlyModel(model)) return { chat: false, roles: new Set<AuxiliaryRole>() };
   const variant = resolveActiveModelVariant(model);
   const pinned = getPinnedResourceRole(variant?.sha256 ?? model.sha256);
   const evidence = getModelRoleEvidence(model);
@@ -45,14 +48,21 @@ export function getModelDiscovery(model: ModelMetadata) {
   const declaredMixed = declaredChat && evidence.some(entry => entry.role !== 'chat' && entry.confidence === 'declared');
   const fileDeclaresChat = declaredChat && (variant?.roleEvidence !== undefined
     || evidence.some(entry => entry.role === 'chat' && entry.confidence === 'declared' && entry.fileIdentity));
+  const dedicated = getResourceArchitectureHint(model.gguf?.['general.architecture'] ?? model.gguf?.architecture)
+    ?? (fileDeclaresChat ? undefined : evidence.find(entry => entry.source === 'architecture'
+      && getResourceArchitectureHint(entry.value) === entry.role)?.role);
   const hint = pinned ?? fileHint ?? (fileDeclaresChat ? undefined : repoHint);
   if (hint) roles.add(hint);
+  if (dedicated === 'embedding' && roles.has('reranker')
+    && !evidence.some(entry => entry.role === 'embedding' && entry.confidence === 'declared')) {
+    roles.delete('embedding');
+  }
   const eligible = variant?.artifactRole !== 'projector_companion'
     && (!file || isSupportedGgufFileName(file))
     && isChatModelEligibleWithEvidence(model, evidence);
   // Keep older chat files with incomplete metadata. A specialized hint alone
   // removes a file from discovery without invalidating existing conversations.
-  const chat = eligible && !pinned && (roles.size === 0 || declaredMixed || (declaredChat && !hint));
+  const chat = eligible && !pinned && !dedicated && (roles.size === 0 || declaredMixed || (declaredChat && !hint));
   return { chat, roles };
 }
 

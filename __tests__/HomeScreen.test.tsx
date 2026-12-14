@@ -3,7 +3,9 @@ import { Alert } from 'react-native';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import HomeScreen from '../app/(tabs)/index';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { StaticThemeProvider } from '../src/providers/ThemeProvider';
 import { useBootstrapStore } from '../src/store/bootstrapStore';
+import { EngineStatus } from '../src/types/models';
 import { screenLayoutMetrics } from '../src/utils/themeTokens';
 
 const reactI18nextMock = jest.requireMock('react-i18next') as {
@@ -18,7 +20,7 @@ const mockGetModels = jest.fn((): any[] => []);
 const mockStartNewChat = jest.fn();
 const mockDeleteThread = jest.fn();
 const mockOpenThread = jest.fn();
-let mockEngineState: { activeModelId: string | null } = {
+let mockEngineState: { activeModelId: string | null; status?: EngineStatus } = {
     activeModelId: 'author/model-q4',
 };
 const recentConversation = {
@@ -48,19 +50,6 @@ jest.mock('expo-image', () => ({
     Image: () => 'Image',
 }));
 
-jest.mock('@/components/ui/ActiveModelCard', () => {
-    const mockReact = require('react');
-    const { Pressable, Text } = require('react-native');
-
-    return {
-        ActiveModelCard: ({ onSwapModel }: any) => (
-            <Pressable testID="active-model-card" onPress={onSwapModel}>
-                <Text>Active model card</Text>
-            </Pressable>
-        ),
-    };
-});
-
 jest.mock('../src/hooks/useChatSession', () => ({
     useChatSession: () => ({
         deleteThread: mockDeleteThread,
@@ -79,6 +68,7 @@ jest.mock('@/hooks/useLLMEngine', () => ({
 jest.mock('@/services/LocalStorageRegistry', () => ({
     registry: {
         getModels: () => mockGetModels(),
+        getModel: (id: string) => mockGetModels().find(model => model.id === id),
         getDownloadedChatModelsCount: () => mockGetModels().filter((model: any) => (
             (model?.lifecycleStatus === 'downloaded' || model?.lifecycleStatus === 'active')
             && jest.requireActual('../src/utils/modelDiscovery').isChatCatalogModel(model)
@@ -180,6 +170,54 @@ describe('HomeScreen', () => {
         expect(queryByLabelText('Go back')).toBeNull();
     });
 
+    it.each(['default', 'glass'] as const)('shows one readable active model and one status in %s', themeId => {
+        const name = 'Android QA SmolLM2 135M Instruct';
+        mockEngineState = { activeModelId: 'org/model', status: EngineStatus.READY };
+        mockGetModels.mockReturnValue([{
+            id: 'org/model', lifecycleStatus: 'active', name, author: 'Author / HuggingFaceTB', size: 123_000_000,
+        }]);
+        const view = render(
+            <SafeAreaProvider
+                initialMetrics={{
+                    frame: { x: 0, y: 0, width: 320, height: 640 },
+                    insets: { top: 0, left: 0, right: 0, bottom: 0 },
+                }}
+            >
+                <StaticThemeProvider themeId={themeId} resolvedMode="dark">
+                    <HomeScreen />
+                </StaticThemeProvider>
+            </SafeAreaProvider>,
+        );
+        const title = view.getByText(name);
+        expect(title.props.numberOfLines).toBeUndefined();
+        expect(title.props.allowFontScaling).not.toBe(false);
+        expect(view.getByText('Author / HuggingFaceTB · 0.12 GB')).toBeTruthy();
+        expect(view.getAllByText('home.activeModelStatusReady')).toHaveLength(1);
+        expect(view.queryByText('home.activeModelEngineLoaded')).toBeNull();
+        expect(view.queryByText('home.activeModelTitle')).toBeNull();
+        fireEvent.press(view.getByLabelText('home.swapModel'));
+        expect(mockNavigate).toHaveBeenCalledWith('/(tabs)/models');
+    });
+
+    it('keeps the model identity visible during loading with missing registry metadata', () => {
+        mockEngineState = { activeModelId: 'ExampleOrg/Model-Name', status: EngineStatus.INITIALIZING };
+        const view = render(
+            <SafeAreaProvider
+                initialMetrics={{
+                    frame: { x: 0, y: 0, width: 320, height: 640 },
+                    insets: { top: 0, left: 0, right: 0, bottom: 0 },
+                }}
+            >
+                <HomeScreen />
+            </SafeAreaProvider>,
+        );
+        expect(view.getByText('Model-Name')).toBeTruthy();
+        expect(view.getByText('ExampleOrg · models.sizeUnknown')).toBeTruthy();
+        expect(view.getByText('chat.warmingUp')).toBeTruthy();
+        expect(view.queryByText('home.activeModelEmptyTitle')).toBeNull();
+        expect(view.queryByText('home.activeModelStatusReady')).toBeNull();
+    });
+
     it.each([
         { files: [], label: 'no files' },
         { files: [{ id: 'org/OuteTTS-1.0', lifecycleStatus: 'downloaded' }], label: 'only a voice' },
@@ -200,7 +238,10 @@ describe('HomeScreen', () => {
             </SafeAreaProvider>
         );
 
-        fireEvent.press(getByTestId('active-model-card'));
+        const action = getByTestId('active-model-card');
+        expect(action.props.accessibilityLabel).toBe('home.browseModels');
+        expect(action.props.accessibilityHint).toContain('home.activeModelEmptyDescription');
+        fireEvent.press(action);
 
         expect(mockNavigate).toHaveBeenCalledWith('/(tabs)/models');
     });
@@ -222,7 +263,10 @@ describe('HomeScreen', () => {
             </SafeAreaProvider>
         );
 
-        fireEvent.press(getByTestId('active-model-card'));
+        const action = getByTestId('active-model-card');
+        expect(action.props.accessibilityLabel).toBe('home.chooseModel');
+        expect(action.props.accessibilityHint).toContain('home.activeModelDownloadedCount');
+        fireEvent.press(action);
 
         expect(mockNavigate).toHaveBeenCalledWith({
             pathname: '/(tabs)/models',

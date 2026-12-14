@@ -62,11 +62,17 @@ function assertInlineAudioSize(data: string): void {
 
 export async function assertAudioDecoderAdmission(
   messages: readonly LlmChatMessage[], assertCurrent: () => void,
+  videoReserveBytes = 0,
 ): Promise<void> {
+  // Native prompt processing retains all decoded inputs together. Include
+  // any verified clip in every check, including Android's managed WAV path.
+  if (!Number.isSafeInteger(videoReserveBytes) || videoReserveBytes < 0) {
+    throw new AppError('video_decoder_memory_insufficient', 'Video memory could not be verified.');
+  }
   const inputs = messages.flatMap(message => (message.contentParts ?? [])
     .flatMap(part => part.type === 'input_audio' ? [part.input_audio] : []));
-  if (!inputs.length) return;
-  let required = 0;
+  if (!inputs.length && !videoReserveBytes) return;
+  let required = videoReserveBytes;
   let wav: ManagedWav | undefined;
   for (const input of inputs) {
     assertCurrent();
@@ -112,7 +118,7 @@ export async function assertAudioDecoderAdmission(
       await new Promise<void>(resolve => setTimeout(resolve, delayMs));
       assertCurrent();
     }
-    const wavReserve = wav ? await getWavReserve(wav, assertCurrent) : required;
+    const wavReserve = wav ? videoReserveBytes + await getWavReserve(wav, assertCurrent) : required;
     const memory = await getFreshMemorySnapshot(0).catch(() => null);
     assertCurrent();
     if (!memory || memory.lowMemory || memory.pressureLevel === 'critical' || !Number.isSafeInteger(required)) break;
@@ -129,6 +135,9 @@ export async function assertAudioDecoderAdmission(
     // Only Android MemFree may use the verified bound. The OS threshold,
     // process limit and the checks under memory pressure retain the full reserve.
     if (available >= wavReserve) return;
+  }
+  if (videoReserveBytes) {
+    throw new AppError('video_decoder_memory_insufficient', 'Not enough memory to decode the video and accompanying inputs.');
   }
   throw new AppError('audio_decoder_memory_insufficient', 'There is not enough verified free memory to decode audio safely.');
 }

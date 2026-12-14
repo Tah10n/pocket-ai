@@ -440,15 +440,16 @@ describe('modelInputCapabilities', () => {
       image: true,
       audio: false,
       document: true,
-      videoFrames: false,
+      videoFrames: true,
       videoAudio: false,
       directVideo: false,
       reasons: expect.objectContaining({
         audio: 'runtime_audio_unavailable',
-        videoFrames: 'video_processing_disabled',
         videoAudio: 'video_processing_disabled',
       }),
     });
+    expect(canSendAttachments(capabilities, [{ kind: 'video', state: 'ready' }])).toEqual({ ok: true });
+    expect(capabilities.reasons.videoFrames).toBeUndefined();
   });
 
   it('keeps catalog-declared media unsupported until the active runtime confirms it', () => {

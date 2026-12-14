@@ -15,6 +15,7 @@ import {
   isMtpGgufFileName,
 } from '../utils/modelSpeculativeDecoding';
 import { normalizeSha256Digest } from '../utils/sha256';
+import { hasSplitGgufSelection, isSplitGgufFileName } from '../utils/splitGguf';
 
 export { isProjectorFileName } from '../utils/modelProjectors';
 
@@ -131,6 +132,7 @@ export function isCatalogSummarySupported(item: HuggingFaceModelSummary): boolea
 }
 
 export function isCatalogModelSupported(model: ModelMetadata): boolean {
+  if (hasSplitGgufSelection(model)) return false;
   if (model.resolvedFileName && isManagedCompanionFileName(model.resolvedFileName)) return false;
   return !hasUnsupportedCatalogSignals({
     identifiers: [model.id, model.name, model.resolvedFileName, model.activeVariantId],
@@ -215,6 +217,7 @@ export function selectPreferredGgufEntry<T extends HuggingFaceSibling | HuggingF
 }
 
 export function isPreferredQuantFileName(fileName: string): boolean {
+  if (isSplitGgufFileName(fileName)) return false;
   const label = resolveQuantizationLabel(fileName);
   return label !== null && getDefaultQuantizationRank(label) <= DEFAULT_TREE_STOP_MAX_RANK;
 }
@@ -254,7 +257,7 @@ function hasGgufSummarySignal(item: HuggingFaceModelSummary): boolean {
 }
 
 export function getProjectorCompanionEntries<T extends HuggingFaceSibling | HuggingFaceTreeEntry>(entries: T[]): T[] {
-  return entries.filter((entry) => isProjectorFileName(getFileName(entry)));
+  return entries.filter((entry) => isProjectorFileName(getFileName(entry)) && !isSplitGgufFileName(getFileName(entry)));
 }
 
 export function hasProjectorCompanionEntries(entries: (HuggingFaceSibling | HuggingFaceTreeEntry)[]): boolean {
@@ -410,6 +413,7 @@ export function isMtpDraftCompanionFileName(fileName: string): boolean {
 export function isSupportedGgufFileName(fileName: string): boolean {
   const normalized = fileName.trim();
   return normalized.toLowerCase().endsWith('.gguf')
+    && !isSplitGgufFileName(normalized)
     && !isProjectorFileName(normalized)
     && !isManagedCompanionFileName(normalized)
     && !isMtpDraftCompanionFileName(normalized);
@@ -420,7 +424,7 @@ export function isMtpDraftCompanionEntry<T extends HuggingFaceSibling | HuggingF
   entries: readonly T[],
 ): boolean {
   const fileName = getFileName(entry).trim();
-  if (!fileName.toLowerCase().endsWith('.gguf')) {
+  if (!fileName.toLowerCase().endsWith('.gguf') || isSplitGgufFileName(fileName)) {
     return false;
   }
   if (isMtpDraftCompanionFileName(fileName)) {
@@ -434,6 +438,7 @@ export function isMtpDraftCompanionEntry<T extends HuggingFaceSibling | HuggingF
     const candidateFileName = getFileName(candidate);
     if (
       !candidateFileName.toLowerCase().endsWith('.gguf')
+      || isSplitGgufFileName(candidateFileName)
       || isProjectorFileName(candidateFileName)
       || isMtpGgufFileName(candidateFileName)
     ) {

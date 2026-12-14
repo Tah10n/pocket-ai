@@ -35,7 +35,7 @@ jest.mock('../../src/store/storage', () => ({ getAppStorage: jest.fn() }));
 jest.mock('../../src/store/chatStore', () => ({ useChatStore: { getState: jest.fn() } }));
 jest.mock('../../src/services/ModelDownloadManager', () => ({ runWithIdleModelDownloads: (operation: () => Promise<unknown>) => operation() }));
 jest.mock('../../src/services/LLMEngineService', () => ({ llmEngineService: { runWithAuxiliarySequence: jest.fn() } }));
-jest.mock('../../src/services/LlamaRuntimeAdapter', () => ({ getLlamaBuildInfo: () => ({ version: '0.13.0-rc.3', build: 'fixture' }) }));
+jest.mock('../../src/services/LlamaRuntimeAdapter', () => ({ getLlamaBuildInfo: () => ({ version: '0.13.0', build: 'fixture' }) }));
 
 const profiles = VERIFIED_RETRIEVAL_PROFILES;
 const embeddingProfile = profiles.find(profile => profile.role === 'embedding')!;

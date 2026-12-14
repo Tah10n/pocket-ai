@@ -123,7 +123,15 @@ describe('ModelCard', () => {
     mockT.mockClear();
   });
 
-  it('shows accessible text and reasoning capability badges', () => {
+  it('omits a trailing format marker visually and announces the full chat model name', () => {
+    const name = 'SmolVLM2-256M-Video-Instruct-GGUF';
+    const screen = render(
+      <ModelCard model={{ ...buildModel(ModelAccessState.PUBLIC), name }} {...buildModelCardHandlers()} isActive={false} />,
+    );
+    expect(screen.getByText('SmolVLM2-256M-Video-Instruct').props.accessibilityLabel).toContain(name);
+  });
+
+  it('announces text chat in the title and keeps the distinct reasoning badge visible', () => {
     const screen = render(
       <ModelCard
         model={{
@@ -137,8 +145,9 @@ describe('ModelCard', () => {
       />,
     );
 
-    expect(screen.getByText('models.text.badge').props.accessibilityLabel)
-      .toBe('models.text.capabilityLabel');
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+    expect(screen.getByText('DeepSeek R1').props.accessibilityLabel)
+      .toBe('DeepSeek R1. models.text.capabilityLabel');
     expect(screen.getByText('models.reasoning.badge').props.accessibilityLabel)
       .toBe('models.reasoning.capabilityLabel');
   });
@@ -158,6 +167,7 @@ describe('ModelCard', () => {
     expect(screen.queryByText('resources.roles.chat')).toBeNull();
     expect(screen.queryByText('models.ramFitYes')).toBeNull();
     expect(screen.queryByText('models.text.badge')).toBeNull();
+    expect(screen.getByText(model.name).props.accessibilityLabel).toBeUndefined();
     expect(screen.queryByText('models.reasoning.badge')).toBeNull();
     fireEvent.press(screen.getByText('models.download'));
     expect(handlers.onDownload).toHaveBeenCalledWith(model);
@@ -192,9 +202,11 @@ describe('ModelCard', () => {
     const embedding = { role: 'embedding', source: 'pipeline_tag', confidence: 'declared' } as const;
     const screen = render(card([chat]));
     expect(screen.queryByText('resources.roles.chat')).toBeNull();
+    expect(screen.getByText(model.name).props.accessibilityLabel).toContain('models.text.capabilityLabel');
     expect(screen.getByText('models.load')).toBeTruthy();
 
     screen.rerender(card([embedding]));
+    expect(screen.getByText(model.name).props.accessibilityLabel).toBeUndefined();
     expect(screen.getByText('resources.roles.embedding')).toBeTruthy();
     expect(screen.queryByText('resources.roles.chat')).toBeNull();
     expect(screen.queryByText('models.text.badge')).toBeNull();
@@ -203,7 +215,8 @@ describe('ModelCard', () => {
     screen.rerender(card([embedding, chat]));
     expect(screen.getByText('resources.roles.embedding')).toBeTruthy();
     expect(screen.queryByText('resources.roles.chat')).toBeNull();
-    expect(screen.getByText('models.text.badge')).toBeTruthy();
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+    expect(screen.getByText(model.name).props.accessibilityLabel).toContain('models.text.capabilityLabel');
     expect(screen.getByText('models.load')).toBeTruthy();
   });
 
@@ -232,13 +245,14 @@ describe('ModelCard', () => {
 
   it('rechecks chat eligibility when a GGUF probe only adds a pooling head', () => {
     const handlers = buildModelCardHandlers();
-    const model = { ...buildModel(ModelAccessState.PUBLIC), gguf: { architecture: 'bert' } };
+    const model = { ...buildModel(ModelAccessState.PUBLIC), gguf: { architecture: 'llama' } };
     const screen = render(<ModelCard model={model} {...handlers} isActive={false} />);
-    expect(screen.getByText('models.text.badge')).toBeTruthy();
+    expect(screen.getByText(model.name).props.accessibilityLabel).toContain('models.text.capabilityLabel');
 
-    const probed = { ...model, gguf: { ...model.gguf, 'bert.pooling_type': 4 } };
+    const probed = { ...model, gguf: { ...model.gguf, 'llama.pooling_type': 4 } };
     screen.rerender(<ModelCard model={probed} {...handlers} isActive={false} />);
     expect(screen.getByText('resources.roles.reranker')).toBeTruthy();
+    expect(screen.getByText(model.name).props.accessibilityLabel).toBeUndefined();
     expect(screen.queryByText('models.text.badge')).toBeNull();
   });
 
@@ -469,6 +483,42 @@ describe('ModelCard', () => {
         && props.children === 'models.vision.badge'
       )),
     ).toBe(true);
+  });
+
+  it('keeps chat primary and shows both file and total sizes when an active model has an optional projector', () => {
+    const handlers = buildModelCardHandlers();
+    const model: ModelMetadata = {
+      ...buildModel(ModelAccessState.PUBLIC),
+      size: 3_800_000_000,
+      lifecycleStatus: LifecycleStatus.ACTIVE,
+      downloadProgress: 1,
+      chatModalities: ['text', 'vision'],
+      artifactRole: 'primary_chat_model',
+      projectorCandidates: [{
+        id: 'projector',
+        ownerModelId: 'org/model',
+        repoId: 'org/model',
+        fileName: 'mmproj-model-f16.gguf',
+        downloadUrl: 'https://huggingface.co/org/model/resolve/main/mmproj-model-f16.gguf',
+        size: 200_000_000,
+        lifecycleStatus: 'available',
+        matchStatus: 'matched',
+      }],
+    };
+    const screen = render(<ModelCard model={model} {...handlers} isActive />);
+
+    expect(screen.getByText('common.active')).toBeTruthy();
+    expect(screen.getByText('3.80 GB')).toBeTruthy();
+    expect(screen.getByText('4.00 GB including companion files')).toBeTruthy();
+    expect(screen.getByText('models.chat').props.colorRole).toBe('onAccent');
+    const projector = screen.getByText('models.multimodal.downloadProjector');
+    expect(projector.props.colorRole).toBe('softAction');
+    expect(projector.props.numberOfLines).toBeUndefined();
+    fireEvent.press(screen.getByLabelText('models.chat'));
+    expect(handlers.onChat).toHaveBeenCalledTimes(1);
+    expect(handlers.onDownload).not.toHaveBeenCalled();
+    fireEvent.press(projector);
+    expect(handlers.onDownload).toHaveBeenCalledWith(model);
   });
 
   it('renders an audio badge for native-audio primary chat models', () => {
@@ -1201,7 +1251,9 @@ describe('ModelCard', () => {
     );
 
     expect(screen.queryByText('models.quantizationLabel')).toBeNull();
-    expect(screen.getByText('Q4_K_M - 3.80 GB')).toBeTruthy();
+    expect(screen.getByText('Q4_K_M - 3.80 GB').props.numberOfLines).toBeUndefined();
+    expect(screen.getByTestId('model-variant-selector-org/model').props.accessibilityValue)
+      .toEqual({ text: 'models.ramBorderline' });
     expect(
       mockScreenBadge.mock.calls.some(([props]) => props.tone === 'warning' && props.children === 'models.ramBorderline'),
     ).toBe(true);
@@ -1288,7 +1340,7 @@ describe('ModelCard', () => {
     expect(screen.queryByText('chevron-right')).toBeNull();
   });
 
-  it('hides the quantization row when GGUF size metadata is missing', () => {
+  it('shows file size as accessible metadata without a separate size or text badge', () => {
     const screen = render(
       <ModelCard
         model={{
@@ -1311,12 +1363,24 @@ describe('ModelCard', () => {
 
     expect(screen.queryByText('models.quantizationLabel')).toBeNull();
     expect(screen.queryByText('Q4_K_M - 3.80 GB')).toBeNull();
-    expect(
-      mockScreenBadge.mock.calls.some(([props]) => {
-        const children = Array.isArray(props.children) ? props.children.join('') : String(props.children);
-        return children.includes('models.sizeLabel') && children.includes('3.80 GB');
-      }),
-    ).toBe(true);
+    expect(screen.getByText('3.80 GB').props.accessibilityLabel).toBe('models.sizeLabel 3.80 GB');
+    expect(screen.getByText('org')).toBeTruthy();
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+    expect(mockScreenBadge.mock.calls.some(([props]) => String(props.children).includes('3.80 GB'))).toBe(false);
+  });
+
+  it('keeps the unknown and resolving states until the size is available without quantization', () => {
+    const handlers = buildModelCardHandlers();
+    const model = { ...buildModel(ModelAccessState.PUBLIC), size: null };
+    const card = (item: ModelMetadata) => <ModelCard model={item} {...handlers} isActive={false} />;
+    const screen = render(card(model));
+    expect(screen.getByText('models.sizeUnknownBadge')).toBeTruthy();
+    screen.rerender(card({ ...model, sizeResolutionState: 'resolving' }));
+    expect(screen.queryByText('models.sizeUnknownBadge')).toBeNull();
+    expect(screen.getByText('models.sizeResolvingBadge')).toBeTruthy();
+    screen.rerender(card({ ...model, size: 800_000_000 }));
+    expect(screen.queryByText('models.sizeResolvingBadge')).toBeNull();
+    expect(screen.getByText('0.80 GB')).toBeTruthy();
   });
 
   it('does not show a chevron when variants exist but no selector handler is wired', () => {

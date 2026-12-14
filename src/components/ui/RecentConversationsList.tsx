@@ -101,7 +101,7 @@ export const RecentConversationsList = ({
 
   return (
     <ScreenStack gap="compact">
-      <Box className="mb-2 flex-row items-center justify-between gap-3">
+      <Box testID="recent-conversations-header" className="mb-2 flex-row flex-wrap items-center justify-between gap-3">
         <Text colorRole="primary" className={composeTextRole('sectionTitle')}>
           {t('home.recentConversations')}
         </Text>

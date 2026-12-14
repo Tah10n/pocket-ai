@@ -13,12 +13,50 @@ const fixture = () => ({ schemaVersion: 1, status: 'passed', phase: 'complete', 
     templateGenerationTokensEvaluated: 12, templateGenerationCallbacks: 1, templateGenerationOutputCharacters: 4,
     probabilityBefore: 0.1, probabilityAfter: 0.999, eosConfirmed: true, resetEosConfirmed: true, stoppedEos: false, stoppedWord: false,
     ...(['stop', 'structured_cancel'].includes(id) ? { interrupted: true } : {}),
+    ...(id === 'session_resume' ? {
+      initialCacheTokens: 0, warmCacheTokens: 14, warmPromptTokens: 10, tokensEvaluated: 24,
+      coldCacheTokens: 0, coldPromptTokens: 24, coldTokensEvaluated: 24,
+      coldCallbacks: 3, coldOutputCharacters: 8, tokensPredicted: 4, repeatedTokensPredicted: 4, answersMatched: true,
+    } : {}),
     ...(id === 'template_prefill' ? { tokensPredicted: 0 } : {}),
     ...(['lora_apply', 'lora_scale'].includes(id) ? { adapterCount: 1, scale: id === 'lora_apply' ? 1 : 0.5, maxDelta: 0.01, scaleDelta: 0.005 } : {}),
   })) });
 describe('Stage 3 native evidence boundary', () => {
   it('accepts complete identities, constraints and independently measured LoRA changes', () => {
     expect(validateStage3Evidence(fixture()).status).toBe('passed');
+  });
+  it('requires the session step in order and does not accept an older receipt as fresh proof', () => {
+    const old = fixture();
+    expect(old.steps.splice(2, 1)[0].id).toBe('session_resume');
+    expect(() => validateStage3Evidence(old)).toThrow(/Incomplete/);
+    const reordered = fixture();
+    [reordered.steps[2], reordered.steps[3]] = [reordered.steps[3], reordered.steps[2]];
+    expect(() => validateStage3Evidence(reordered)).toThrow(/sequence/);
+  });
+  it.each([
+    { initialCacheTokens: 1 }, { warmCacheTokens: 0, warmPromptTokens: 24, tokens_cached: 14 },
+    { warmCacheTokens: 1, warmPromptTokens: 23 }, { warmCacheTokens: 11, warmPromptTokens: 13 },
+    { warmCacheTokens: 0.5, warmPromptTokens: 23.5 }, { warmCacheTokens: 13 }, { warmPromptTokens: 0 },
+    { coldCacheTokens: 1, coldPromptTokens: 23 }, { coldCacheTokens: undefined }, { coldPromptTokens: 23 },
+    { coldTokensEvaluated: 25, coldPromptTokens: 25 }, { tokensEvaluated: 514, warmPromptTokens: 500,
+      coldPromptTokens: 514, coldTokensEvaluated: 514 },
+    { callbacks: 0 }, { coldCallbacks: 0 }, { coldOutputCharacters: 0 }, { answersMatched: false },
+    { historyUnchanged: false }, { repeatedTokensPredicted: 3 }, { tokensPredicted: 2, repeatedTokensPredicted: 2 },
+    { stoppedLimit: false }, { completionDrained: false }, { interrupted: true }, { truncated: true }, { contextFull: true },
+  ])('rejects incomplete or contradictory session proof %j', patch => {
+    const evidence = fixture();
+    Object.assign(evidence.steps[2], patch);
+    expect(() => validateStage3Evidence(evidence)).toThrow(/isolation/);
+  });
+  it('retains only bounded counts and flags from the session probe', () => {
+    const evidence = fixture();
+    Object.assign(evidence.steps[2], { threadId: 'PRIVATE', promptTurn: { assistantId: 'PRIVATE' },
+      text: 'PRIVATE', messages: ['PRIVATE'], timings: { cache_n: 50 }, tokens_cached: 100,
+      coldCacheTokens: 'PRIVATE', warmCacheTokens: Number.MAX_SAFE_INTEGER });
+    evidence.steps[1].coldCacheTokens = 4;
+    const safe = sanitizeStage3Evidence(evidence);
+    expect(safe.steps[2]).toMatchObject({ answersMatched: true, coldPromptTokens: 24 });
+    expect(JSON.stringify(safe)).not.toMatch(/PRIVATE|timings|tokens_cached|warmCacheTokens|coldCacheTokens/);
   });
   it('accepts a real first sample with the unmodified native zero predicted counter', () => {
     const value = fixture();

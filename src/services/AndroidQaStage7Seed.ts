@@ -15,6 +15,7 @@ import { llmEngineService } from './LLMEngineService';
 import { registry } from './LocalStorageRegistry';
 import { getModelDownloadManager, runWithIdleModelDownloads } from './ModelDownloadManager';
 import { assertPrivateStorageWritable } from './storage';
+import { getAndroidQaTtsModelId } from './AndroidQaTtsIdentity';
 import { TTS_EXECUTION_PROFILES, type TtsSourceIdentity } from './TtsExecutionProfiles';
 import { useDownloadStore } from '../store/downloadStore';
 
@@ -41,7 +42,7 @@ function selectedPair(kind: AndroidQaStage7SeedKind) {
     : kind === 'qwen3' ? 'qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0' : null;
   const profile = TTS_EXECUTION_PROFILES.find(item => item.id === profileId);
   check(profile);
-  return { id: `pocket-ai/android-qa-tts-${profile.id}`, backbone: profile.backbone,
+  return { id: getAndroidQaTtsModelId(profile), backbone: profile.backbone,
     companion: profile.codec, projector: false };
 }
 

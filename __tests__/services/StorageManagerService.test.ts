@@ -41,6 +41,7 @@ jest.mock('../../src/services/LLMEngineService', () => ({
     getState: jest.fn().mockReturnValue({ activeModelId: null }),
     getContextSize: jest.fn().mockReturnValue(2048),
     interruptActiveCompletion: jest.fn().mockResolvedValue(undefined),
+    clearLiveChatSession: jest.fn().mockResolvedValue(undefined),
     unload: jest.fn().mockResolvedValue(undefined),
     assertModelResourcesIdle: jest.fn(),
     runWithIdleModelResources: jest.fn((operation: () => Promise<unknown>) => operation()),
@@ -233,6 +234,10 @@ describe('StorageManagerService', () => {
     await expect(clearChatHistory()).resolves.toBe(5);
 
     expect(stopAllGenerationWork).toHaveBeenCalledTimes(1);
+    expect(llmEngineService.clearLiveChatSession).toHaveBeenCalledTimes(1);
+    const cleared = jest.mocked(llmEngineService.clearLiveChatSession).mock.invocationCallOrder[0];
+    expect(jest.mocked(stopAllGenerationWork).mock.invocationCallOrder[0]).toBeLessThan(cleared);
+    expect(cleared).toBeLessThan(mockClearAllThreads.mock.invocationCallOrder[0]);
     expect(mockClearAllThreads).toHaveBeenCalledTimes(1);
     expect(clearLegacyChatHistory).toHaveBeenCalledTimes(1);
     expect(documentIndexStore.clear).toHaveBeenCalledTimes(1);
@@ -254,6 +259,15 @@ describe('StorageManagerService', () => {
         },
       }),
     ]));
+  });
+
+  it('does not delete history or its index if the native session cannot be cleared', async () => {
+    const error = new Error('Session cleanup failed');
+    jest.mocked(llmEngineService.clearLiveChatSession).mockRejectedValueOnce(error);
+    await expect(clearChatHistory()).rejects.toBe(error);
+    expect(mockClearAllThreads).not.toHaveBeenCalled();
+    expect(documentIndexStore.clear).not.toHaveBeenCalled();
+    expect(clearLegacyChatHistory).not.toHaveBeenCalled();
   });
 
   it('throws chat_history_busy when clear returns zero and threads remain after one retry', async () => {

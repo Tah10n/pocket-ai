@@ -9,10 +9,10 @@ import {
 import { AppError } from '../services/AppError';
 import { getVisibleMessageContent } from './chatPresentation';
 import {
-  getChatImageAttachmentMediaPaths,
   normalizeChatAttachmentLocalUri,
   toAttachmentMediaPath,
 } from './chatImageAttachments';
+import { getChatVisionAttachmentMediaPaths } from './chatVideoAttachments';
 import { getNativeLlmMessageTextCharacterCount } from './llmMessageText';
 
 export interface ThreadInferenceWindow {
@@ -110,7 +110,7 @@ function getLlmMessageMediaPaths(message: LlmChatMessage): string[] {
     ...(message.contentParts
       ?.filter((part) => part.type === 'image_url')
       .map((part) => part.image_url.url) ?? []),
-    ...getChatImageAttachmentMediaPaths(message.attachments),
+    ...getChatVisionAttachmentMediaPaths(message.attachments),
   ]);
 }
 
@@ -165,7 +165,7 @@ function hasFileBackedInferenceInput(message: ChatMessage): boolean {
 
 function toLlmChatMessage(message: ChatMessage): LlmChatMessage {
   const content = getVisibleMessageContent(message.role, message.content, message.structuredOutput?.mode);
-  const mediaPaths = getChatImageAttachmentMediaPaths(message.attachments);
+  const mediaPaths = getChatVisionAttachmentMediaPaths(message.attachments);
   const attachmentAudioContentParts = getAudioContentPartsFromAttachments(message.attachments);
   const storedContentParts = [
     ...(message.contentParts ?? []),
@@ -309,7 +309,7 @@ export function getThreadInferenceWindow(
       && (
         getVisibleMessageContent(message.role, message.content, message.structuredOutput?.mode).trim().length > 0
         || (message.contentParts?.length ?? 0) > 0
-        || getChatImageAttachmentMediaPaths(message.attachments).length > 0
+        || getChatVisionAttachmentMediaPaths(message.attachments).length > 0
         || hasAudioAttachmentInput(message.attachments)
         || Boolean(message.toolRun)
       ),
@@ -478,7 +478,7 @@ export function getEligibleThreadMessages(thread: ChatThread): ChatMessage[] {
       && (
         getVisibleMessageContent(message.role, message.content, message.structuredOutput?.mode).trim().length > 0
         || (message.contentParts?.length ?? 0) > 0
-        || getChatImageAttachmentMediaPaths(message.attachments).length > 0
+        || getChatVisionAttachmentMediaPaths(message.attachments).length > 0
         || hasAudioAttachmentInput(message.attachments)
         || Boolean(message.toolRun)
       ),

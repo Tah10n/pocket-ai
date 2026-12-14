@@ -71,7 +71,7 @@ beforeEach(() => {
   jest.mocked(isPrivateStorageWritable).mockReturnValue(true);
   jest.mocked(getSystemMemorySnapshot).mockResolvedValue({ availableBytes: 4 * 2 ** 30, freeBytes: 4 * 2 ** 30,
     thresholdBytes: 0, lowMemory: false } as never);
-  jest.mocked(getLlamaBuildInfo).mockReturnValue({ version: '0.13.0-rc.3', build: 'fixture' } as never);
+  jest.mocked(getLlamaBuildInfo).mockReturnValue({ version: '0.13.0', build: 'fixture' } as never);
   jest.mocked(runWithIdleModelDownloads).mockImplementation(operation => operation());
 });
 

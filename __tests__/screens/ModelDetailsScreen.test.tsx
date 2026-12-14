@@ -1101,6 +1101,7 @@ describe('ModelDetailsScreen', () => {
     const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
     modelCatalogService.getCachedModel.mockReturnValue(activeModel);
     modelCatalogService.getModelDetails.mockResolvedValue(activeModel);
+    mockEngineState.status = EngineStatus.READY;
     mockEngineState.activeModelId = 'org/model';
 
     const screen = render(<ModelDetailsScreen />);
@@ -1110,6 +1111,12 @@ describe('ModelDetailsScreen', () => {
     });
 
     expect(screen.getByText('models.chat')).toBeTruthy();
+    // The button belongs to the details model, even if the engine changes
+    // before React receives its next snapshot.
+    mockEngineState.activeModelId = 'org/other';
+    fireEvent.press(screen.getByText('models.chat'));
+    expect(mockRouter.push).not.toHaveBeenCalled();
+    mockEngineState.activeModelId = 'org/model';
     fireEvent.press(screen.getByText('models.chat'));
     expect(mockRouter.push).toHaveBeenCalledWith('/chat');
 
@@ -1157,6 +1164,7 @@ describe('ModelDetailsScreen', () => {
     const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
     modelCatalogService.getCachedModel.mockReturnValue(activeVisionModel);
     modelCatalogService.getModelDetails.mockResolvedValue(activeVisionModel);
+    mockEngineState.status = EngineStatus.READY;
     mockEngineState.activeModelId = 'org/model';
 
     const screen = render(<ModelDetailsScreen />);

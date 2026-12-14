@@ -12,6 +12,9 @@ import type { ChatThread } from '@/types/chat';
 import { AudioPreparationError, isPreparedAudioUri, type PreparedAudio } from './AudioPreparationService';
 import { validateImportedAudio, ImportedAudioValidationError } from '@/utils/importedAudioValidation';
 import { assertPrivateStorageWritable } from './storage';
+import { prepareVideoClip } from './VideoPreparationService';
+import { isPreparedVideoAttachment } from '@/utils/chatVideoAttachments';
+import { MAX_CHAT_VIDEO_ATTACHMENT_BYTES, VIDEO_CLIP_VERSION, isPreparedVideoInfo } from '@/utils/videoClip';
 import {
   MAX_CHAT_AUDIO_ATTACHMENT_BYTES,
   isSupportedChatDocumentDraftFormat,
@@ -204,7 +207,7 @@ export function isChatDocumentAttachmentUnsupportedTypeError(
 }
 
 export class ChatMediaAttachmentTooLargeError extends Error {
-  constructor(kind: 'audio') {
+  constructor(kind: 'audio' | 'video') {
     super(`Selected ${kind} exceeds chat attachment size limits.`);
     this.name = 'ChatMediaAttachmentTooLargeError';
     Object.setPrototypeOf(this, ChatMediaAttachmentTooLargeError.prototype);
@@ -216,7 +219,7 @@ export function isChatMediaAttachmentTooLargeError(error: unknown): error is Cha
 }
 
 export class ChatMediaAttachmentUnsupportedTypeError extends Error {
-  constructor(kind: 'audio') {
+  constructor(kind: 'audio' | 'video') {
     super(`Selected ${kind} format is unsupported.`);
     this.name = 'ChatMediaAttachmentUnsupportedTypeError';
     Object.setPrototypeOf(this, ChatMediaAttachmentUnsupportedTypeError.prototype);
@@ -685,6 +688,19 @@ export function materializeMediaDraftsForMessage({
       throw new Error(`Media attachment draft at index ${index} is not ready to send.`);
     }
 
+    if (isPreparedVideoAttachment(draft)) {
+      const { width, height, durationMs, frameCount, sha256, samplingVersion } = draft.video;
+      const displayName = readNonEmptyString(draft.displayName);
+      attachments.push({
+        id, kind: 'video', state: 'ready', threadId, messageId, localUri,
+        pathCategory: CHAT_IMAGE_ATTACHMENT_PATH_CATEGORY, fileName, mimeType, sizeBytes,
+        ...(displayName ? { displayName } : null),
+        source: 'document_picker', createdAt: draft.createdAt ?? createdAt,
+        video: { width, height, durationMs, frameCount, sha256, samplingVersion, derivedAttachmentIds: [] },
+      });
+      return;
+    }
+
     if (draft.kind === 'audio') {
       const format = draft.audio?.format
         ?? resolveChatAudioFormatFromMimeType(mimeType)
@@ -727,6 +743,9 @@ export class ChatAttachmentStorageService {
   private readonly random: () => number;
   // Failed rollback files stay owned here and block publication until their cleanup succeeds.
   private readonly failedAudioCopies = new Set<string>();
+  private readonly failedVideoCopies = new Set<string>();
+  private readonly videoCopies = new Set<Promise<ChatMediaAttachmentDraft>>();
+  private videoResetDepth = 0;
 
   constructor(options: ChatAttachmentStorageServiceOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -1019,6 +1038,67 @@ export class ChatAttachmentStorageService {
     };
   }
 
+  private async removeVideoCopy(localUri: string): Promise<void> {
+    this.failedVideoCopies.add(localUri);
+    try {
+      await FileSystem.deleteAsync(localUri, { idempotent: true });
+      this.failedVideoCopies.delete(localUri);
+    } catch {
+      throw Object.assign(new Error('Could not remove the prepared clip.'), { code: 'cleanup_failed' });
+    }
+  }
+
+  public copyVideoAssetToDraft(
+    asset: CopyableDocumentAsset, options: { assertCurrent?: () => void } = {},
+  ): Promise<ChatMediaAttachmentDraft> {
+    const task = this.copyVideoClip(asset, () => {
+      assertPrivateStorageWritable();
+      if (this.videoResetDepth) throw new Error('Attachment storage is being reset.');
+      options.assertCurrent?.();
+    });
+    this.videoCopies.add(task);
+    return task.finally(() => this.videoCopies.delete(task));
+  }
+
+  private async copyVideoClip(asset: CopyableDocumentAsset, check: () => void): Promise<ChatMediaAttachmentDraft> {
+    check();
+    const type = asset.mimeType?.trim().toLowerCase();
+    if (!/^content:\/\/[^/\s]+\//u.test(asset.uri)
+      || (type !== 'video/mp4' && (type && type !== 'application/octet-stream' || !/\.mp4$/iu.test(asset.name)))) {
+      throw new ChatMediaAttachmentUnsupportedTypeError('video');
+    }
+    if (asset.size !== undefined && asset.size > MAX_CHAT_VIDEO_ATTACHMENT_BYTES) {
+      throw new ChatMediaAttachmentTooLargeError('video');
+    }
+    for (const failedUri of this.failedVideoCopies) await this.removeVideoCopy(failedUri);
+    check();
+    const directory = await this.ensureBaseDirectory();
+    check();
+    const id = createDraftId(this.now(), this.random());
+    const fileName = id + '.clip.mp4';
+    const localUri = directory + fileName;
+    let ownsCopy = false;
+    try {
+      // Native creation is exclusive. A collision never authorizes deleting another copy.
+      const info = await prepareVideoClip(asset.uri, fileName);
+      ownsCopy = true;
+      check();
+      if (!isPreparedVideoInfo(info)) throw new ChatMediaAttachmentUnsupportedTypeError('video');
+      const { width, height, durationMs, frameCount, sha256, sizeBytes } = info;
+      return {
+        id, kind: 'video', pickerUri: localUri, localUri, pathCategory: CHAT_IMAGE_ATTACHMENT_PATH_CATEGORY,
+        fileName, displayName: readNonEmptyString(asset.name)?.slice(0, 160), mimeType: 'video/mp4',
+        sizeBytes, source: 'document_picker', createdAt: this.now(), copyStatus: 'copied',
+        video: { width, height, durationMs, frameCount, sha256, samplingVersion: VIDEO_CLIP_VERSION, derivedAttachmentIds: [] },
+      };
+    } catch (error) {
+      if (ownsCopy || (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_VIDEO_CLEANUP')) {
+        await this.removeVideoCopy(localUri);
+      }
+      throw error;
+    }
+  }
+
   private async rollbackAudioCopy(localUri: string): Promise<void> {
     this.failedAudioCopies.add(localUri);
     try {
@@ -1121,6 +1201,10 @@ export class ChatAttachmentStorageService {
       return;
     }
 
+    if (draft.kind === 'video') {
+      await this.removeVideoCopy(localUri);
+      return;
+    }
     await FileSystem.deleteAsync(localUri, { idempotent: true });
   }
 
@@ -1129,6 +1213,17 @@ export class ChatAttachmentStorageService {
   }
 
   public async deleteAllAttachmentFilesForPrivateStorageReset(): Promise<void> {
+    this.videoResetDepth += 1;
+    try {
+      if (this.videoCopies.size) await Promise.allSettled([...this.videoCopies]);
+      await this.clearAttachmentDirectoryForReset();
+      this.failedVideoCopies.clear();
+    } finally {
+      this.videoResetDepth -= 1;
+    }
+  }
+
+  private async clearAttachmentDirectoryForReset(): Promise<void> {
     const directory = getChatAttachmentsDir();
     if (!directory) {
       return;

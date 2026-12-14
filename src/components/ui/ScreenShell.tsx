@@ -23,6 +23,7 @@ import type {
 import type { SemanticForegroundRole } from '../../design-system/themes/foreground';
 import { useMaterialEnvironment } from '../../design-system/materials/MaterialEnvironmentProvider';
 import {
+  canScrollUnderCatalogControls,
   themeNeedsAndroidTargetBlur,
   themeUsesAndroidLiquidGlass,
 } from '../../design-system/materials/resolver';
@@ -37,6 +38,7 @@ import {
 import { MaterialSymbols, type MaterialSymbolsProps } from './MaterialSymbols';
 import { Text, composeTextRole } from './text';
 import { setActiveAndroidBlurTarget, type AndroidBlurTargetRef } from '../../utils/androidBlur';
+import { useDockedModalKeyboard } from './ModalKeyboardBoundary';
 import { getNativeBottomSafeAreaInset } from '../../utils/safeArea';
 import { buttonLayoutTokens, screenChromeTokens, screenLayoutMetrics, screenLayoutTokens, type ThemeTone } from '../../utils/themeTokens';
 import { useTheme } from '../../providers/ThemeProvider';
@@ -368,6 +370,13 @@ interface ScreenSegmentedControlProps {
   disabled?: boolean;
   density?: 'compact' | 'default';
   embedded?: boolean;
+}
+
+export function useScrollUnderCatalogControls() {
+  const { resolvedTheme } = useTheme();
+  const environment = useMaterialEnvironment();
+  return resolvedTheme.components.header.presentation === 'overlay'
+    && canScrollUnderCatalogControls(resolvedTheme.materials, environment);
 }
 
 export function useAndroidLiquidGlassSceneRefresh() {
@@ -1374,7 +1383,14 @@ export function ScreenInlineInput({
       style={[geometry.style, style]}
     >
       {leadingAccessory ? <Box className="shrink-0">{leadingAccessory}</Box> : null}
-      <Input material={null} className={joinClassNames(screenLayoutTokens.inlineInputShellClassName, leadingAccessory ? 'ml-2' : undefined)}>
+      <Input
+        material={null}
+        className={joinClassNames(
+          screenLayoutTokens.inlineInputShellClassName,
+          variant === 'search' ? 'h-full' : undefined,
+          leadingAccessory ? 'ml-2' : undefined,
+        )}
+      >
         <InputField
           {...props}
           testID={testID}
@@ -1408,6 +1424,7 @@ export function ScreenSegmentedControl({
       <Text
         key={labelKey}
         numberOfLines={1}
+        maxFontSizeMultiplier={density === 'compact' ? 1.6 : undefined}
         adjustsFontSizeToFit
         minimumFontScale={0.85}
         colorRole={isActive ? 'onAccent' : 'secondary'}
@@ -1496,8 +1513,10 @@ export function ScreenSheet({
 }: ScreenSheetProps) {
   const insets = useSafeAreaInsets();
   const nativeBottomInset = getNativeBottomSafeAreaInset(insets.bottom);
+  const docked = useDockedModalKeyboard();
   const bottomInsetStyle = {
-    paddingBottom: screenLayoutMetrics.sheetBottomInset + nativeBottomInset,
+    flexShrink: 1,
+    paddingBottom: docked ? 10 : screenLayoutMetrics.sheetBottomInset + nativeBottomInset,
   };
 
   return (
@@ -1507,7 +1526,7 @@ export function ScreenSheet({
       material={{ role: 'chrome', variant: 'sheet' }}
       shape="sheet"
       className={joinClassNames('max-h-[88%]', className)}
-      style={style}
+      style={docked ? [style, { maxHeight: '100%' }] : style}
     >
       <Box
         className={screenLayoutTokens.sheetContentPaddingClassName}

@@ -106,7 +106,7 @@ it('inactive reset plus a basic edit replaces future settings without native ini
   expect(jest.mocked(initLlama).mock.calls.length).toBe(beforeCalls);
   expect(getModelLoadParametersForModel(model.id)).toEqual({ ...DEFAULT_MODEL_LOAD_PARAMETERS, contextSize: 2048 });
   expect(getModelLoadParametersForModel('other/model').ropeFreqScale).toBe(0.75);
-  await llmEngineService.load(model.id);
+  await act(async () => { await llmEngineService.load(model.id); });
   expect(jest.mocked(initLlama).mock.calls.slice(-1)[0][0].rope_freq_scale).toBeUndefined();
 });
 

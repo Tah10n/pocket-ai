@@ -19,13 +19,21 @@ import java.util.UUID
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class PocketAudioPreparationModule : Module() {
   private val worker = Executors.newSingleThreadExecutor()
   private val busy = AtomicBoolean(false)
   private val cleanupFailed = AtomicBoolean(false)
+  private val pendingVideos = AtomicInteger(0)
   override fun definition() = ModuleDefinition {
     Name("PocketAudioPreparation")
+    AsyncFunction("prepareVideo") { source: String, name: String, promise: Promise ->
+      submitVideo(promise) { context -> VideoClipPreparation.prepare(context, source, name) }
+    }
+    AsyncFunction("inspectVideo") { name: String, promise: Promise ->
+      submitVideo(promise) { context -> VideoClipPreparation.inspect(context, name) }
+    }
     AsyncFunction("prepare") { source: String, rate: Int, seconds: Int, bytes: Int, promise: Promise ->
       if (cleanupFailed.get()) { promise.reject("ERR_AUDIO_CLEANUP", "cleanup_failed", null); return@AsyncFunction }
       if (!busy.compareAndSet(false, true)) { promise.reject("ERR_AUDIO_BUSY", "preparation_busy", null); return@AsyncFunction }
@@ -57,6 +65,31 @@ class PocketAudioPreparationModule : Module() {
       if (root.listFiles()?.isEmpty() == true) cleanupFailed.set(false)
     }
     OnDestroy { worker.shutdown() } // Submitted work drains; shutdown is not cancellation.
+  }
+  private fun submitVideo(promise: Promise, operation: (Context) -> Map<String, Any>) {
+    if (pendingVideos.incrementAndGet() > 4) {
+      pendingVideos.decrementAndGet()
+      promise.reject("ERR_VIDEO_BUSY", "video_busy", null)
+      return
+    }
+    try {
+      worker.execute {
+        try {
+          promise.resolve(operation(requireNotNull(appContext.reactContext)))
+        } catch (_: VideoCleanupException) {
+          promise.reject("ERR_VIDEO_CLEANUP", "cleanup_failed", null)
+        } catch (error: VideoInputException) {
+          promise.reject(error.causeCode.code, "video_input_rejected", null)
+        } catch (_: Exception) {
+          promise.reject("ERR_VIDEO_INPUT", "video_input_rejected", null)
+        } finally {
+          pendingVideos.decrementAndGet()
+        }
+      }
+    } catch (_: Exception) {
+      pendingVideos.decrementAndGet()
+      promise.reject("ERR_VIDEO_BUSY", "video_busy", null)
+    }
   }
   private fun managed(uri: String): File {
     val context = requireNotNull(appContext.reactContext)

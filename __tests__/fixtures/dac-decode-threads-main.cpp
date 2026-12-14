@@ -11,12 +11,12 @@ enum codec_status { CODEC_STATUS_SUCCESS, CODEC_STATUS_INVALID_ARG,
     CODEC_STATUS_INVALID_STATE, CODEC_STATUS_INTERNAL_ERROR };
 struct codec_dac { bool has_decoder = true; int32_t n_q = 1, hop_size = 320, sample_rate = 24000; };
 struct codec_model { void * impl; int32_t n_threads; };
-struct codec_context { codec_model * model; };
+struct codec_context { codec_model * model; int32_t n_threads; };
 struct codec_token_buffer { const int32_t * data; int32_t n_frames, n_q; };
 struct codec_pcm_buffer { float * data = nullptr; int32_t n_samples = 0, sample_rate = 0, n_channels = 0; };
 struct codec_graph_cache_entry {};
 struct codec_graph_key { int kind, frames, q, hop, input, latent; };
-struct lm_ggml_tensor { int64_t ne[1] = { 1 }; };
+struct ggml_tensor { int64_t ne[1] = { 1 }; };
 struct dac_decode_build { int32_t codebook_size = 1024; };
 struct dac_decode_latent_build { int32_t frames, latent, hop; };
 constexpr int CODEC_GRAPH_DAC_DECODE = 1, CODEC_GRAPH_DAC_DECODE_LATENT = 2;
@@ -36,13 +36,13 @@ static bool codec_graph_cache_get_or_build(codec_context *, codec_graph_key, boo
     *entry = &value;
     return true;
 }
-static lm_ggml_tensor * codec_graph_get_tensor(codec_context *, codec_graph_cache_entry *, const char *) {
-    static lm_ggml_tensor value;
+static ggml_tensor * codec_graph_get_tensor(codec_context *, codec_graph_cache_entry *, const char *) {
+    static ggml_tensor value;
     return &value;
 }
 static bool codec_graph_prepare_io(codec_context *, codec_graph_cache_entry *, std::string *) { return true; }
-static bool codec_runtime_write_tensor(lm_ggml_tensor *, const void *, size_t, std::string *) { return true; }
-static bool codec_runtime_read_tensor(lm_ggml_tensor *, void *, size_t, std::string *) { return true; }
+static bool codec_runtime_write_tensor(ggml_tensor *, const void *, size_t, std::string *) { return true; }
+static bool codec_runtime_read_tensor(ggml_tensor *, void *, size_t, std::string *) { return true; }
 static bool codec_graph_compute(codec_context *, codec_graph_cache_entry *, int32_t threads, std::string *) {
     ++graph_calls;
     observed_threads = threads;
@@ -61,7 +61,7 @@ static void require(bool condition, const char * label) {
 int main() {
     codec_dac dac;
     codec_model model { &dac, 7 };
-    codec_context ctx { &model };
+    codec_context ctx { &model, 5 };
     const int32_t token = 0;
     const float latent = 0;
     codec_token_buffer tokens { &token, 1, 1 };
@@ -75,20 +75,20 @@ int main() {
                 : codec_dac_decode(&ctx, &tokens, &pcm, params);
             require(result == CODEC_STATUS_SUCCESS, "decode success");
             require(graph_calls == calls + 1, "one graph compute");
-            require(observed_threads == (requested > 0 ? requested : 7), "decode request must reach graph compute");
-            require(model.n_threads == 7, "decode must not mutate model defaults");
+            require(observed_threads == (requested > 0 ? requested : 5), "decode request must reach graph compute");
+            require(model.n_threads == 7 && ctx.n_threads == 5, "decode must not mutate defaults");
             require(active_guards == 0 && released_guards == released + 1, "graph released after decode");
             std::free(pcm.data);
         }
-        model.n_threads = 0;
+        ctx.n_threads = 1;
         codec_pcm_buffer pcm;
         const auto fallback = latent_path
             ? codec_dac_decode_latent(&ctx, &latent, 1, 1, &pcm, {})
             : codec_dac_decode(&ctx, &tokens, &pcm, {});
-        require(fallback == CODEC_STATUS_SUCCESS && observed_threads == 1, "default minimum one thread");
-        require(model.n_threads == 0, "default model remains unchanged");
+        require(fallback == CODEC_STATUS_SUCCESS && observed_threads == 1, "one-thread context fallback");
+        require(model.n_threads == 7 && ctx.n_threads == 1, "context fallback preserves defaults");
         std::free(pcm.data);
-        model.n_threads = 7;
+        ctx.n_threads = 5;
         pcm = {};
         fail_graph = true;
         const int released = released_guards;

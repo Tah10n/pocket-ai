@@ -13,6 +13,7 @@ interface ThemePreviewSwatchProps {
 }
 
 function ThemePreviewSwatch({ preview, testID, compact = false }: ThemePreviewSwatchProps) {
+  const floating = preview.materialHint === 'translucent';
   return (
     <Box
       testID={testID}
@@ -27,7 +28,12 @@ function ThemePreviewSwatch({ preview, testID, compact = false }: ThemePreviewSw
       ]}
     >
       <Box style={[styles.previewSurface, { backgroundColor: preview.surface }]}>
-        <Box style={[styles.previewAccent, { backgroundColor: preview.accent }]} />
+        <Box style={[styles.previewTitle, { backgroundColor: preview.accent }]} />
+        <Box style={[
+          styles.previewNavigation,
+          floating ? styles.previewFloating : styles.previewAttached,
+          { backgroundColor: preview.accent },
+        ]} />
       </Box>
     </Box>
   );
@@ -57,11 +63,13 @@ export function ThemeStyleSelector<Id extends string>({
   const openPicker = useCallback(() => setVisible(true), []);
   const items = useMemo<ListPickerSheetItem[]>(() => themes.map((theme) => {
     const label = t(theme.labelKey);
+    const description = theme.descriptionKey ? t(theme.descriptionKey) : undefined;
 
     return {
       key: theme.id,
       title: label,
-      description: theme.descriptionKey ? t(theme.descriptionKey) : undefined,
+      description,
+      wrapDescription: true,
       leading: (
         <ThemePreviewSwatch
           preview={theme.preview}
@@ -71,7 +79,7 @@ export function ThemeStyleSelector<Id extends string>({
       selected: theme.id === activeThemeId,
       testID: `settings-theme-style-${theme.id}`,
       accessibilityLabel: label,
-      accessibilityHint: t('settings.themeStyleOptionHint', { theme: label }),
+      accessibilityHint: [description, t('settings.themeStyleOptionHint', { theme: label })].filter(Boolean).join('. '),
       onPress: () => {
         setVisible(false);
         onChange(theme.id);
@@ -132,14 +140,27 @@ const styles = StyleSheet.create({
   },
   previewSurface: {
     flex: 1,
-    justifyContent: 'flex-end',
+    justifyContent: 'space-between',
     overflow: 'hidden',
-    borderRadius: 7,
-    padding: 3,
+    borderRadius: 6,
   },
-  previewAccent: {
-    width: '58%',
+  previewTitle: {
+    width: '48%',
+    margin: 4,
+    height: 3,
+    opacity: 0.65,
+    borderRadius: 2,
+  },
+  previewNavigation: {
     height: 5,
-    borderRadius: 999,
+  },
+  previewFloating: {
+    width: '68%',
+    alignSelf: 'center',
+    marginBottom: 3,
+    borderRadius: 3,
+  },
+  previewAttached: {
+    alignSelf: 'stretch',
   },
 });

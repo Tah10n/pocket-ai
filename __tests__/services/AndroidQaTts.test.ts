@@ -114,7 +114,7 @@ describe('fixed Stage7 speech fixture seed consumers', () => {
     const actual = await prepareAndroidQaTtsProfile(profileById(id));
     expect(actual).toBe(verified);
     expect(mockSeed).toHaveBeenCalledWith(kind, expect.objectContaining({
-      id: `pocket-ai/android-qa-tts-${id}`, sha256: profileById(id).backbone.sha256 }));
+      id: `pocket-ai/android-qa-tts-${id}-v2`, sha256: profileById(id).backbone.sha256 }));
     expect(mockRegistryUpdate).not.toHaveBeenCalled(); expect(mockQueue).not.toHaveBeenCalled();
     expect(mockPrepareCompanion).not.toHaveBeenCalled(); expect(mockCancelDownload).not.toHaveBeenCalled();
     expect(jest.getTimerCount()).toBe(0);
@@ -141,10 +141,21 @@ describe('fixed Stage7 speech fixture seed consumers', () => {
       expect(jest.getTimerCount()).toBe(0);
     });
 
+  it('leaves a previously installed token fixture untouched on an in-place update', async () => {
+    const profile = profileById('outetts-1.0-0.6b-q4_k_m-dac-speech-f16');
+    const id = `pocket-ai/android-qa-tts-${profile.flow}`;
+    const previous = installedBackbone({ id, sha256: '1'.repeat(64), size: 256 } as ModelMetadata);
+    mockModels.set(id, previous);
+    const updated = await prepareAndroidQaTtsProfile(profile);
+    expect(updated.id).toBe(id + '-v2');
+    expect(mockModels.get(id)).toBe(previous);
+    expect(mockQueue).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['outetts-1.0-0.6b-q4_k_m-dac-speech-f16', 'bluemagpie-barbet-1b-q4_k_m-audiovae-q8_0'])(
     'preserves the Stage6 %s download path without calling Stage7 seed', async id => {
       const profile = profileById(id); const actual = await prepareAndroidQaTtsProfile(profile);
-      expect(actual.id).toBe(`pocket-ai/android-qa-tts-${profile.flow}`);
+      expect(actual.id).toBe(`pocket-ai/android-qa-tts-${profile.flow}${profile.family === 'outetts' ? '-v2' : ''}`);
       expect(mockSeed).not.toHaveBeenCalled(); expect(mockQueue).toHaveBeenCalledTimes(1);
       expect(mockPrepareCompanion).toHaveBeenCalledTimes(1); expect(mockCancelDownload).not.toHaveBeenCalled();
       expect(jest.getTimerCount()).toBe(0);

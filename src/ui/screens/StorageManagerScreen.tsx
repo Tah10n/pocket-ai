@@ -10,6 +10,7 @@ import { HeaderBar } from '@/components/ui/HeaderBar';
 import { ScreenBadge, ScreenCard, ScreenContent, ScreenRoot, ScreenSectionLabel, ScreenStack } from '@/components/ui/ScreenShell';
 import { ScrollView } from '@/components/ui/scroll-view';
 import { Text } from '@/components/ui/text';
+import { confirmActiveModelUnload, confirmChatModelSwitch } from '../../hooks/useChatModelSwitchGuard';
 import { hardwareListenerService, type HardwareStatus } from '../../services/HardwareListenerService';
 import {
     clearActiveCache,
@@ -191,6 +192,13 @@ export function StorageManagerScreen() {
     const quarantineSizeLabel = formatBytes(quarantineBytes);
 
     const handleDeleteModel = useCallback((modelId: string, modelName: string) => {
+        const remove = (preserveSettings: boolean) => {
+            confirmChatModelSwitch(t, modelId, () => {
+                const action: BusyAction = preserveSettings ? `offload:${modelId}` : `offload:${modelId}:reset`;
+                void runBusyAction(action, () => offloadModel(modelId, { preserveSettings }));
+            }, 'unload');
+        };
+
         Alert.alert(
             t('storageManager.deleteModelTitle'),
             t('storageManager.deleteModelMessage', { model: modelName }),
@@ -198,20 +206,12 @@ export function StorageManagerScreen() {
                 { text: t('common.cancel'), style: 'cancel' },
                 {
                     text: t('storageManager.deleteModelKeepSettings'),
-                    onPress: () => {
-                        void runBusyAction(`offload:${modelId}`, async () => {
-                            await offloadModel(modelId, { preserveSettings: true });
-                        });
-                    },
+                    onPress: () => remove(true),
                 },
                 {
                     text: t('storageManager.deleteModelResetSettings'),
                     style: 'destructive',
-                    onPress: () => {
-                        void runBusyAction(`offload:${modelId}:reset`, async () => {
-                            await offloadModel(modelId, { preserveSettings: false });
-                        });
-                    },
+                    onPress: () => remove(false),
                 },
             ],
         );
@@ -315,12 +315,12 @@ export function StorageManagerScreen() {
                 {
                     text: t('common.reset'),
                     style: 'destructive',
-                    onPress: () => {
+                    onPress: () => confirmActiveModelUnload(t, () => {
                         void runBusyAction('settings', async () => {
                             const next = await resetAppSettings();
                             await i18n.changeLanguage(next.language);
                         });
-                    },
+                    }),
                 },
             ],
         );
@@ -468,7 +468,7 @@ export function StorageManagerScreen() {
                                                         {model.name}
                                                     </Text>
                                                     <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                                                        {model.author} • {formatModelFileSize(model.size, t('models.sizeUnknown'))}
+                                                        {model.author} • {formatModelFileSize(model.size, t('models.sizeUnknown'), i18n?.language)}
                                                     </Text>
                                                     {isActive ? (
                                                         <ScreenBadge tone="accent" size="micro" className="mt-3 self-start">

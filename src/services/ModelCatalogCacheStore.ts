@@ -12,6 +12,7 @@ import type {
   ModelInputCapabilitySnapshot,
   NativeInputModality,
 } from '../types/modelInputCapabilities';
+import { getDecisionOnlyGguf } from '../utils/modelRoles';
 import type { ProjectorArtifact, ProjectorMatchStatus, VisionCapabilitySource } from '../types/multimodal';
 import {
   buildHuggingFaceResolveUrl,
@@ -155,6 +156,7 @@ export type CatalogSafeNativeCapabilityContext = {
 
 function compactPersistedGgufMetadata(
   gguf: ModelGgufMetadata | undefined,
+  keepRemoteDeclaration: boolean,
 ): ModelGgufMetadata | undefined {
   if (!gguf) {
     return undefined;
@@ -185,6 +187,7 @@ function compactPersistedGgufMetadata(
     }
   });
 
+  if (keepRemoteDeclaration) Object.assign(compact, getDecisionOnlyGguf(gguf));
   return Object.keys(compact).length > 0 ? compact : undefined;
 }
 
@@ -1362,6 +1365,7 @@ export function sanitizeCatalogModelRuntimeState(
     thinkingProbeBlocked: undefined,
     downloadedAt: undefined,
     roleValidation: undefined,
+    decisionOnly: undefined,
     downloadIntegrity: undefined,
     resumeData: undefined,
     downloadErrorAt: undefined,
@@ -1370,7 +1374,7 @@ export function sanitizeCatalogModelRuntimeState(
     // Catalog cards and runtime heuristics need only this compact digest. Raw
     // GGUF maps can contain multi-kilobyte tokenizer templates and thousands of
     // scalar keys that are expensive to parse and normalize during app launch.
-    gguf: compactPersistedGgufMetadata(model.gguf),
+    gguf: compactPersistedGgufMetadata(model.gguf, !model.localPath && model.metadataTrust !== 'verified_local'),
     lifecycleStatus: LifecycleStatus.AVAILABLE,
     downloadProgress: 0,
     metadataTrust: model.metadataTrust === 'verified_local' ? undefined : model.metadataTrust,

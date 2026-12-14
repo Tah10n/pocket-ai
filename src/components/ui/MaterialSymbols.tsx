@@ -26,7 +26,8 @@ export interface MaterialSymbolsProps {
 }
 
 /**
- * Thin wrapper around MaterialIcons with semantic theme-aware foreground roles.
+ * Decorative glyph. Buttons and status indicators provide their own text
+ * so the screen reader never has to pronounce the private-use code point.
  */
 export function MaterialSymbols({ name, size = 'md', className, color, colorRole }: MaterialSymbolsProps) {
   const { colors } = useTheme();
@@ -36,6 +37,9 @@ export function MaterialSymbols({ name, size = 'md', className, color, colorRole
 
   return (
     <MaterialIcons
+      accessible={false}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
       name={name}
       size={resolvedSize}
       className={className}

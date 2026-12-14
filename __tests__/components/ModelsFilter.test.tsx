@@ -8,6 +8,10 @@ let mockThemeContext: any;
 const mockAndroidBlurTargetRef = { current: null };
 const mockRequestAndroidLiquidGlassSceneRefresh = jest.fn();
 
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 27, right: 0, bottom: 24, left: 0 }),
+}));
+
 jest.mock('../../src/components/ui/ScreenShell', () => ({
   ...jest.requireActual('../../src/components/ui/ScreenShell'),
   useAndroidLiquidGlassSceneRefresh: () => mockRequestAndroidLiquidGlassSceneRefresh,
@@ -45,13 +49,19 @@ const sort: ModelSortPreference = {
   field: 'downloads',
 };
 
-function renderModelsFilter(onTriggerRowLayout = jest.fn()) {
+function renderModelsFilter(
+  onTriggerRowLayout = jest.fn(),
+  availableHeight?: number,
+  currentSort = sort,
+  currentFilters = filters,
+) {
   return render(
     <ModelsFilter
       onTriggerRowLayout={onTriggerRowLayout}
+      availableHeight={availableHeight}
       androidContentBlurTargetRef={mockAndroidBlurTargetRef}
-      filters={filters}
-      sort={sort}
+      filters={currentFilters}
+      sort={currentSort}
       onFitsInRamToggle={jest.fn()}
       onNoTokenRequiredToggle={jest.fn()}
       onSizeRangeToggle={jest.fn()}
@@ -130,6 +140,52 @@ describe('ModelsFilter', () => {
     expect(screen.toJSON()?.props.className).toBeUndefined();
     expect(screen.toJSON()?.props.className ?? '').not.toContain('bg-background');
     expect(screen.getByTestId('models-sort-toggle').props.className).toContain('rounded-full');
+  });
+
+  it.each(['sort', 'filter'])('keeps the %s options scrollable above the tab bar', (panel) => {
+    const screen = renderModelsFilter(jest.fn(), 226);
+    fireEvent.press(screen.getByTestId(`models-${panel}-toggle`));
+    const scroll = screen.getByTestId(`models-${panel}-scroll`);
+    expect(scroll.props.keyboardShouldPersistTaps).toBe('handled');
+    expect(scroll.props.style.maxHeight).toBeGreaterThan(160);
+    expect(scroll.props.style.maxHeight).toBeLessThan(226);
+    expect(screen.queryByTestId('models-options-modal')).toBeNull();
+  });
+
+  it('shows scrollable options in a sheet when there is no room under the triggers', () => {
+    const screen = renderModelsFilter(jest.fn(), 74);
+    fireEvent.press(screen.getByTestId('models-filter-toggle'));
+    expect(screen.getByTestId('models-filter-scroll')).toBeTruthy();
+    expect(screen.getByTestId('filter-option-size-large').props.accessibilityRole).toBe('checkbox');
+    fireEvent.press(screen.getByTestId('filter-option-size-large'));
+    expect(screen.getByTestId('models-filter-panel')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('models-options-close'));
+    expect(screen.queryByTestId('models-options-modal')).toBeNull();
+
+    fireEvent.press(screen.getByTestId('models-sort-toggle'));
+    expect(screen.getByTestId('models-sort-scroll')).toBeTruthy();
+    expect(screen.getByTestId('sort-option-downloads').props.accessibilityState).toEqual({ checked: true });
+    fireEvent.press(screen.getByTestId('sort-option-downloaded'));
+    expect(screen.queryByTestId('models-sort-panel')).toBeNull();
+
+    fireEvent.press(screen.getByTestId('models-sort-toggle'));
+    fireEvent(screen.getByTestId('models-options-modal'), 'requestClose');
+    expect(screen.queryByTestId('models-options-modal')).toBeNull();
+  });
+
+  it.each([
+    ['asc', 'models.sortNameAscending'],
+    ['desc', 'models.sortNameDescending'],
+  ] as const)('announces the %s order and filter count without reading decorative icons', (direction, label) => {
+    const screen = renderModelsFilter(jest.fn(), 360, { field: 'name', direction }, {
+      ...filters, fitsInRamOnly: true, noTokenRequiredOnly: true,
+    });
+    expect(screen.getByTestId('models-sort-toggle').props.accessibilityLabel).toBe(`models.sortTitle: ${label}`);
+    expect(screen.getByTestId('models-filter-toggle').props.accessibilityLabel).toBe('models.filtersTitle: 2');
+    fireEvent.press(screen.getByTestId('models-sort-toggle'));
+    expect(screen.getByTestId('sort-option-name').props.accessibilityLabel).toBe(label);
+    fireEvent.press(screen.getByTestId('models-filter-toggle'));
+    expect(screen.getByTestId('filter-option-fits-in-ram').props.accessibilityLabel).toBe('models.fitsInRam');
   });
 
   it('uses the catalog blur target for expanded filter chrome', () => {

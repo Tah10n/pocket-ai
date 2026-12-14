@@ -33,10 +33,12 @@ function pureContentParsing(generationPrompt: string): Pick<PreparedCompletionPa
 export class PreparedLlamaRequestCache {
   private context: LlamaContext | null = null;
   private epoch: number | null = null;
+  private revision = 0;
   private cache = new Map<string, { prepared: PreparedLlamaRequest; chars: number }>();
   private chars = 0;
 
   clear(): void {
+    this.revision += 1;
     this.context = null;
     this.epoch = null;
     this.cache.clear();
@@ -101,6 +103,7 @@ export class PreparedLlamaRequestCache {
       this.cache.set(key, cached);
       return cached.prepared;
     }
+    const revision = this.revision;
     const formatted = await getFormattedChatFromContext({
       context, messages, template: template.chatTemplate, options,
     });
@@ -135,6 +138,7 @@ export class PreparedLlamaRequestCache {
       ...(formatted.has_media ? { media_paths: formatted.media_paths } : {}),
       ...(formatted.chat_format !== undefined ? { chat_format: formatted.chat_format } : {}),
       ...(formatted.grammar !== undefined ? { grammar: formatted.grammar } : {}),
+      grammar_from_chat_template: formatted.grammar_from_chat_template === true && !!formatted.grammar,
       ...(formatted.grammar_lazy !== undefined ? { grammar_lazy: formatted.grammar_lazy } : {}),
       ...(formatted.grammar_triggers !== undefined ? { grammar_triggers: formatted.grammar_triggers.map((item) => ({ ...item })) } : {}),
       ...(formatted.preserved_tokens !== undefined ? { preserved_tokens: [...formatted.preserved_tokens] } : {}),
@@ -149,6 +153,7 @@ export class PreparedLlamaRequestCache {
       // Explicit user grammar wins over template grammar/schema. Lazy grammar
       // triggers are meaningful only with the grammar that generated them.
       completion.grammar = output.grammar;
+      completion.grammar_from_chat_template = false;
       completion.grammar_lazy = false;
       completion.grammar_triggers = [];
       completion.preserved_tokens = [];
@@ -160,10 +165,11 @@ export class PreparedLlamaRequestCache {
       // template grammar so the user's selected schema cannot silently weaken.
       completion.grammar = '';
       completion.json_schema = JSON.stringify(output.schema ?? { type: 'object', additionalProperties: true });
+      completion.grammar_from_chat_template = false;
       completion.grammar_lazy = false;
       completion.grammar_triggers = [];
       completion.preserved_tokens = [];
-      // rc.3 feeds generation_prompt into OUTPUT_FORMAT grammar AND prepends it
+      // The native sampler feeds generation_prompt into OUTPUT_FORMAT grammar AND prepends it
       // to parser input. Assistant protocol framing is not JSON. Use only the
       // content prefix to advance the schema grammar, and the public empty-parser
       // content-only path to reconstruct prefix + generated suffix exactly once.
@@ -173,9 +179,8 @@ export class PreparedLlamaRequestCache {
     }
     const prepared = { formatted, output, completion };
     const chars = key.length + JSON.stringify(prepared).length;
-    // A late formatter may settle after cancellation/replacement: do not let it
-    // repopulate a cache belonging to another native context.
-    if (this.context === context && this.epoch === epoch && chars <= MAX_CACHE_CHARS) {
+    // Deletion can clear and reopen the cache on the very same context and epoch.
+    if (this.revision === revision && chars <= MAX_CACHE_CHARS) {
       while (this.cache.size >= MAX_CACHE_ENTRIES || this.chars + chars > MAX_CACHE_CHARS) {
         const oldest = this.cache.keys().next().value;
         if (oldest === undefined) break;

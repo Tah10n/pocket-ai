@@ -25,11 +25,11 @@ import { ModelVariantPickerSheet } from '@/components/ui/ModelVariantPickerSheet
 import { MODEL_WARMUP_BANNER_RESERVED_HEIGHT, ModelWarmupBanner } from '@/components/ui/ModelWarmupBanner';
 import { ModelParametersSheet } from '@/components/ui/ModelParametersSheet';
 import { ProjectorChoiceSheet } from '@/components/ui/ProjectorChoiceSheet';
-import { ScreenAndroidContentBlurTarget, ScreenBanner, ScreenCard, ScreenStack, useAndroidLiquidGlassSceneRefresh } from '@/components/ui/ScreenShell';
+import { ScreenAndroidContentBlurTarget, ScreenBanner, ScreenCard, ScreenStack, useAndroidLiquidGlassSceneRefresh, useScrollUnderCatalogControls } from '@/components/ui/ScreenShell';
 import { Spinner } from '@/components/ui/spinner';
 import { Text } from '@/components/ui/text';
 import { useErrorReportSheetController, type ErrorReportContext } from '@/hooks/useErrorReportSheetController';
-import { useFloatingScrollInsets } from '@/hooks/useTabBarContentInset';
+import { useTabListInsets } from '@/hooks/useTabBarContentInset';
 import { useLLMEngine } from '@/hooks/useLLMEngine';
 import { useModelParametersSheetController } from '@/hooks/useModelParametersSheetController';
 import { useModelDownload } from '@/hooks/useModelDownload';
@@ -406,8 +406,15 @@ export const ModelsList = ({
   const { t } = useTranslation();
   const requestAndroidLiquidGlassSceneRefresh = useAndroidLiquidGlassSceneRefresh();
   const { startDownload, cancelDownload } = useModelDownload();
-  const { paddingTop: headerInset, paddingBottom: tabBarInset } = useFloatingScrollInsets();
+  const { paddingTop: headerInset, paddingBottom, marginBottom, tabBarInset } = useTabListInsets();
   const [extraFilterHeight, setExtraFilterHeight] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState<number>();
+  const handleViewportLayout = useCallback((event: LayoutChangeEvent) => {
+    const { height } = event.nativeEvent.layout;
+    if (Number.isFinite(height) && height >= 0) {
+      setViewportHeight(Math.floor(height));
+    }
+  }, []);
   const handleTriggerRowLayout = useCallback((event: LayoutChangeEvent) => {
     const { height } = event.nativeEvent.layout;
     if (!Number.isFinite(height) || height <= 0) {
@@ -417,7 +424,18 @@ export const ModelsList = ({
     // should increase the inset above the first model.
     setExtraFilterHeight(Math.max(0, Math.ceil(height - modelCatalogFloatingChrome.filterHeight)));
   }, []);
-  const listTopInset = headerInset + catalogContentTopOffset + extraFilterHeight;
+  // Only let cards pass behind controls that actually sample a backdrop.
+  // Otherwise clip the viewport and keep the same first-card position.
+  const topOffset = headerInset + catalogContentTopOffset + extraFilterHeight;
+  const listTopInset = useScrollUnderCatalogControls()
+    ? topOffset
+    : Math.min(topOffset, modelCatalogFloatingChrome.filterToContentGap / 2);
+  const viewportTop = topOffset - listTopInset;
+  // The measured viewport already excludes solid chrome. Only subtract the
+  // insets still inside the list, including a floating bar with a live backdrop.
+  const availablePanelHeight = viewportHeight === undefined
+    ? undefined
+    : Math.max(0, viewportHeight - listTopInset - paddingBottom);
   const modelsRegistryRevision = useModelRegistryRevision();
   const queueLifecycleSignature = useDownloadStore((state) => state.queue
     .map((model) => `${model.id}:${model.lifecycleStatus}`)
@@ -1057,6 +1075,50 @@ export const ModelsList = ({
   const hasMorePages = activeTab === 'all' && hasMore && Boolean(nextCursor);
   const isSearchingPages = loading || isRefreshing || isFetchingMore || isFilteredLoadMoreBatching;
 
+  const isGuided = activeTab === 'all' && discoveryMode === 'guided';
+  const paginateInCard = filteredModels.length === 0 && !hasEmptyWarning && !isSearchingPages && !checkingCompatibility;
+  const pagination = useMemo(() => (activeTab === 'all' && (filteredModels.length > 0 || loadMoreError || hasMorePages) ? (
+    <Box className="pt-1">
+      {loadMoreError ? (
+        <ScreenBanner tone="error" className="mb-2.5">
+          <Text colorRole="danger" className="text-sm  ">{loadMoreError}</Text>
+        </ScreenBanner>
+      ) : null}
+
+      {filteredModels.length > 0 && !shouldAutoLoadMore && hasMorePages ? (
+        <Text colorRole="tertiary" className="mb-2 text-xs  ">
+          {t(
+            'models.paginationLocalSortHint',
+            'This sort is applied on-device. Newly loaded models may appear earlier in the list.',
+          )}
+        </Text>
+      ) : null}
+
+      {hasMorePages ? (
+        <Button
+          action={filteredModels.length ? 'secondary' : 'primary'}
+          size="sm"
+          testID="models-load-more"
+          onPress={handleLoadMorePress}
+          disabled={isSearchingPages || checkingCompatibility}
+        >
+          <ButtonText>
+            {isSearchingPages || checkingCompatibility
+              ? t('common.loading')
+              : loadMoreError
+                ? t('common.retry', 'Retry')
+                : filteredModels.length ? t('common.more') : t('models.findMore')}
+          </ButtonText>
+        </Button>
+      ) : filteredModels.length > 0 ? (
+        <Text colorRole="tertiary" className="text-center text-xs  ">
+          {t('models.catalogEnd')}
+        </Text>
+      ) : null}
+    </Box>
+  ) : null), [activeTab, checkingCompatibility, filteredModels.length, handleLoadMorePress, hasMorePages,
+    isSearchingPages, loadMoreError, shouldAutoLoadMore, t]);
+  const footer = paginateInCard ? null : pagination;
   const emptyState = useMemo(() => {
     if (hasEmptyWarning) {
       return null;
@@ -1074,7 +1136,8 @@ export const ModelsList = ({
     }
 
     const destinations = new Set<'/document-search' | '/speech'>();
-    if (!filteredModels.length && onOpenFeatureSettings) {
+    if (!filteredModels.length && onOpenFeatureSettings && (displayModels.length === 0
+      || (activeTab === 'downloaded' && searchQuery.trim()))) {
       const query = searchQuery.trim().toLowerCase();
       for (const model of hiddenResources) {
         if (activeTab === 'downloaded' && (!matchesActiveTab(model, activeTab)
@@ -1120,81 +1183,42 @@ export const ModelsList = ({
               ) : null}
             </>
           )}
-          {hasFilters ? (
-            <Button size="sm" className="mt-4" onPress={() => clearFilters(activeTab)}>
+          {paginateInCard && pagination ? (
+            <Box className="mt-3 w-full">{pagination}</Box>
+          ) : null}
+          {hasFilters && !isGuided ? (
+            <Button action={hasMorePages ? 'secondary' : 'primary'} size="sm"
+              className="mt-3" onPress={() => clearFilters(activeTab)}>
               <ButtonText>{t('models.clearFilters')}</ButtonText>
             </Button>
           ) : null}
         </ScreenCard>
       </Box>
     );
-  }, [activeTab, checkingCompatibility, clearFilters, filteredModels.length, hasEmptyWarning, hasFilters, hasMorePages,
-    hiddenResources, isEmptyDownloadedCatalog, isSearchingPages, onOpenFeatureSettings, searchQuery, t]);
+  }, [activeTab, checkingCompatibility, clearFilters, displayModels.length, filteredModels.length, hasEmptyWarning,
+    hasFilters, hasMorePages, hiddenResources, isEmptyDownloadedCatalog, isGuided, isSearchingPages,
+    onOpenFeatureSettings, paginateInCard, pagination, searchQuery, t]);
 
   const discoveryBanner = useMemo(() => {
-    if (activeTab !== 'all' || discoveryMode !== 'guided') {
+    if (!isGuided) {
       return null;
     }
 
     return (
-      <ScreenCard padding="compact" tone="accent">
-        <Text colorRole="accent" className="text-sm font-semibold  ">
-          {t('models.guidedDiscoveryTitle')}
-        </Text>
-        <Text colorRole="accent" className="mt-1 text-sm leading-5  ">
-          {hasTokenConfigured
-            ? t('models.guidedDiscoveryWithToken')
-            : t('models.guidedDiscoveryWithoutToken')}
-        </Text>
-        <Button action="secondary" size="sm" className="mt-2 self-start" onPress={showFullCatalog}>
-          <ButtonText>
-            {t('models.showFullCatalog')}
-          </ButtonText>
-        </Button>
+      <ScreenCard padding="compact">
+        <Box className="flex-row flex-wrap items-center gap-2">
+          <Text colorRole="secondary" className="flex-1 min-w-[132px] text-sm leading-5">
+            {hasTokenConfigured
+              ? t('models.guidedDiscoveryWithToken')
+              : t('models.guidedDiscoveryWithoutToken')}
+          </Text>
+          <Button action="secondary" size="sm" onPress={showFullCatalog} testID="models-clear-guided-filters">
+            <ButtonText>{t('models.showFullCatalog')}</ButtonText>
+          </Button>
+        </Box>
       </ScreenCard>
     );
-  }, [activeTab, discoveryMode, hasTokenConfigured, showFullCatalog, t]);
-
-  const footer = useMemo(() => (activeTab === 'all' ? (
-    <Box className="pt-1">
-      {loadMoreError ? (
-        <ScreenBanner tone="error" className="mb-2.5">
-          <Text colorRole="danger" className="text-sm  ">{loadMoreError}</Text>
-        </ScreenBanner>
-      ) : null}
-
-      {!shouldAutoLoadMore && hasMore && nextCursor ? (
-        <Text colorRole="tertiary" className="mb-2 text-xs  ">
-          {t(
-            'models.paginationLocalSortHint',
-            'This sort is applied on-device. Newly loaded models may appear earlier in the list.',
-          )}
-        </Text>
-      ) : null}
-
-      {hasMore && nextCursor ? (
-        <Button
-          action="secondary"
-          size="sm"
-          testID="models-load-more"
-          onPress={handleLoadMorePress}
-          disabled={isFetchingMore || isFilteredLoadMoreBatching}
-        >
-          <ButtonText>
-            {isFetchingMore || isFilteredLoadMoreBatching
-              ? t('common.loading')
-              : loadMoreError
-                ? t('common.retry', 'Retry')
-                : t('common.more')}
-          </ButtonText>
-        </Button>
-      ) : filteredModels.length > 0 ? (
-        <Text colorRole="tertiary" className="text-center text-xs  ">
-          {t('models.catalogEnd')}
-        </Text>
-      ) : null}
-    </Box>
-  ) : null), [activeTab, filteredModels.length, handleLoadMorePress, hasMore, isFetchingMore, isFilteredLoadMoreBatching, loadMoreError, nextCursor, shouldAutoLoadMore, t]);
+  }, [isGuided, hasTokenConfigured, showFullCatalog, t]);
 
   const openVariantPicker = useCallback((modelId: string) => {
     const model = filteredModels.find((item) => item.id === modelId);
@@ -1294,7 +1318,7 @@ export const ModelsList = ({
   }, [variantPickerModel, variantPickerModelId]);
   const listBottomInset = screenLayoutMetrics.contentBottomInset
     + (isModelWarmingUp ? MODEL_WARMUP_BANNER_RESERVED_HEIGHT : 0)
-    + tabBarInset;
+    + paddingBottom;
   const listContentContainerStyle = useMemo(() => ({
     flexGrow: 1,
     paddingTop: listTopInset,
@@ -1341,48 +1365,54 @@ export const ModelsList = ({
   ) : null;
 
   const catalogListContent = (
-    <ScreenStack className="flex-1" gap="compact">
-        {isShowingCatalogLoading ? (
-          <Box
-            className="flex-1 items-center justify-center pb-8 pt-6"
-            style={{ paddingTop: listTopInset }}
-          >
-            <Spinner size="large" />
-            <Text colorRole="tertiary" className="mt-2 ">{t('models.searching', 'Searching Hugging Face...')}</Text>
-          </Box>
-        ) : (
-          <CatalogFlashList
-            key={dataSessionIdentity}
-            initialScrollOffset={restoredCatalogScrollOffset}
-            data={filteredModels}
-            extraData={selectedVariantIds}
-            keyExtractor={(item) => item.id}
-            renderItem={renderModelItem}
-            keyboardShouldPersistTaps="handled"
-            ItemSeparatorComponent={renderItemSeparator}
-            ListHeaderComponent={listHeader}
-            ListEmptyComponent={renderEmptyState}
-            ListFooterComponent={renderFooter}
-            contentContainerStyle={listContentContainerStyle}
-            progressViewOffset={listTopInset}
-            refreshing={isRefreshing}
-            onRefresh={handlePullToRefresh}
-            onScrollBeginDrag={handleCatalogScrollBeginDrag}
-            onScroll={handleCatalogScroll}
-            onLoad={requestAndroidLiquidGlassSceneRefresh}
-            scrollEventThrottle={100}
-            onEndReached={() => handleLoadMore('auto')}
-            onEndReachedThreshold={0.6}
-            showsVerticalScrollIndicator={false}
-          />
-        )}
-    </ScreenStack>
+    <Box
+      testID="models-list-viewport"
+      onLayout={handleViewportLayout}
+      className="flex-1 overflow-hidden"
+      style={{ marginTop: viewportTop, marginBottom }}
+    >
+      {isShowingCatalogLoading ? (
+        <Box
+          className="flex-1 items-center justify-center pb-8 pt-6"
+          style={{ paddingTop: listTopInset }}
+        >
+          <Spinner size="large" />
+          <Text colorRole="tertiary" className="mt-2 ">{t('models.searching', 'Searching Hugging Face...')}</Text>
+        </Box>
+      ) : (
+        <CatalogFlashList
+          key={dataSessionIdentity}
+          initialScrollOffset={restoredCatalogScrollOffset}
+          data={filteredModels}
+          extraData={selectedVariantIds}
+          keyExtractor={(item) => item.id}
+          renderItem={renderModelItem}
+          keyboardShouldPersistTaps="handled"
+          ItemSeparatorComponent={renderItemSeparator}
+          ListHeaderComponent={listHeader}
+          ListEmptyComponent={renderEmptyState}
+          ListFooterComponent={renderFooter}
+          contentContainerStyle={listContentContainerStyle}
+          progressViewOffset={listTopInset}
+          refreshing={isRefreshing}
+          onRefresh={handlePullToRefresh}
+          onScrollBeginDrag={handleCatalogScrollBeginDrag}
+          onScroll={handleCatalogScroll}
+          onLoad={requestAndroidLiquidGlassSceneRefresh}
+          scrollEventThrottle={100}
+          onEndReached={() => handleLoadMore('auto')}
+          onEndReachedThreshold={0.6}
+          showsVerticalScrollIndicator={false}
+        />
+      )}
+    </Box>
   );
   const floatingFilterControls = (
     <Box testID="models-floating-filter-row" className="min-h-9">
       <ModelsFilter
         androidContentBlurTargetRef={warmupContentBlurTargetRef}
         onTriggerRowLayout={handleTriggerRowLayout}
+        availableHeight={availablePanelHeight}
         filters={filters}
         sort={sort}
         onFitsInRamToggle={(enabled) => setFitsInRamOnly(activeTab, enabled)}

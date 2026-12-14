@@ -70,6 +70,7 @@ export async function stopPrivateRuntimeWorkForStorageBlocked(): Promise<void> {
   await audioRecordingService.cleanupCold();
   await cleanupPreparedAudioAfterDrain();
   await referenceVoiceStore.cleanupCold();
+  await llmEngineService.clearLiveChatSession();
 }
 
 export async function resetPrivateAppStorageAndRuntimeStateAfterConfirmation(): Promise<PrivateStorageHealthSnapshot> {

@@ -8,9 +8,27 @@ function getTtsControlTap(node, viewport) {
     || b.left < viewport.left || b.top < viewport.top || b.right > viewport.right || b.bottom > viewport.bottom) {
     throw new Error('Public TTS control has invalid or unavailable cached bounds.');
   }
-  // Play and Pause share the first flow slot; their EN/RU label widths can differ.
+  // Play, Resume and the standalone Replay all turn into Pause in the first slot.
   return { x: b.left + Math.min(12, Math.floor((b.right - b.left) / 4)),
     y: b.top + Math.min(12, Math.floor((b.bottom - b.top) / 4)) };
+}
+
+function getTtsControlIds(phase) {
+  switch (phase) {
+    case 'ready': return ['tts-play'];
+    case 'stopped': return ['tts-replay'];
+    case 'playing': return ['tts-pause', 'tts-replay', 'tts-stop'];
+    case 'paused': return ['tts-play', 'tts-replay', 'tts-stop'];
+    default: return [];
+  }
+}
+
+function controlsReady(snapshot) {
+  const ids = getTtsControlIds(snapshot.state.phase);
+  return ids.length > 0 && ids.every(id => {
+    try { getTtsControlTap(snapshot.controls?.[id], snapshot.viewport); return true; }
+    catch { return false; }
+  });
 }
 
 /** Scroll only a static generated clip, then discard the old coordinates. */
@@ -19,7 +37,7 @@ function createTtsPublicSnapshotReader({ readSnapshot, bringControlsIntoView }) 
     let snapshot = await readSnapshot();
     if (['paused', 'stopped'].includes(snapshot?.state?.phase)
       && Number.isSafeInteger(snapshot.state.sampleCount) && snapshot.state.sampleCount > 0
-      && snapshot.state.sampleCount <= 768000) {
+      && snapshot.state.sampleCount <= 768000 && !snapshot.state.errorCode && !controlsReady(snapshot)) {
       await bringControlsIntoView();
       snapshot = await readSnapshot();
     }
@@ -45,10 +63,6 @@ async function runTtsPublicControls({ readSnapshot, tap, captureScreenshot, dela
     } while (now() < deadline);
     throw new Error('Public TTS player did not settle in the requested state.');
   };
-  const controlsReady = snapshot => ['tts-pause', 'tts-replay', 'tts-stop'].every(id => {
-    try { getTtsControlTap(snapshot.controls?.[id], snapshot.viewport); return true; }
-    catch { return false; }
-  });
   const initial = await wait(snapshot => {
     const s = snapshot.state;
     return s && Number.isFinite(s.position) && Number.isFinite(s.duration) && s.duration > 0
@@ -70,20 +84,19 @@ async function runTtsPublicControls({ readSnapshot, tap, captureScreenshot, dela
     return s;
   };
   const point = (snapshot, id) => getTtsControlTap(snapshot.controls?.[id], snapshot.viewport);
-  const slot = snapshot => point(snapshot, snapshot.state.phase === 'playing' ? 'tts-pause' : 'tts-play');
   const pausedPositions = [];
   const fastScreenshots = [];
   const pauseProof = async (minimum, sourceIds) => {
     const snapshot = await wait(candidate => {
       const s = sameClip(candidate);
-      return s.phase === 'paused' && s.position > minimum && s.position < s.duration;
+      return s.phase === 'paused' && s.position > minimum && s.position < s.duration && controlsReady(candidate);
     }, settleTimeoutMs);
     pausedPositions.push({ sourceIds, position: snapshot.state.position });
     return snapshot;
   };
   const motion = async (snapshot, startId, minimum, name) => {
-    const pausePoint = slot(snapshot);
-    await tap(point(snapshot, startId), startId);
+    const pausePoint = point(snapshot, startId);
+    await tap(pausePoint, startId);
     try {
       await delay(Math.min(800, Math.max(1, Math.floor((clip.duration - minimum) * 1000 / 4))));
       await captureScreenshot(name);
@@ -96,12 +109,15 @@ async function runTtsPublicControls({ readSnapshot, tap, captureScreenshot, dela
   };
   const stop = async snapshot => {
     await tap(point(snapshot, 'tts-stop'), 'tts-stop');
-    return wait(candidate => sameClip(candidate).phase === 'stopped', settleTimeoutMs);
+    return wait(candidate => {
+      const s = sameClip(candidate);
+      return s.phase === 'stopped' && s.position === 0 && controlsReady(candidate);
+    }, settleTimeoutMs);
   };
   const firstObservation = clip.phase === 'playing' ? 'playing' : 'natural_eof';
   let paused;
   if (firstObservation === 'playing') {
-    await tap(slot(initial), 'tts-pause');
+    await tap(point(initial, 'tts-pause'), 'tts-pause');
     paused = await pauseProof(0, ['tts-pause']);
   } else {
     paused = await motion(initial, 'tts-replay', 0, 'tts-public-initial-playing.png');
@@ -115,4 +131,4 @@ async function runTtsPublicControls({ readSnapshot, tap, captureScreenshot, dela
     firstObservation, fastScreenshots, observedPausedPositions: pausedPositions };
 }
 
-module.exports = { createTtsPublicSnapshotReader, getTtsControlTap, runTtsPublicControls };
+module.exports = { createTtsPublicSnapshotReader, getTtsControlIds, getTtsControlTap, runTtsPublicControls };

@@ -5,7 +5,7 @@ const path = require("path");
 const zlib = require("zlib");
 const { spawnSync } = require("child_process");
 const { getEnvFiles, parseEnvFiles } = require("@expo/env");
-const { sanitizeLlamaNeuAssets } = require("../patches/llama-rn-neu-assets");
+const { verifyLlamaVoiceSources } = require("../patches/verify-llama-voices");
 const { applyPhonemizePatch } = require("../patches/phonemize-2.0.1");
 const { normalizeAndroidQaInstance, resolveAndroidQaApplicationId } = require("./android-qa-application-id");
 
@@ -2047,15 +2047,15 @@ function collectBuildProvenance(projectRoot, options = {}) {
     : null;
   const phonemize = applyPhonemizePatch(projectRoot, { check: true });
   const appManifest = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
-  const neuAssetSanitation = appManifest.dependencies?.["llama.rn"]
-    ? sanitizeLlamaNeuAssets(projectRoot, { check: true }).sources : null;
+  const llamaVoiceSources = appManifest.dependencies?.["llama.rn"]
+    ? verifyLlamaVoiceSources(projectRoot) : null;
   const manifest = {
     schemaVersion: BUILD_PROVENANCE_SCHEMA_VERSION,
     variant,
     abi,
     ...(hexagonManifestExists ? { llamaHexagon } : {}),
     ...(phonemize ? { phonemize } : {}),
-    ...(neuAssetSanitation ? { neuAssetSanitation } : {}),
+    ...(llamaVoiceSources ? { llamaVoiceSources } : {}),
     embeddedBundle: includeBundleInputs,
     buildContext,
     toolchains: options.toolchains || collectToolchainVersions(projectRoot, options),

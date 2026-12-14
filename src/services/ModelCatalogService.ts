@@ -66,7 +66,8 @@ import {
   getHuggingFaceModelUrl,
   HF_BASE_URL,
 } from '../utils/huggingFaceUrls';
-import { applyModelVariantSelectionIfAvailable } from '../utils/modelVariants';
+import { applyDefaultCatalogModelVariantSelection, applyModelVariantSelectionIfAvailable } from '../utils/modelVariants';
+import { hasSplitGgufSelection, isSplitGgufFileName } from '../utils/splitGguf';
 import { resolveActiveModelVariant } from '../utils/activeModelVariant';
 import { dedupeModelVariantsByIdentity } from '../utils/modelVariantIdentity';
 import {
@@ -1241,6 +1242,17 @@ export class ModelCatalogService {
     model: ModelMetadata,
     fallbackModel?: ModelMetadata,
   ): ModelMetadata {
+    if (model.variants?.some(variant => isSplitGgufFileName(variant.fileName))) {
+      model = normalizePersistedModelMetadata(model);
+    }
+    if (hasSplitGgufSelection(model)
+      && !this.isSupportedResolvedCatalogFileName(model.resolvedFileName)
+      && !this.isSupportedResolvedCatalogFileName(fallbackModel?.resolvedFileName)) {
+      // Preserve registry ownership of installed files. A cached remote choice
+      // can switch only to a real standalone sibling, never a fabricated path.
+      if (model.localPath || model.lifecycleStatus !== LifecycleStatus.AVAILABLE) return model;
+      return applyDefaultCatalogModelVariantSelection(model);
+    }
     const resolvedFileName = model.resolvedFileName?.trim();
     const downloadFileName = this.extractResolvedFileNameFromDownloadUrl(model.downloadUrl);
     const fallbackFileName = this.isSupportedResolvedCatalogFileName(fallbackModel?.resolvedFileName)
@@ -4709,6 +4721,7 @@ export class ModelCatalogService {
       // Native receipts belong to the current registry record, never a catalog
       // snapshot. The normalizer below retains only the final exact file identity.
       roleValidation: localModel.roleValidation,
+      decisionOnly: remoteModel.decisionOnly?.source === 'gguf' ? remoteModel.decisionOnly : localModel.decisionOnly,
       size: resolvedSize,
       hfRevision: remoteModel.hfRevision ?? localModel.hfRevision,
       resolvedFileName: remoteModel.resolvedFileName ?? localModel.resolvedFileName,

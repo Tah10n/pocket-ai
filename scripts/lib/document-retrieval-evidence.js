@@ -1,3 +1,4 @@
+const { VERSION } = require('../../patches/llama-rn-0.13.0');
 const fixture = require('../../docs/validation/llama-rn-stage5/retrieval-fixtures.json');
 const STEP_IDS = ['prepare_models', 'prepare_corpus', 'stop_prepare', 'prepare_indexes', 'corpus_rankings', 'repeat_query', 'lora_handoff',
   'tool_schema', 'stop_drain', 'next_query', 'cold_reuse', 'delete_corpus', 'deleted_reuse', 'cleanup'];
@@ -5,7 +6,7 @@ const MODES = ['lexical', 'hybrid', 'hybrid_rerank'];
 const ISSUES = ['model_unavailable', 'profile_unverified', 'index_not_ready', 'index_stale', 'quota_exceeded', 'input_too_large',
   'memory_unknown', 'memory_insufficient',
   'invalid_vector', 'invalid_ranking', 'native_failed', 'cancelled', 'ownership_changed', 'restore_failed'];
-const IDENTITIES = { fixtureId: fixture.fixtureId, runtimeVersion: fixture.runtimeVersion, backend: 'cpu',
+const IDENTITIES = { fixtureId: fixture.fixtureId, runtimeVersion: VERSION, backend: 'cpu',
   embeddingSha256: fixture.models[0].sha256, rerankerSha256: fixture.models[1].sha256 };
 const QA_OPERATIONS = [
   'adapter_lookup', 'idle_barrier', 'adapter_apply', 'baseline_probe', 'repeat_probe', 'baseline_compare', 'retrieval_handoff',

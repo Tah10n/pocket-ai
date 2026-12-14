@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ModelMetadata } from '@/types/models';
+import { resolveQuantizationLabel } from '@/services/ModelCatalogFileSelector';
 import { getShortModelLabel } from '@/utils/modelLabel';
 import type { AndroidBlurTargetRef } from '@/utils/androidBlur';
 import { ListPickerSheet, type ListPickerSheetItem } from './ListPickerSheet';
@@ -29,11 +30,16 @@ export function ChatModelSelectorSheet({
   const items = useMemo<ListPickerSheetItem[]>(() => (
     models.map((model) => {
       const isSelected = model.id === currentModelId;
+      const title = model.name || getShortModelLabel(model.id) || model.id;
+      const author = model.author || (model.id.includes('/') ? model.id.split('/')[0] : '');
+      const quantization = model.resolvedFileName && resolveQuantizationLabel(model.resolvedFileName);
+      const details = [author, quantization].filter(value => value && value !== title).join(' · ');
 
       return {
         key: model.id,
-        title: model.name ?? model.id,
-        description: getShortModelLabel(model.id) || model.id,
+        title,
+        description: details || undefined,
+        accessibilityLabel: details ? `${title}, ${details}` : title,
         selected: isSelected,
         disabled: !canSelect,
         testID: `model-option-${model.id}`,

@@ -11,6 +11,7 @@ import { getSendableDraftImageAttachments } from '../../src/utils/chatImageAttac
 import type { AttachmentDraft } from '../../src/types/multimodal';
 import type { ChatDocumentAttachmentDraft, ChatMediaAttachmentDraft } from '../../src/types/attachments';
 import { copiedDraftImageAttachment } from '../fixtures/chatImageAttachmentFixtures';
+import { copiedVideoDraft } from '../fixtures/chatVideoAttachmentFixtures';
 import { getInteractiveWorkRevision } from '../../src/utils/idleTask';
 import { StaticThemeProvider } from '../../src/providers/ThemeProvider';
 import { resolveTheme } from '../../src/design-system/themes/resolver';
@@ -111,6 +112,31 @@ describe('ChatInputBar', () => {
     expect(getByTestId('chat-primary-action-stop')).toBeTruthy();
   });
 
+  it('reports focus and blur of the message field independently of draft edits', () => {
+    const onInputFocusChange = jest.fn();
+    const view = render(<ChatInputBar onSendMessage={jest.fn()} onInputFocusChange={onInputFocusChange} />);
+    const field = view.getByTestId('chat-message-input');
+    const before = getInteractiveWorkRevision();
+    fireEvent(field, 'focus');
+    expect(getInteractiveWorkRevision()).toBeGreaterThan(before);
+    fireEvent.changeText(field, 'Draft');
+    fireEvent(field, 'blur');
+    expect(onInputFocusChange.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('reserves the missing-model prompt for an idle disabled composer', () => {
+    const props = { onSendMessage: jest.fn(), disabled: true };
+    const view = render(<ChatInputBar {...props} />);
+    const placeholder = () => view.getByTestId('chat-message-input').props.placeholder;
+    expect(placeholder()).toBe('chat.inputPlaceholderDisabled');
+    view.rerender(<ChatInputBar {...props} isSending />);
+    expect(placeholder()).toBe('chat.inputAnswering');
+    view.rerender(<ChatInputBar {...props} isSending disabledPlaceholder="Reading documents" />);
+    expect(placeholder()).toBe('Reading documents');
+    view.rerender(<ChatInputBar {...props} disabled={false} disabledPlaceholder="Stale" />);
+    expect(placeholder()).toBe('chat.inputPlaceholder');
+  });
+
   it('keeps the send and stop actions the same size as the attachment action', () => {
     const actionProps = {
       draft: 'Ready',
@@ -121,9 +147,9 @@ describe('ChatInputBar', () => {
     const { getByTestId, rerender } = render(<ChatInputBar {...actionProps} />);
     const attachmentClassName = getByTestId('chat-attach-menu-button').props.className as string;
 
-    expect(attachmentClassName).toEqual(expect.stringContaining('h-8 w-8'));
+    expect(attachmentClassName).toEqual(expect.stringContaining('h-10 w-10'));
     expect(getByTestId('chat-primary-action-send').props.className).toEqual(
-      expect.stringContaining('h-8 w-8'),
+      expect.stringContaining('h-10 w-10'),
     );
 
     rerender(
@@ -135,7 +161,7 @@ describe('ChatInputBar', () => {
     );
 
     expect(getByTestId('chat-primary-action-stop').props.className).toEqual(
-      expect.stringContaining('h-8 w-8'),
+      expect.stringContaining('h-10 w-10'),
     );
   });
 
@@ -156,7 +182,9 @@ describe('ChatInputBar', () => {
     );
 
     expect(glassComposer.getByTestId('chat-input-bar-capsule')).toBeTruthy();
-    expect(glassComposer.getByTestId('chat-input-bar-row').props.className).toContain('h-full');
+    expect(glassComposer.getByTestId('chat-input-bar-capsule').props.className).toContain('min-h-[48px]');
+    expect(glassComposer.getByTestId('chat-input-bar-row').props.className).not.toContain('h-full');
+    expect(glassComposer.getByTestId('chat-message-input').props.multiline).toBe(true);
     glassComposer.unmount();
 
     const resolvedGlassTheme = resolveTheme('glass', 'dark');
@@ -171,7 +199,7 @@ describe('ChatInputBar', () => {
     );
 
     expect(flattenStyle(darkGlassComposer.getByTestId('chat-input-bar-capsule').props.style)).toMatchObject({
-      backgroundColor: resolvedGlassTheme.colors.surfaceOverlay,
+      backgroundColor: resolvedGlassTheme.materials.chrome.composer.neutral.accessibilityFallback.fill.color,
       borderColor: withMaterialPaintOpacity(resolvedGlassTheme.colors.borderSubtle, 0.16),
       boxShadow: [{
         blurRadius: 5,
@@ -398,15 +426,22 @@ describe('ChatInputBar', () => {
     expect(container.props.className).not.toContain('border-t');
   });
 
-  it('centers single-line composer text without extra vertical padding', () => {
+  it('wraps long drafts within a bounded field and keeps the send action at the bottom', () => {
     const onSendMessage = jest.fn();
-    const { getByPlaceholderText } = render(
+    const { getByPlaceholderText, getByTestId } = render(
       <ChatInputBar onSendMessage={onSendMessage} />,
     );
 
     const input = getByPlaceholderText('chat.inputPlaceholder');
-
+    const draft = 'One paragraph.\nA second sentence. '.repeat(12);
+    fireEvent.changeText(input, draft);
+    expect(getByTestId('chat-message-input').props.value).toBe(draft);
+    expect(getByTestId('chat-input-bar-trailing-actions').props.className).toContain('self-end');
+    expect(input.props.multiline).toBe(true);
+    expect(input.props.submitBehavior).toBe('blurAndSubmit');
     expect(input.props.textAlignVertical).toBe('center');
+    expect(input.props.className).toContain('max-h-32');
+    expect(input.props.className).not.toContain('h-full');
     expect(input.props.className).toContain('py-0');
     expect(input.props.className).not.toContain('leading-5');
   });
@@ -466,6 +501,30 @@ describe('ChatInputBar', () => {
     expect(onAttachDocuments).not.toHaveBeenCalled();
     expect(onAttachAudio).not.toHaveBeenCalled();
     expect(queryByTestId('chat-attachment-menu-sheet')).toBeNull();
+  });
+
+  it('shows video limits, allows a clip alone, and blocks sending if vision becomes unavailable', async () => {
+    const props = {
+      onSendMessage: jest.fn(), onAttachVideo: jest.fn(), onAttachImages: jest.fn(),
+      imageAttachmentsEnabled: true, videoAttachmentsEnabled: true,
+    };
+    const view = render(<ChatInputBar {...props} />);
+    fireEvent.press(view.getByTestId('chat-attach-menu-button'));
+    const video = view.getByTestId('chat-attach-video-button');
+    expect(video.props.accessibilityHint).toBe('chat.attachments.videoLimits');
+    fireEvent.press(video);
+    expect(props.onAttachVideo).toHaveBeenCalledTimes(1);
+    const mediaAttachmentDrafts = [copiedVideoDraft()];
+    view.rerender(<ChatInputBar {...props} mediaAttachmentDrafts={mediaAttachmentDrafts} />);
+    expect(view.getByText('chat.attachments.videoSilent').props.numberOfLines).toBe(2);
+    fireEvent.press(view.getByLabelText('chat.sendAccessibilityLabel'));
+    await waitFor(() => expect(props.onSendMessage).toHaveBeenCalledWith(''));
+    view.rerender(<ChatInputBar {...props} mediaAttachmentDrafts={mediaAttachmentDrafts} draft="Explain" videoAttachmentsEnabled={false} />);
+    fireEvent.press(view.getByLabelText('chat.sendAccessibilityLabel'));
+    expect(props.onSendMessage).toHaveBeenCalledTimes(1);
+    fireEvent.press(view.getByTestId('chat-attach-menu-button'));
+    expect(view.queryByTestId('chat-attach-video-button')).toBeNull();
+    expect(view.getByTestId('chat-attach-image-button').props.accessibilityState.disabled).toBe(true);
   });
 
   it('renders document attachment chips and allows attachment-only sends', async () => {
@@ -1064,6 +1123,7 @@ describe('ChatInputBar', () => {
   it.each([
     'chat.visionReadiness.ready',
     'chat.visionReadiness.textOnly',
+    'chat.visionReadiness.initializing',
   ])('keeps passive image readiness %s out of persistent composer space', (readinessKey) => {
     const screen = render(
       <ChatInputBar
@@ -1081,10 +1141,21 @@ describe('ChatInputBar', () => {
       .toBe(readinessKey);
   });
 
+  it('keeps the vision startup warning visible for a selected image', () => {
+    const screen = render(
+      <ChatInputBar onSendMessage={jest.fn()} onAttachImages={jest.fn()}
+        attachmentDrafts={[{ id: 'selected', pickerUri: 'file:///a.jpg', previewUri: 'file:///a.jpg', copyStatus: 'copied' }]}
+        imageAttachmentsEnabled={false} imageAttachmentsDisabledReason="chat.visionReadiness.initializing" />,
+    );
+    expect(screen.getByTestId('chat-image-attachment-readiness-text').props.children)
+      .toBe('chat.visionReadiness.initializing');
+  });
+
   it.each([
     ['image', 'isImageAttachmentActionBusy', 'preparingImage'],
     ['document', 'isDocumentAttachmentActionBusy', 'preparingDocument'],
     ['audio', 'isAudioAttachmentActionBusy', 'preparingAudio'],
+    ['video', 'isVideoAttachmentActionBusy', 'preparingVideo'],
   ] as const)('explicitly clears the Android busy state when the %s picker finishes', (kind, busyProp, hint) => {
     const restorePlatform = mockPlatformOS('android');
     try {
@@ -1093,6 +1164,8 @@ describe('ChatInputBar', () => {
         onAttachImages: jest.fn(),
         onAttachDocuments: jest.fn(),
         onAttachAudio: jest.fn(),
+        onAttachVideo: jest.fn(),
+        videoAttachmentsEnabled: true,
         imageAttachmentsEnabled: true,
         documentAttachmentsEnabled: true,
         audioAttachmentsSupported: true,

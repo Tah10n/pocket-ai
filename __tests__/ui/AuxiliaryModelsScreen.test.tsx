@@ -1,16 +1,17 @@
 import React from 'react';
 import { Alert, StyleSheet } from 'react-native';
-import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, renderHook, waitFor, within } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuxiliaryModelsScreen } from '../../src/ui/screens/AuxiliaryModelsScreen';
 import { useFeatureModels } from '../../src/hooks/useFeatureModels';
+import { useChatSearchSetup } from '../../src/hooks/useChatSearchSetup';
 import * as generation from '../../src/services/ChatGenerationService';
 import { documentIndexStore } from '../../src/services/DocumentIndexStore';
 import { registry } from '../../src/services/LocalStorageRegistry';
 import { getAuxiliarySelection, selectAuxiliaryModel } from '../../src/services/AuxiliaryModelService';
 import { getRetrievalModelMetadata, VERIFIED_RETRIEVAL_PROFILES } from '../../src/services/DocumentRetrievalProfiles';
 import { getSettings, resetSettings, updateSettings } from '../../src/services/SettingsStore';
-import { DEFAULT_TTS_PROFILE_ID, TTS_EXECUTION_PROFILES } from '../../src/services/TtsExecutionProfiles';
+import { DEFAULT_TTS_PROFILE_ID, RUSSIAN_TTS_PROFILE_ID, TTS_EXECUTION_PROFILES } from '../../src/services/TtsExecutionProfiles';
 import { TtsModelSetupService, getRecommendedTtsModelMetadata } from '../../src/services/TtsModelSetupService';
 import { useDownloadStore } from '../../src/store/downloadStore';
 import { LifecycleStatus, type ModelMetadata } from '../../src/types/models';
@@ -25,8 +26,10 @@ const mockPause = jest.fn(async () => undefined);
 const mockCancel = jest.fn(async () => undefined);
 const mockNetworkType = jest.fn(() => 'wifi');
 let mockCanGoBack = true;
+let mockChatSetup: string | undefined;
 let mockTheme = resolveTheme('default', 'light');
 jest.mock('expo-router', () => ({
+  useLocalSearchParams: () => ({ chatSetup: mockChatSetup }),
   useRouter: () => ({ back: mockBack, push: mockPush, replace: mockReplace, canGoBack: () => mockCanGoBack }),
 }));
 jest.mock('../../src/providers/ThemeProvider', () => ({
@@ -72,6 +75,7 @@ describe('model settings by feature', () => {
     jest.clearAllMocks();
     mockTheme = resolveTheme('default', 'light');
     mockCanGoBack = true;
+    mockChatSetup = undefined;
     mockNetworkType.mockReturnValue('wifi');
     resetSettings();
     updateSettings({ activeModelId: 'chat/current' });
@@ -169,6 +173,63 @@ describe('model settings by feature', () => {
       expect(mockBack).toHaveBeenCalled();
     });
 
+  it('requests E5 separately and returns to the chat only after an explicit verified selection', async () => {
+    const enable = jest.fn(() => true);
+    const owner = renderHook(() => useChatSearchSetup('draft', true, () => true, enable));
+    mockChatSetup = owner.result.current();
+    const view = render(screen('search'));
+    expect(view.getByText('featureModels.chatSearchIntro')).toBeTruthy();
+    expect(view.getByTestId('feature-search-size-embedding')).toBeTruthy();
+    expect(view.getByTestId('feature-search-size-reranker')).toBeTruthy();
+    expect(view.queryByTestId('feature-enable-chat-search')).toBeNull();
+    expect(useDownloadStore.getState().queue).toEqual([]);
+    fireEvent.press(view.getByTestId('feature-download-embedding'));
+    await waitFor(() => expect(useDownloadStore.getState().queue).toHaveLength(1));
+    expect(useDownloadStore.getState().queue[0]).toMatchObject({ id: embedding.id, size: embedding.size, sha256: embedding.sha256 });
+    act(() => {
+      registry.saveModels([installed(embedding)]);
+      useDownloadStore.setState({ queue: [] });
+    });
+    expect(getAuxiliarySelection('embedding')).toBeUndefined();
+    expect(enable).not.toHaveBeenCalled();
+    expect(mockBack).not.toHaveBeenCalled();
+    fireEvent.press(view.getByTestId('feature-enable-chat-search'));
+    expect(getAuxiliarySelection('embedding')?.id).toBe(embedding.id);
+    expect(getAuxiliarySelection('reranker')).toBeUndefined();
+    expect(enable).toHaveBeenCalledTimes(1);
+    expect(mockBack).toHaveBeenCalledTimes(1);
+    expect(getSettings().activeModelId).toBe('chat/current');
+  });
+
+  it('ignores unknown setup links and refuses activation if the initiating chat is gone', () => {
+    registry.saveModels([installed(embedding)]);
+    mockChatSetup = 'unknown';
+    const direct = render(screen('search'));
+    expect(direct.queryByTestId('feature-enable-chat-search')).toBeNull();
+    direct.unmount();
+    const enable = jest.fn(() => true);
+    const owner = renderHook(() => useChatSearchSetup('thread', true, () => true, enable));
+    mockChatSetup = owner.result.current();
+    const view = render(screen('search'));
+    owner.unmount();
+    fireEvent.press(view.getByTestId('feature-enable-chat-search'));
+    expect(enable).not.toHaveBeenCalled();
+    expect(mockBack).not.toHaveBeenCalled();
+    expect(getAuxiliarySelection('embedding')).toBeUndefined();
+    expect(Alert.alert).toHaveBeenCalledWith('chat.retrieval.title', 'featureModels.chatChanged');
+  });
+
+  it('rechecks the stored search receipt before acting on a previously valid choice', () => {
+    const ready = installed(embedding);
+    registry.saveModels([ready]);
+    const { result } = renderHook(() => useFeatureModels('search'));
+    const option = result.current.options.find(item => item.role === 'embedding')!;
+    const choose = result.current.choose;
+    act(() => { registry.saveModels([{ ...ready, downloadIntegrity: undefined }]); });
+    act(() => { expect(choose('embedding', option)).toBe(false); });
+    expect(getAuxiliarySelection('embedding')).toBeUndefined();
+  });
+
   it('queues only the pinned search file and preserves the active chat through selection and clear', async () => {
     const view = render(screen('search'));
     fireEvent.press(view.getByTestId('feature-download-embedding'));
@@ -246,6 +307,23 @@ describe('model settings by feature', () => {
     expect(getSettings().auxiliaryModels?.reranker).toBeUndefined();
   });
 
+  it.each(['en', 'ru'])('recommends an appropriate first voice for %s without starting a download', language => {
+    const translation = jest.requireMock('react-i18next');
+    translation.__setMockLanguage(language);
+    const id = language === 'ru' ? RUSSIAN_TTS_PROFILE_ID : DEFAULT_TTS_PROFILE_ID;
+    try {
+      const view = render(screen('speech'));
+      const cards = view.getAllByTestId(/^feature-model-/u);
+      expect(cards[0]).toBe(view.getByTestId(`feature-model-${id}`));
+      expect(within(cards[0]).getByText('tts.setup.title')).toBeTruthy();
+      expect(view.getAllByText('tts.setup.title')).toHaveLength(1);
+      expect(useDownloadStore.getState().queue).toEqual([]);
+      view.unmount();
+    } finally {
+      translation.__setMockLanguage('en');
+    }
+  });
+
   it('respects the cellular setting before either install', () => {
     mockNetworkType.mockReturnValue('cellular');
     updateSettings({ allowCellularDownloads: false });
@@ -265,6 +343,7 @@ describe('model settings by feature', () => {
     registry.saveModels([installed(embedding)]);
     const view = render(screen('speech'));
     expect(view.queryByText(embedding.name)).toBeNull();
+    expect(view.getByText('featureModels.speechIntro')).toBeTruthy();
     expect(view.queryByTestId('feature-selected-tts')).toBeNull();
     act(() => { registry.saveModels([ready]); });
     expect(view.getByTestId('feature-selected-tts')).toBeTruthy();
@@ -272,6 +351,10 @@ describe('model settings by feature', () => {
     expect(mockPush).toHaveBeenCalledWith({ pathname: '/model-details', params: { modelId: ready.id } });
     fireEvent.press(view.getByTestId('feature-clear-tts'));
     expect(getSettings().autoSelectTtsModel).toBe(false);
+    expect(view.getByText('featureModels.speechReady')).toBeTruthy();
+    const actions = within(view.getByTestId(`feature-actions-${voice.id}`));
+    expect(actions.getByTestId(`feature-details-${ready.id}`)).toBeTruthy();
+    expect(actions.getByTestId(`feature-use-${voice.id}`)).toHaveTextContent('tts.setup.use');
     fireEvent.press(view.getByTestId(`feature-use-${voice.id}`));
     expect(getAuxiliarySelection('tts')?.id).toBe(ready.id);
     expect(getSettings().activeModelId).toBe('chat/current');

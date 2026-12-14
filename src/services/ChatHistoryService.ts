@@ -1,4 +1,5 @@
 import { useChatStore } from '../store/chatStore';
+import { llmEngineService } from './LLMEngineService';
 import { AppError } from './AppError';
 import { stopAllGenerationWork } from './ChatGenerationService';
 import { notificationService } from './NotificationService';
@@ -35,6 +36,7 @@ export async function clearChatHistory(): Promise<number> {
         { details: { drainResult } },
       );
     }
+    await llmEngineService.clearLiveChatSession();
     const store = useChatStore.getState();
     const removedThreadIds = Object.keys(store.threads);
     let removedThreads = store.clearAllThreads();

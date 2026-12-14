@@ -53,14 +53,15 @@ function ActionPill({
     <ScreenActionPill
       testID={testID}
       onPress={onPress}
+      accessibilityLabel={label}
       tone={tone}
-      size="sm"
+      size="md"
+      hitSlop={{ top: 4, bottom: 4 }}
       className={className ?? 'min-w-0 basis-0 flex-1'}
     >
       <Text
-        numberOfLines={1}
         colorRole={tone === 'primary' ? 'onAccent' : 'softAction'}
-        className="text-center text-sm font-semibold"
+        className="min-w-0 shrink text-center text-sm font-semibold"
       >
         {label}
       </Text>
@@ -219,7 +220,7 @@ function ModelDownloadProgressInner({
           >
             <MaterialSymbols name={progressPresentation.iconName} size="sm" colorRole={progressColorRole} />
           </ScreenIconTile>
-          <Text numberOfLines={1} colorRole={progressColorRole} className="min-w-0 flex-1 text-xs font-semibold uppercase tracking-wide">
+          <Text colorRole={progressColorRole} className="min-w-0 flex-1 text-xs font-semibold uppercase tracking-wide">
             {progressPresentation.label}
           </Text>
         </Box>
@@ -464,10 +465,11 @@ export function ModelLifecycleActionRow({
     <Box className={className ?? 'flex-row items-center gap-2'}>
       {model.lifecycleStatus === LifecycleStatus.AVAILABLE ? (
         model.accessState === ModelAccessState.AUTH_REQUIRED ? (
-          <ActionPill label={t('models.setToken')} onPress={onConfigureToken} className={pillClassName} />
+          <ActionPill label={t('models.setToken')} tone="primary" onPress={onConfigureToken} className={pillClassName} />
         ) : model.accessState === ModelAccessState.ACCESS_DENIED ? (
           <ActionPill
             label={t('models.openOnHuggingFace')}
+            tone="primary"
             onPress={() => onOpenModelPage(model.id)}
             className={pillClassName}
           />
@@ -509,16 +511,6 @@ export function ModelLifecycleActionRow({
         />
       ) : null}
 
-      {projectorDownloadAction ? (
-        <ActionPill
-          testID={projectorDownloadAction.testID}
-          label={t(projectorDownloadAction.labelKey)}
-          tone="primary"
-          onPress={() => onDownload(model)}
-          className={pillClassName}
-        />
-      ) : null}
-
       {installed && canChat ? (
         <>
           <ActionPill
@@ -534,6 +526,15 @@ export function ModelLifecycleActionRow({
             className={pillClassName}
           />
         </>
+      ) : null}
+
+      {projectorDownloadAction ? (
+        <ActionPill
+          testID={projectorDownloadAction.testID}
+          label={t(projectorDownloadAction.labelKey)}
+          onPress={() => onDownload(model)}
+          className={pillClassName}
+        />
       ) : null}
 
       {model.lifecycleStatus === LifecycleStatus.DOWNLOADED && !canChat ? (

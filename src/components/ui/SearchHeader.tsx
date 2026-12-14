@@ -121,13 +121,13 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
             testID="models-search-glass"
             androidBlurTargetRef={androidContentBlurTargetRef}
             shape="full"
-            className="h-12 rounded-full px-1.5 py-1"
+            className="min-h-12 rounded-full px-1.5 py-1"
           >
             <ScreenInlineInput
               containerTestID="models-search-input"
               variant="composer"
               embedded
-              className="flex-1 border-0 bg-transparent dark:bg-transparent"
+              className="w-full border-0 bg-transparent dark:bg-transparent"
               style={styles.transparentInlineInput}
               accessibilityLabel={searchPlaceholder}
               placeholder={searchPlaceholder}
@@ -151,7 +151,7 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
             testID="models-tabs-glass"
             androidBlurTargetRef={androidContentBlurTargetRef}
             shape="full"
-            className="h-10 rounded-full"
+            className="min-h-10 rounded-full"
           >
             <ScreenSegmentedControl
               testID="models-tab-control"
@@ -160,7 +160,7 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
               options={[...tabOptions]}
               density="compact"
               embedded
-              className="h-full flex-1 border-0 bg-transparent dark:bg-transparent"
+              className="min-h-10 border-0 bg-transparent dark:bg-transparent"
             />
           </ScreenChromeBar>
 

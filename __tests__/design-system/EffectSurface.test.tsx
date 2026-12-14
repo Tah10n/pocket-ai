@@ -124,7 +124,7 @@ describe('EffectSurface', () => {
     const surface = screen.getByTestId('unknown-effect-surface');
 
     expect(StyleSheet.flatten(surface.props.style)).toMatchObject({
-      backgroundColor: mockResolvedTheme.colors.surfaceOverlay,
+      backgroundColor: mockResolvedTheme.materials.chrome.header.neutral.accessibilityFallback.fill.color,
       borderColor: withMaterialPaintOpacity(mockResolvedTheme.colors.borderSubtle, 0.2),
       borderWidth: 1,
       boxShadow: [{
@@ -212,7 +212,7 @@ describe('EffectSurface', () => {
     expect(StyleSheet.flatten(
       screen.getByTestId('reduced-transparency-surface').props.style,
     )).toMatchObject({
-      backgroundColor: mockResolvedTheme.colors.surfaceOverlay,
+      backgroundColor: mockResolvedTheme.materials.chrome.header.neutral.accessibilityFallback.fill.color,
       borderColor: withMaterialPaintOpacity(mockResolvedTheme.colors.borderSubtle, 0.2),
       borderWidth: 1,
       boxShadow: [{

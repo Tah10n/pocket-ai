@@ -17,6 +17,8 @@ import {
   normalizeChatAttachmentLocalUri,
   validateChatImageAttachmentBounds,
 } from './chatImageAttachments';
+import { isPreparedVideoAttachment } from './chatVideoAttachments';
+import { isPreparedVideoMetadata } from './videoClip';
 
 export const MAX_CHAT_ATTACHMENTS_BY_KIND: Record<ChatAttachmentKind, number> = {
   image: 4,
@@ -600,12 +602,12 @@ export function getSendableDraftMediaAttachments(
         && draft.audio?.format !== undefined;
     }
 
-    return false;
+    return isPreparedVideoAttachment(draft);
   });
 }
 
 export function validateChatMediaAttachmentLimit(
-  kind: Extract<ChatAttachmentKind, 'audio'>,
+  kind: Extract<ChatAttachmentKind, 'audio' | 'video'>,
   currentCount: number,
   incomingCount = 1,
 ): { ok: true; allowedRemaining: number } | { ok: false; reason: 'limit_exceeded'; allowedRemaining: number } {
@@ -662,7 +664,7 @@ export function resolveChatAttachmentRuntimeInputs(kind: ChatAttachmentKind): Ch
     case 'document':
       return ['document_text'];
     case 'video':
-      return [];
+      return ['video_frames'];
     default:
       return [];
   }
@@ -671,11 +673,11 @@ export function resolveChatAttachmentRuntimeInputs(kind: ChatAttachmentKind): Ch
 export function resolveRequiredNativeCapabilities(kind: ChatAttachmentKind): ChatAttachmentNativeCapability[] {
   switch (kind) {
     case 'image':
+    case 'video':
       return ['vision'];
     case 'audio':
       return ['audio'];
     case 'document':
-    case 'video':
     default:
       return [];
   }
@@ -937,6 +939,7 @@ export function normalizePersistedChatAttachment(
           ...(durationMs !== undefined ? { durationMs } : null),
           ...(width !== undefined ? { width } : null),
           ...(height !== undefined ? { height } : null),
+          ...(isPreparedVideoMetadata(video) ? { frameCount: video.frameCount, sha256: video.sha256 } : null),
           derivedAttachmentIds: normalizeStringList(video.derivedAttachmentIds) ?? [],
           samplingVersion,
         },

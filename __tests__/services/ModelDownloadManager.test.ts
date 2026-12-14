@@ -5941,6 +5941,17 @@ describe('ModelDownloadManager Basic', () => {
     }
   });
 
+  it.each([
+    { resolvedFileName: 'nested/flash-00001-of-00004.gguf' },
+    { resolvedFileName: 'whole.gguf', downloadUrl: 'https://cdn.example/flash%2D00004-of-00004%2Egguf?download=1' },
+    { resolvedFileName: undefined, downloadUrl: 'https://example.org/flash-00002-of-00004.gguf' },
+  ])('rejects direct single-part downloads before creating a transfer (%#)', async overrides => {
+    useDownloadStore.setState({ queue: [], activeDownloadId: null });
+    await expect(runDownloadModel({ ...overrides, allowUnknownSizeDownload: true }))
+      .rejects.toThrow('MODEL_METADATA_UNAVAILABLE');
+    expect(FileSystem.createDownloadResumable).not.toHaveBeenCalled();
+  });
+
   it('rejects downloads when the GGUF filename still needs a tree probe', async () => {
     useDownloadStore.setState({ queue: [], activeDownloadId: null });
 

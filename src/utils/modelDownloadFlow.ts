@@ -7,6 +7,7 @@ import { selectModelProjectorLifecycleState, type ModelProjectorLifecycleState }
 import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../types/models';
 import type { ModelDownloadRequestOptions } from '../types/downloads';
 import { isChatCatalogModel } from './modelDiscovery';
+import { hasSplitGgufSelection } from './splitGguf';
 import {
   getConfiguredMtpDraftArtifact,
   getSelectedMtpDraftArtifact,
@@ -153,6 +154,11 @@ export function startModelDownloadFlow({
         : model;
 
       onResolvedModel?.(resolvedModel);
+
+      if (hasSplitGgufSelection(resolvedModel)) {
+        Alert.alert(t('models.actionFailedTitle'), t('common.errors.downloadMetadataUnavailable'));
+        return;
+      }
 
       // A lazy repository probe can reveal a different purpose after the tap.
       if (chatOnly && !isChatCatalogModel(resolvedModel)) {

@@ -1,34 +1,38 @@
 # llama.rn capability inventory
 
-This inventory covers the public entry point of **llama.rn 0.13.0-rc.3**, pinned exactly in `package.json` and `package-lock.json`. The selected tag's source and installed declarations are the contract; availability in that contract does not establish model support or successful native execution. Stage 1 updates the runtime and existing integration. Stage 2 adds model purposes, companion preparation and exclusive temporary auxiliary loading. Stage 3 adds generation settings, shared prompt preparation, restricted structured output and transactional adapter management. Stage 4 adds the bounded local tool protocol, executor, history and chat integration. Stage 5 implements local document embeddings, hybrid retrieval and optional native reranking. Stage 6 implements bounded local speech through token and continuous-embedding pipelines. Implementation and native acceptance remain separate; earlier Android CPU receipts keep their original source/APK scope. The [Stage 5 Android CPU protocol](llama-rn-013-stage5-acceptance.md) passed on its recorded source/APK; ordinary control captures and measured bounds are recorded there with explicit observation and answer-quality limits. [Stage 6 device and content acceptance](validation/llama-rn-stage6/acceptance.md) records exact-pair Android CPU and independent local ASR results, with fresh source/APK identities and historical observations stated separately.
+Pocket AI pins **llama.rn 0.13.0** in `package.json` and `package-lock.json`.
+Read the [upstream API](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts)
+together with the [application patch](../patches/llama-rn-0.13.0.js).
+The patch checks source hashes before modifying the bridge, slot manager and
+sources under `vendor/llama.cpp` and `vendor/codec.cpp`. Native changes require
+a rebuilt binary.
 
 ## Stable runtime compatibility review
 
-The [0.13.0 stable API](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts)
-differs from the pinned release candidate. The Android and iOS build checks
-and existing model results apply only to the pinned runtime. See the
-[audio acceptance](validation/llama-rn-stage7/acceptance.md) and
-[parallel CPU acceptance](validation/llama-rn-stage8/acceptance.md) for tested cases.
+The inventory distinguishes implemented paths from device results. Earlier
+[Android speech](validation/llama-rn-stage6/acceptance.md),
+[recording](validation/llama-rn-stage7/acceptance.md) and
+[queue](validation/llama-rn-stage8/acceptance.md) checks covered the specific
+builds, models and backends in those reports. They do not validate the
+current runtime, live prompt reuse, MP4 input or Russian speech.
 
-| Area | Change required before switching to stable |
-| --- | --- |
-| Speech | Replace the removed voice lookup helpers and structured reference payloads. Revalidate offline text preparation and the synthetic voice against the selected codec. |
-| Reference voices | The new PCM speaker API creates a ready speaker. Replace the separate bake step and its row receipts. Verify cancellation, ownership, encrypted storage and cold recreation. |
-| Continuous audio | Migrate the embedding decoder to `decodeAudioLatents` and verify sample count, output content and playback independently for each supported model. |
-| Queue | Check typed embedding callbacks, rejection handling, cancellation, native slot release and profile restoration with the [new bridge](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/jsi.ts). |
-| Native build | Reconcile the guarded patches with `vendor/llama.cpp` and `vendor/codec.cpp`, including the removal of `src/tts-voices.ts`. Verify the actual source builds and packaged assets on Android and iOS. |
-
-The package version, patch fingerprints, native artifacts and adapter contracts
-must move together. Replacing the package alone fails installation. A stable
-runtime build needs fresh device results before release.
+| Area | Current integration | What to verify on a new build |
+| --- | --- | --- |
+| Chat | One live CPU slot can reuse an evaluated token prefix for the next turn in the same chat. | Compare a continuation with the same prompt under another owner. Check cancellation and clearing. |
+| Video | Android prepares one short silent AVC clip for a loaded vision model. | Check admission, decoding, frame content and rejection of invalid clips. |
+| Speech | Codec voices, ready PCM speaker handles and token or latent decoding follow the stable API. | Check each exact model and codec pair, spoken content, cancellation, cleanup and chat restoration. |
+| Queue | The adapter handles typed embedding callbacks and terminal errors. | Confirm cancellation and native slot release on the target backend. |
 
 ## Stage 2 resource workflow
 
 The **Chat models** catalog, its file picker and the chat switcher hide dedicated
-embedding, reranking and speech files. File-specific declarations can distinguish
+embedding, reranking and speech files. They also exclude confirmed decision-only
+models and numbered parts of multi-file GGUFs. A single part cannot represent a
+complete model or its memory requirements. Previously downloaded parts can still
+be removed from storage. File-specific declarations can distinguish
 chat variants inside a mixed repository. Older files without purpose metadata
-remain available for chat. **Settings → Document search** and **Settings → Read aloud**
-provide separate model selection and downloads for those features.
+remain available for chat. **Settings → Chat features** groups **Document search**
+and **Read aloud**. Each has its own selection and downloads.
 
 Model details shows independent purpose evidence for chat, embedding, reranker and TTS.
 Catalog task and model-card declarations and GGUF metadata remain distinct from filename,
@@ -66,12 +70,13 @@ and timeouts keep uncertain native resources blocked; a timer is not a release r
 Deletion uses the same ownership barrier. Restore errors stay visible and do not
 rewrite history or silently choose another model.
 
-File presence, selected-profile completeness, memory admission, loaded context and
-native operation receipts are separate states. Stage 6 adds bounded TTS synthesis as
-described below; Stage 8.1 adds bounded queued text execution and explicit two-answer comparison. Sessions remain deferred. Stage 3 applies
-verified LoRA resources as described below.
-Ordinary and auxiliary contexts retain `n_parallel: 1`; explicit supported text comparison uses two slots within one heavy context. All contexts retain
-`state_cache_budget_mb: 0` and `state_cache_max_checkpoints: 8`.
+File presence, selection, available memory and native execution are distinct
+checks. Ordinary and auxiliary contexts use one slot. Explicit two-answer
+comparison uses two slots in one context. All contexts keep
+`state_cache_budget_mb: 0` and `state_cache_max_checkpoints: 8`. The separate
+[live prompt reuse path](parallel-requests.md#live-prompt-reuse) retains a
+bounded list of evaluated token IDs in RAM alongside the current CPU context.
+It creates no session files or additional KV copy.
 See [stage 2 Android acceptance](llama-rn-013-stage2-acceptance.md) for actual native
 results, exact fixtures and independently reported unavailable combinations.
 
@@ -83,25 +88,51 @@ The current chat's **Document search** control selects **Keywords** or **Hybrid*
 
 Encrypted derived indexes include source/extractor/chunking identities, exact model bytes and SHA-256, source revision, tokenizer and special-token rules, prefixes, pooling, dimensions, normalization and runtime/source-patch identity. An index is readable only after its final manifest commits. Restart reuses compatible vectors and reopens only currently owned attachment files. Stale or unfinished generations do not become ready. After successful chat hydration, startup scope/manifest reconciliation also removes ready indexes whose committed document owner disappeared; unknown hydration ownership does not trigger that purge. This reconciliation starts no parser or inference work. Draft indexes publish only after the attachment transaction commits. Removed attachments, committed branch pruning, chat deletion and private-data reset invalidate the corresponding derived data.
 
-When a chat model A is loaded, one existing engine owner spans A → B → A for Hybrid and A → B → C → A with reranking. Preparation can run without a loaded A; publication still requires current committed attachment ownership. Keywords with reranking uses C without an embedding model/index and restores A when it was suspended; empty/overview queries retain the existing overview path without either auxiliary call. B and C run sequentially and cannot overlap a user response. When A was suspended, restoration verifies its actual effective profile, including ordered LoRA bindings/scales and companion identity. A confirmed safe failure can use the existing lexical path with an explicit reason. After admitted native work, fallback or continuation requires confirmed safe drain and a verified restoration receipt. Cancellation, changed ownership, unknown native drain or failed restoration cannot become a hidden fallback or a continued response. The actual callback, including tokenization, source enumeration and the complete in-flight rerank batch, retains ownership until settlement. Stop can restore unchanged A after confirmed drain but cannot continue the cancelled request; rc.3 exposes no operation-wide embedding/rerank cancellation API. `parallel.embedding` and `parallel.rerank` now run with one enabled slot under that same owner. Their handles have no individual Stop; admission, final settlement and native slot release remain separate. `n_parallel: 1`, `state_cache_budget_mb: 0` and `state_cache_max_checkpoints: 8` remain unchanged.
+When a chat model A is loaded, one existing engine owner spans A → B → A for Hybrid and A → B → C → A with reranking. Preparation can run without a loaded A; publication still requires current committed attachment ownership. Keywords with reranking uses C without an embedding model/index and restores A when it was suspended; empty/overview queries retain the existing overview path without either auxiliary call. B and C run sequentially and cannot overlap a user response. When A was suspended, restoration verifies its actual effective profile, including ordered LoRA bindings/scales and companion identity. A confirmed safe failure can use the existing lexical path with an explicit reason. After admitted native work, fallback or continuation requires confirmed safe drain and a verified restoration receipt. Cancellation, changed ownership, unknown native drain or failed restoration cannot become a hidden fallback or a continued response. The actual callback, including tokenization, source enumeration and the complete in-flight rerank batch, retains ownership until settlement. Stop can restore unchanged A after confirmed drain but cannot continue the cancelled request; the queued embedding and reranking handles expose no individual cancellation method. `parallel.embedding` and `parallel.rerank` now run with one enabled slot under that same owner. Their handles have no individual Stop; admission, final settlement and native slot release remain separate. `n_parallel: 1`, `state_cache_budget_mb: 0` and `state_cache_max_checkpoints: 8` remain unchanged.
 
-The initial admitted profiles are the exact multilingual E5-small Q8_0 embedding and BGE-reranker-v2-m3 Q4_K_M artifacts in [the pinned fixture manifest](validation/llama-rn-stage5/retrieval-fixtures.json). [Model sources and native limits](validation/llama-rn-stage5/model-sources.md) record licenses, metadata, English/Russian scope and the pinned runtime's pair-format discrepancy. Auxiliary contexts use CPU with zero GPU layers, 512 context tokens and a complete input cap of 511 tokens. E5 uses mean pooling and L2 normalization (native 2); BGE uses rank pooling and no embedding normalization (native -1). The former nonparallel rerank bridge ignores its advertised params. The queued bridge stores normalize but still returns raw relative rank scores; the app explicitly requests normalize -1 and preserves that numerical meaning. Source-patch identity invalidates incompatible old indexes. The embedding API does not provide a complete per-token matrix for pooling none; document retrieval admits only the verified pooled profile. Equal dimensions, filenames and language tags do not establish compatibility. The existing native function-static embedding dimension requires a process guard across all embedding call sites; 384 is the selected fixture's dimension, not a universal default.
+The initial admitted profiles are the exact multilingual E5-small Q8_0 embedding and BGE-reranker-v2-m3 Q4_K_M artifacts in [the pinned fixture manifest](validation/llama-rn-stage5/retrieval-fixtures.json). [Model sources and native limits](validation/llama-rn-stage5/model-sources.md) record licenses, metadata, English/Russian scope and the pinned runtime's pair-format discrepancy. Auxiliary contexts use CPU with zero GPU layers, 512 context tokens and a complete input cap of 511 tokens. E5 uses mean pooling and L2 normalization (native 2); BGE uses rank pooling and no embedding normalization (native -1). The queued reranker returns raw rank scores. The app requests `normalize: -1` and preserves their relative meaning. Source-patch identity invalidates incompatible old indexes. The embedding API does not provide a complete per-token matrix for pooling none; document retrieval admits only the verified pooled profile. Equal dimensions, filenames and language tags do not establish compatibility. The existing native function-static embedding dimension requires a process guard across all embedding call sites; 384 is the selected fixture's dimension, not a universal default.
 
 Application checks cover service routing, cache identities, native arguments, invalid vectors/indexes, quotas and deferred cancellation/ownership/drain. [Android CPU acceptance](llama-rn-013-stage5-acceptance.md) passed the four baseline scenarios and all fourteen Stage 5 steps on public source `bff98b9c8e239b87167359c0359670ce0fb288e1`. All 36 frozen English/Russian cases ran without fallback; preparation/search Stop, cold vector reuse and deletion after another restart passed. Actual A+LoRA → B → C → A → answer used three retrieved chunks and 159 evaluated prompt tokens. Genuine Hybrid-only tool continuation used 641 evaluated prompt tokens under the unchanged ten-second tool deadline. Tool+C continuation within that deadline remains unverified; separate corpus and LoRA cases establish C execution. Ordinary EN/RU controls and touch bounds were reviewed separately; transient Cancelling and numeric progress were not captured, and one Keywords+C comparison answer was incorrect.
 
 ## Stage 6 local speech: implementation and verification boundaries
 
-[Local speech](local-tts.md) documents the explicit editable preview, completed-assistant action and bounded player. `TtsService` uses the existing engine owner for sequential A → TTS backbone/codec → A, or independent synthesis without loaded A. Text, language, source or selection changes invalidate work before cleanup; a stale request cannot restore a superseded chat profile. Speech creates no assistant history item or persisted audio payload. Check files, memory admission, native synthesis, playback and content correctness are separate outcomes.
+[Local speech](local-tts.md) covers the editable preview and reading a
+completed answer aloud. `TtsService` owns one native operation at a time.
+It can suspend an idle chat model, load the speech model and codec, then
+restore the same chat profile if still current. Speech can also run without
+a loaded chat model. A change to the source, text, language or selection
+invalidates the request. Synthesis creates no history item.
 
-`TtsSynthesisRuntime` initializes the vocoder, checks capabilities, formats audio input and calls normal `completion` with the returned prompt/grammar/embedding mode. It requires natural EOS and rejects interrupted, truncated, context-full or limit-stopped output. Token flow validates and decodes `audio_tokens`; continuous flow validates final `embeddings` and `embedding_dim` before decoding. Both require the codec's actual rate and bounded finite mono PCM. Deprecated `generateAudioCodes` is inventoried below and is not a second application synthesis path. Hidden-state profiles use `embedding: true`, independently from retrieval vectors; the exact Oute token profiles disable retained backbone hidden states with `embedding: false`.
+The [execution profiles](../src/services/TtsExecutionProfiles.ts) bind exact
+model and codec hashes, language, memory estimates, frame limits and sample
+rates. Setup recommends OuteTTS 1.0 with DAC for English and Chatterbox
+Multilingual with S3G for Russian. The Russian profile accepts `ru` text,
+adds the language tag internally and creates a temporary speaker from
+`pocket-synthetic-ru-v1` at 16 kHz. Both formatting and generation use this
+speaker. T3 runs with a single sequence and hidden states, then decodes audio
+tokens at 24 kHz. It has no user reference-voice mode. The multilingual
+family name alone grants no additional language support.
 
-The [exact profiles](validation/llama-rn-stage6/tts-fixtures.json) admit OuteTTS 1.0 Q4_K_M + DAC F16 for English and BlueMagpie Barbet Q4_K_M + AudioVAE Q8_0 for Taiwanese Mandarin. Matching hashes, CPU-only execution and family-specific shapes are required. Input is limited to 240 characters/512 formatted tokens and output to 16 seconds/768,000 samples. Current conservative low-confidence peak policies are about 2.7 GB and 9.1 GB respectively, including the guarded codec-owner policy, graph reserves and transient payload/player copies. These are admission estimates, not measured device fit; unknown pair costs or unknown/insufficient memory fail closed.
+Other profiles cover English OuteTTS 0.3, NeuTTS Nano and Qwen3-TTS, and
+Taiwanese Mandarin BlueMagpie Barbet. BlueMagpie remains limited to local
+research and evaluation. See [model sources](validation/llama-rn-stage6/model-sources.md)
+for the earlier pair selection and licensing context.
 
-The selected paths omit speaker and need no external phonemizer. Voice/language catalog helpers and native default-speaker semantics are Stage 6 contracts; their catalogs do not establish language compatibility. A runtime `requiresPhonemes` result without a suitable installed hook is a missing prerequisite. Reference audio, `createSpeaker`, bake and handle release remain Stage 7. UI localization in Russian does not establish Russian speech support. BlueMagpie remains local research/evaluation only because its base-model redistribution restrictions differ from the conversion card.
+`TtsSynthesisRuntime` checks capabilities, voice, formatter output and the
+profile-specific prompt budget before calling `completion`. Text is limited
+to 240 characters. Only a natural end of speech with a complete, validated
+payload can proceed to decoding. Output is limited to 16 seconds and 768,000
+finite mono samples. The player owns one temporary, app-private PCM16 WAV.
+That file is unencrypted and is removed after confirmed player disposal.
+Closing, leaving or backgrounding clears playback without automatic resume.
+A Stop request waits for the underlying operations to settle.
 
-Cancellation requests `stopCompletion` and awaits actual settlement. Vocoder initialization, decode and release have no public cancellation API; invalidation blocks late playback while native/file ownership is retained until confirmed drain and release. The guarded native patch bounds frames × actual decoder hop before decode and validates PCM before bridge copies. Playback owns one unencrypted app-private 16-bit mono WAV, at most 1,536,044 bytes, with confirmed native player disposal before file deletion. Closing/leaving/backgrounding clears speech and automatic resume is disabled. Both the llama.rn and expo-audio source patches require a fresh native binary.
-
-[Source observations](validation/llama-rn-stage6/model-sources.md) are selection and contract evidence. The [Stage 6 acceptance report](validation/llama-rn-stage6/acceptance.md) records native synthesis/decode/playback, Stop/drain/retry, A+LoRA restoration and independent local ASR correspondence for the selected English token and Mandarin continuous CPU pairs. Completed-answer Speak, EN/RU structured review and 241-character device entry retain their historical APK scope. Fresh ordinary no-A synthesis and background clear/no-autoplay passed on the current APK; that separate clip has no content acceptance. Both fresh CPU flows passed synthesis/decode/playback/lifecycle and new independent English/Mandarin ASR review after the async cleanup classification fix. Five independent same-APK baselines passed; raw failed-pack/partial attempts retain their status in the report. Implementation-source CI, including its hosted unsigned iOS simulator build, passed; actual listening, Russian speech and iOS/GPU/NPU TTS remain `not_run`. Nonempty PCM, player motion and an upstream success report do not establish content.
+The [earlier speech report](validation/llama-rn-stage6/acceptance.md)
+recorded Android CPU synthesis, playback, Stop, retry, LoRA restoration and
+independent ASR checks for the English and Mandarin fixtures used there.
+Those results did not establish actual listening quality, Russian speech,
+iOS or accelerated execution. Successful playback alone cannot establish
+that the spoken text was correct.
 
 ## Stage 7 recording and reference voices: implementation scope
 
@@ -119,18 +150,15 @@ identity bind derivatives; decoded arrays never enter chat history. Recording dr
 ordinary attachment transaction, persistence and deletion path. Audio-model replies are not a
 universal standalone ASR service.
 
-The existing speech preview separates speakerless, builtin and reference choices. Exact English
-NeuTTS Nano + NeuCodec uses the explicitly selected `pocket-synthetic-en-v1` reference and
-a pinned offline eSpeak NG frontend. Both the stored plain reference transcript and arbitrary
-admitted target text pass through that frontend; no canonical target override is available.
-Upstream Neu sample payloads are removed before bundling. The frontend language is `en-us`,
-while synthesis stays `en`. See [distribution and source terms](../DISTRIBUTION.md). Exact English Qwen3-TTS 0.6B + tokenizer uses real 24 kHz PCM,
-context-owned `createSpeaker`, explicit or lazy bake, formatter/completion/decode and speaker-first
-release. The guarded formatter reports lazy baked/rows without re-encoding. Qwen's actual native
-`talker_embd` flow is handled specifically despite its omission from the rc.3 TypeScript union.
-Unsupported Qwen transcript/emotion fields are omitted. New contexts recreate handles; cancellation,
-deletion and private reset drain actual calls before cleanup/restoration. R1 → R2 → no-reference
-cannot reuse pending state from a previous context.
+English NeuTTS Nano uses `pocket-synthetic-en-v1`. Offline eSpeak NG
+processes both the reference transcript and the target text with the
+`en-us` frontend. The synthesis language is `en`. See
+[distribution and source terms](../DISTRIBUTION.md).
+English Qwen3-TTS accepts the bundled synthetic voice or an admitted
+24 kHz reference. The stable `createSpeaker` call conditions the voice
+from PCM and returns a ready handle. The same handle goes to formatting and
+completion and is released before the codec. New contexts recreate handles
+from permitted sources. No separate bake step is required.
 
 References default to temporary private copies. Explicit consent and Save voice persist original
 audio/configuration in the existing encrypted store: four voices, 2 MiB each/eight seconds and
@@ -166,8 +194,29 @@ it covers only that captured window. A second manual window timed out after 408 
 candidates and confirmed cleanup, so it is incomplete. The third bounded continuous window covered
 manual Send and cold reopen, with 478 records / 75,191 bytes, zero candidates, no raw logs retained,
 explicit audit-stop request and confirmed capture drain. That pass does not cover the earlier manual recording.
-Stage 6 content receipts do not establish Stage 7 acceptance. Bluetooth/USB audio, Russian speech
-and iOS/GPU/NPU execution remain separate unverified scopes.
+The report did not establish Bluetooth or USB audio, Russian speech or
+iOS, GPU or NPU execution.
+
+### Short video clips on Android
+
+With a compatible vision model and initialized projector, the user can pick
+one MP4 clip. A video cannot share a turn with images, audio or documents.
+The [Android preparation module](../modules/pocket-audio-preparation/android/src/main/java/com/github/tah10n/pocketaudio/VideoClipPreparation.kt)
+remuxes a single H.264/AVC video track into a silent private MP4. It discards
+the soundtrack. Limits include 8 MiB, two seconds, 2–120 samples, a long
+edge of at most 1280 pixels and a short edge of at most 720 pixels.
+
+[VideoPreparationService](../src/services/VideoPreparationService.ts)
+checks ownership, inspects the prepared clip again and compares its hash,
+size, dimensions, duration and frame count before decoder admission. It
+also requires a fresh memory budget. The adapter supplies `video_url` to
+the vision path. The decoder keeps model-specific sampling schedules. The
+default path samples two to four frames at a target of 2 fps, includes both
+ends of the clip and labels the frames in order. SmolVLM processes a single
+overview per video frame. Its normal image tiling remains available for photos.
+Chat does not accept arbitrary video URLs or other containers through this
+path. The presence of `video_url` in the upstream type alone establishes
+neither iOS support in the app nor video understanding on a particular model.
 
 ## Stage 4 local tools: implementation and verification
 
@@ -183,21 +232,20 @@ messages and results. Selection keeps tool grammar/parser metadata; final JSON/G
 restores the existing independent constraint and validator, with `tool_choice: none`.
 Definitions remain in final formatting to select the same tool-use template.
 
-The installed `cpp/common/chat.cpp` choice parser accepts `auto`, `none`, `required`
-only. `required` is first-step-only at the app layer. The JS wrapper stringifies
-`parallel_tool_calls`, but `JSIParams.cpp` reads a strict boolean, so omission retains
-false. The source patch does not change this behavior. Tool-owned requests remain on the exclusive completion path; comparison is unavailable while tools are enabled.
-The README's older `GENERIC`/`{"response":"..."}` fallback is absent from the actual
-rc.3 PEG implementation. Compatible differential autoparsers are supported; arbitrary
-JSON extraction and silent protocol-to-user/system fallback are not.
+Pocket AI uses the string choices `auto`, `none` and `required`. Required
+selection applies only to the first step of a controlled run. The stable
+formatter passes a boolean `parallel_tool_calls`. The app leaves it off,
+executes calls sequentially and reserves the exclusive completion path.
+The adapter requires compatible native parser metadata from the Jinja
+template. It never interprets arbitrary JSON as a tool call.
 
 Template capability and successful formatting are distinct from model suitability
-and real native execution. [Stage 4 Android CPU acceptance](llama-rn-013-stage4-acceptance.md) records required native calls, result continuation, attached-document search, JSON Schema, Stop/retry and cold reopen. Automatic calculator selection remained an observed zero-call response, not successful execution. Other models and platforms require separate evidence. Earlier Stage 1–3 receipts below retain their exact source/APK scope.
+and real native execution. [Stage 4 Android CPU acceptance](llama-rn-013-stage4-acceptance.md) recorded required native calls, result continuation, attached-document search, JSON Schema, Stop/retry and cold reopen. Automatic calculator selection remained an observed zero-call response, not successful execution. Other models and platforms require separate evidence. Earlier Stage 1–3 receipts below retain their exact source/APK scope.
 
-Follow-up Android CPU acceptance also checks retention of an ordinary parsed reply
-ending at the token limit, empty regenerate/early-branch rollback after Stop, and
-cold rejection of an empty replacement checkpoint while preserving attachments
-and existing tool evidence without reexecution.
+The follow-up Android CPU protocol also covers a parsed reply ending at
+the token limit, branch rollback after Stop and rejection of an empty
+replacement checkpoint on restart. These checks preserve the original
+attachments and tool records without executing them again.
 
 ## Stage 3 implementation and verification boundaries
 
@@ -212,9 +260,9 @@ context-cache entry. Token counting and generation use that same prompt, timesta
 media paths and parser metadata. Completion receives `prompt`, not `messages`, so
 the upstream wrapper cannot format it a second time or overwrite explicit grammar.
 The bounded in-memory cache is invalidated on context replacement and LoRA changes.
-It is not a saved session or enabled native prefix-cache feature. The app's prefill
-setting is a content suffix, appended once to the formatted prompt and supplied as
-`prefill_text` to parsing; it does not include an extra assistant generation prefix.
+It holds formatted requests separately from the live decoder's token prefix.
+The content prefill suffix is appended once to the formatted prompt and supplied
+as `prefill_text` to parsing. It includes no extra assistant generation prefix.
 If the last assistant message and the formatted prompt both already end in that
 exact suffix, preparation reuses it. A matching user-message suffix alone does
 not suppress prefill.
@@ -241,13 +289,13 @@ corrected again. The Jinja formatter itself removes the automatic BOS/EOS bounda
 text; preparation preserves that behavior. Native prefill receipts must compare
 `tokens_evaluated` against this count below the context truncation boundary.
 
-| API or field | Existing/new application path and scope | Reload and validation | Current evidence |
+| API or field | Existing/new application path and scope | Reload and validation | Checks and historical results for the recorded builds |
 | --- | --- | --- | --- |
 | `temperature`, `top_k`, `top_p`, `min_p`, `penalty_repeat`, `seed`, ordinary `n_predict` | Existing settings/preset/chat snapshot → effective request → completion. Seed is explicitly reset to `-1` when unset. | No reload. Finite, bounded product values; significant zero remains zero. Ordinary responses never default to infinite generation. | Real declaration checks and engine request tests; Android CPU bounded completion and deterministic baseline passed. This does not individually validate every sampler setting. |
 | `penalty_last_n`, `penalty_freq`, `penalty_present`, `typical_p` | New advanced generation fields, resolved per request. | No reload. Penalty window preserves `0` and `-1`; probability-like values stay in `[0,1]`. Product safety bounds are not claims that native enforces the same limits. | Settings/snapshot and consecutive-request reset tests; native `not_run` until recorded. |
 | `mirostat`, `mirostat_tau`, `mirostat_eta`; `xtc_probability`, `xtc_threshold`; `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`, `dry_sequence_breakers`; `top_n_sigma` | New advanced sampler controls. Dependent values stay in the snapshot while the UI marks inactive controls. | No reload. Mirostat is `0/1/2`; XTC and DRY remain disabled by default; empty DRY breaker arrays and `0` values are explicit. Native precedence among sampler families is retained. | Typed mapping/default/reset coverage; native `not_run` until recorded. |
 | `stop`, `n_probs` | New request settings. Stops are copied and combined with template/safety stops without trimming significant whitespace. Probabilities are opt-in. | No reload. At most 32 bounded user strings; `n_probs` defaults to `0`, capped at 10. Final diagnostic retention is capped at 64 tokens and 256 characters per token string. No growing probability arrays are copied into each streamed chat update. | Engine whitespace, immutable-input and probability-bound tests; Android CPU real top-10 probabilities and repeated-request bounds passed. |
-| `ignore_eos`, `logit_bias` | Advanced request settings flow through preset/chat snapshots and canonical numeric mapping to the patched rc.3 bridge. | No reload; false/empty defaults, max 128 pairs, finite bias -100..100, last duplicate wins. Native validates the current vocabulary. EOS suppression overrides finite EOG biases and is rejected with explicit or template-provided output grammars. | Typed mapping, duplicate/zero/reset/conflict tests; Android CPU probability-changing bias, EOS suppression, invalid vocabulary ID rejection and next-request reset passed. |
+| `ignore_eos`, `logit_bias` | Advanced request settings flow through preset/chat snapshots and canonical numeric mapping to the patched 0.13.0 bridge. | No reload; false/empty defaults, max 128 pairs, finite bias -100..100, last duplicate wins. Native validates the current vocabulary. EOS suppression overrides finite EOG biases and is rejected with explicit or template-provided output grammars. | Typed mapping, duplicate/zero/reset/conflict tests; Android CPU probability-changing bias, EOS suppression, invalid vocabulary ID rejection and next-request reset passed. |
 | `enable_thinking`, `reasoning_format`, `thinking_budget_tokens`, `thinking_budget_message` | Existing reasoning policy plus advanced request overrides. Thinking tags remain formatter-owned. | No reload. Budgets require model/template tags; absent budget is explicitly reset. Structured modes disable thinking to keep their explicit output grammar and content validation consistent. | Request-state reset and formatter metadata tests. Model-specific reasoning behavior requires separate native execution. |
 | `chat_template`, `jinja`, `chat_template_kwargs`, `add_generation_prompt`, `now`, `force_pure_content`, `prefill_text` | New typed template settings in snapshots and shared request preparation. `chatTemplate` is the app field mapped to canonical upstream `chat_template`, not a second alias setting. | No reload. Template is formatter data, never JavaScript or a network fetch. Bounded text/scalar kwargs; timestamp held constant across context fitting/counting/retries/generation. | Shared prompt/options identity, false/zero kwargs, prefill and context-epoch tests; Android CPU custom kwargs/frozen clock/count/prefill passed with 16 evaluated tokens. |
 | `response_format`, `json_schema`, `grammar` | Mutually exclusive text, JSON object, restricted JSON Schema and GBNF modes. Final JSON content is independently checked once after native settles. | No reload. Explicit GBNF overrides template grammar and disables inherited lazy triggers. Explicit JSON schema clears template grammar before native schema conversion. Invalid/cancelled/truncated results retain content with an unsuccessful validation status. No unconstrained fallback. | Schema subset/result and retry tests; Android CPU JSON object/schema, GBNF, invalid grammar, cancellation, truncation and next ordinary request passed. |
@@ -294,15 +342,24 @@ the app does not advertise unsupported full-output continuation semantics.
 
 ### Pinned sampler bridge correction
 
-The [exact rc.3 parameter reader](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/cpp/jsi/JSIParams.cpp#L628) indexes a cleared `std::vector<llama_logit_bias>`. The version- and source-hash-guarded [local bridge correction](validation/llama-rn-stage3/native-probability-patch.md) replaces these invalid writes with checked token/bias entries while keeping runtime version 0.13.0-rc.3. Numeric token IDs must be integers within the loaded vocabulary; biases must be finite floats. Duplicate user IDs use their last bias. EOS suppression replaces matching end-of-generation biases and appends missing ones, so a finite positive user bias cannot restore a suppressed EOG token. Omitted EOS suppression resets to false.
+The [guarded bridge patch](../patches/llama-rn-0.13.0.js) updates
+[`JSIParams.cpp`](https://github.com/mybigday/llama.rn/blob/v0.13.0/cpp/jsi/JSIParams.cpp).
+Sparse chat biases require numeric token IDs in the loaded vocabulary and
+finite values. The last duplicate wins. The app limits user input to 128
+pairs and biases from −100 to 100. An omitted `ignore_eos` resets to false.
+When enabled, suppression overrides a positive bias for any end-of-generation
+token. Explicit or template-provided grammars rule out EOS suppression.
 
-The app further limits inputs to 128 numeric pairs with bias -100..100 and rejects EOS suppression with explicit or template-provided grammar constraints. String token names and boolean bias forms from upstream comments are not part of the public TypeScript contract and are not accepted through casts. Every request keeps a finite generation budget. Native acceptance requires rebuilding with the correction; JavaScript or source-contract tests alone do not prove device behavior.
+Speech codecs can supply a separate dense `Float32Array` mask. This path
+checks the vocabulary size and mask values. It is internal to speech
+generation. The [earlier probability correction](validation/llama-rn-stage3/native-probability-patch.md)
+describes the previous build.
 
 ### Acceptance status
 
 The [2026-09-24 Android CPU acceptance](llama-rn-013-stage3-acceptance.md)
 passed the repeated Stage 1 and 2 inference packs and all 27 Stage 3 steps on one
-source-built rc.3 APK. It records exact source/APK/model/adapter identities,
+source-built prerelease APK. It recorded exact source, APK, model and adapter identities,
 structured-output recovery, real bounded probabilities, LoRA distribution changes,
 removal and A+LoRA → auxiliary B → A restoration. Earlier failed runs remain
 separately identified; they are not relabelled as successful.
@@ -316,10 +373,10 @@ compilation is separate from device inference.
 
 ## Sources and status terminology
 
-- [Public exports, context, parallel, speaker and helpers](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts)
-- [Native parameter/result declarations](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/types.ts)
-- [TTS capabilities](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/tts.ts) and [voice payloads and lookup](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/tts-voices.ts)
-- [Tagged API documentation](https://github.com/mybigday/llama.rn/tree/v0.13.0-rc.3/docs/API), [README](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/README.md), and [releases](https://github.com/mybigday/llama.rn/releases)
+- [Public exports, context, queue and speaker API](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts)
+- [Native parameter and result declarations](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/types.ts)
+- [Speech capabilities and completion parameters](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/tts.ts)
+- [JSI bindings](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/jsi.ts) and [release history](https://github.com/mybigday/llama.rn/releases)
 
 **Integrated** means an existing application path calls the API. **Partial** means only specified parts are used. **Contract only** means preservation/type checking at the adapter boundary, without a product workflow. **Deferred** means no application workflow uses it. **Disabled by policy** means deliberate runtime restrictions remain. These implementation statuses are independent of `passed`, `failed`, or `not_run` device verification. A JavaScript method, mock, or passing unit test never upgrades device verification to `passed`.
 
@@ -335,7 +392,9 @@ All paths below are relative to the public repository root.
 | Context lifetime, request ownership, cancellation, reload, completion | `src/services/LLMEngineService.ts`; chat ownership in `src/hooks/useChatSession.ts` |
 | Backend discovery and effective profile | `src/services/InferenceBackendService.ts`, `src/services/LLMEngineService.backend.ts` |
 | Parameters and safety | `src/services/SettingsStore.ts`, `src/services/PromptStateCachePolicy.ts`, `src/memory/`; [parameter mapping](./model-parameters.md) |
-| Projectors and attachments | `src/services/ProjectorArtifactService.ts`, engine multimodal paths; [media contract](./multimodal-attachments.md) |
+| Projectors and attachments | `src/services/ProjectorArtifactService.ts`, `src/services/VideoPreparationService.ts` and the [media contract](./multimodal-attachments.md) |
+| Live token reuse | `src/services/ChatPromptSession.ts`, `src/services/LLMEngineService.ts` and `patches/llama-rn-0.13.0.js` |
+| Speech | `src/services/TtsExecutionProfiles.ts`, `src/services/TtsService.ts` and `src/services/TtsSynthesisRuntime.ts` |
 | Documents | `src/hooks/useChatSession.ts`; [document processing](./document-processing.md). Text extraction/retrieval is application behavior, not a llama.rn document API. |
 
 ## Functional coverage
@@ -344,48 +403,49 @@ Every source link in this table is pinned to the selected tag. “Proof” descr
 
 | Group and exact public APIs | Implementation and current call sites | Constraints and use case | Stage and required proof |
 | --- | --- | --- | --- |
-| [Initialization and lifetime](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L1473): `initLlama(params, onProgress?)`, `LlamaContext.release()`, `releaseAllLlama()`, `installJsi()`, `setContextLimit(limit)`; exported `LlamaContext` constructor | Init/release integrated through adapter and engine; lazy module load integrated. `installJsi` normally belongs to upstream initialization. No app context-limit setting or manual construction of native handles. | Compatible GGUF, native binary and sufficient RAM required. Contexts, projectors and drafts consume resources independently. Lifecycle owns release after request completion/cancellation. Web has no native runtime. | **1**, resource policy **2**. Load small model, complete, cancel, complete again, unload/reload, switch chat/model without stale callbacks. Test web rejection and lazy diagnostics without model initialization. |
-| [Model, backend and build information](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L1350): `loadLlamaModelInfo(model)`, `getBackendDevicesInfo()`, `BuildInfo`; context `id`, `gpu`, `reasonNoGPU`, `devices`, `model`, `androidLib`, `systemInfo` | Integrated adapter model/backend/build helpers and engine/backend services. Context metadata supplies actual loaded state. | `BuildInfo.number`/`commit` describe package build metadata, not a native version getter. Discovery is not proof of selected accelerator execution. Model metadata does not prove companion readiness. | **1**, complete resource roles **2**. Compare package pin, build provenance, discovery and actual loaded context; native smoke must establish binary compatibility. |
-| [Text/chat completion and stream](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L839): `completion(params, onToken?)`, `stopCompletion()`; `TokenData`, `ToolCall`, `NativeCompletionResult` | Integrated `runCompletionOnContext`, normalizers, engine completion and stop paths, `useChatSession`. Stage 4 executes validated final local tool calls through the existing chat engine; Stage 6 consumes final TTS payloads in a separate bounded speech service. | Streaming `tool_calls[].function.arguments` can be incomplete JSON; parsed accumulated content is not a token delta. Preserve empty/absent/null semantics where the native bridge uses them. Do not move final audio/embedding buffers into ordinary history. | **1**; expanded generation **3**, tools **4**, speech **6**. Contract fixtures plus native stream/stop/retry and final-result consistency; callback exceptions and late callbacks must not corrupt lifecycle. |
-| [Formatting and tokens](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L711): `isLlamaChatSupported()`, `isJinjaSupported()`, `getFormattedChat(messages, template?, params?)`, `tokenize(text, { media_paths }?)`, `detokenize(tokens)` | Shared prompt formatting and tokenization are integrated in `PreparedLlamaRequest` and the engine; bounded `inspectTokens` diagnostics also call detokenize. Support predicates remain model metadata. | Jinja/model template determines roles, grammar and reasoning support. Media tokenization needs a compatible initialized projector. Token count must reflect the actual formatted prompt. | **1**, additional controls **3**. Compare formatted prompt and tokenization, retain all Jinja metadata, media token accounting, and future detokenize round-trip fixtures. |
-| [Generation, reasoning and prefill](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/types.ts#L209): `CompletionParams`, `CompletionBaseParams`, `ChatTemplateKwargs`, reasoning/thinking, `prefill_text`, template and sampling fields listed below | Existing generation profiles are extended by typed advanced settings, shared formatting and an explicit prefill operation. Checked numeric biases and EOS suppression use the pinned bridge correction; see the stage 3 map. | Model/template must expose thinking tags for budgets. Request-specific parameters must not leak to subsequent turns. Prefill/parser metadata must stay paired with formatting. | **1** preserve existing behavior; remaining generation **3**. Typecheck real declarations; sequential requests with distinct reasoning settings; native reasoning model with and without budgets. |
-| [Structured output and grammar](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L264): `CompletionResponseFormat`, `response_format`, `json_schema`, `grammar`, `grammar_lazy`, `grammar_triggers`, `preserved_tokens` | Text, JSON object, restricted JSON Schema and GBNF modes are integrated through shared preparation and independent final JSON validation. See the supported subset above. | Explicit grammar takes precedence over schema conversion. Grammar validity and model/template support require real execution; arbitrary schema coverage is not guaranteed by a TypeScript object. | **3**. Schema-constrained output validates against a declared schema; invalid grammar errors and cancellation leave the next request usable. |
-| [Tools](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L275): `tools`, `tool_choice`, `parallel_tool_calls`, streamed/final `tool_calls` | Stage 4 adds typed persisted call/result groups, the static local allowlist, sequential execution and bounded result-to-model continuation. See [Local tools](local-tools.md). | Compatible Jinja tool capabilities and native parser metadata are required; differential autoparsers are eligible. Only `auto`, `none`, `required` choices exist. The rc.3 wrapper makes `parallel_tool_calls` effectively false. Partial arguments remain non-executable strings. | **1** preserves the contract; **4** implements the loop. Application tests cover executor, dispatch, cancellation and formatting. Required native calls and continuation passed the documented Android CPU fixture; automatic calculator non-selection is reported separately. |
-| [Speculative/MTP](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/types.ts#L5): `NativeSpeculativeType`, `NativeSpeculativeParams`, `NativeSpeculativeConfig`; init/request `speculative` and flat `spec_*` fields; `model_draft` | Existing MTP profile/companion handling in engine and `src/utils/modelSpeculativeDecoding.ts`; telemetry preserved. | Embedded MTP or compatible separate draft required; draft has its own device/cache/memory costs. Media requests keep MTP disabled. Alias `mtp` means `draft-mtp`, not another algorithm. | **1** preserve; roles/artifacts **2**, generation **3**. Native eligible model with accepted/drafted counters, draft allocation failure recovery, and media exclusion. |
-| [Multimodal input and projector](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L1040): `initMultimodal({path,use_gpu,image_min_tokens,image_max_tokens})`, `isMultimodalEnabled()`, `getMultimodalSupport()`, `releaseMultimodal()`; `RNLLAMA_MTMD_DEFAULT_MEDIA_MARKER`, message `image_url`/`input_audio`, `media_paths` | Existing adapter/engine multimodal integration and projector service; attachment paths cover images/audio. `isMultimodalEnabled` is available upstream but is not a new app feature. | Matching projector/model, actual vision/audio support and memory fit required. `getMultimodalSupport` returns `{vision,audio}`. Preserve context-shifting restriction and media MTP disable. Input format/preprocessing support differs by model. | **1** regression checks, artifact roles **2**, expanded audio **7**. Native image, WAV and MP3 separately, failed/missing projector, unload/reload; documents independently test extraction plus text completion. |
-| [Embedding](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L956): `embedding(text, params?)`, `EmbeddingParams`, `NativeEmbeddingParams`, `NativeEmbeddingResult`; init `embedding`, `pooling_type`, `embd_normalize` | Stage 5 pooled local document vectors through `DocumentRetrievalRuntime`, shared retrieval routing and encrypted derived indexes. Completion/TTS embeddings remain a separate contract. | Exact verified model profile; mean/L2 E5 vectors, model-specific prefixes and specials, dimension and memory guards. B is temporary and uses the serial engine owner. | **5**, resources **2**. Android CPU preparation/search Stop, finite pooled vectors, fixed-corpus retrieval, repeat/cold reuse, A+LoRA restoration and persistent deletion passed on the recorded source/APK. Ordinary control proof and its observation limits are recorded separately. |
-| [Rerank](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L964): `rerank(query, documents, params?)`, `RerankParams`, `RerankResult`, `NativeRerankParams`, `NativeRerankResult` | Optional Stage 5 genuine rank-pooled cross-encoder, shared by chat document context and local document search. | At most eight validated pairs; actual native detokenize/retokenize and special boundaries must fit. Reject missing, duplicate/out-of-range original IDs, nonfinite scores and native failure sentinel. Scores remain raw relative relevance. | **5**. Android CPU native original indexes, all twelve reranked queries, actual retrieved prompt chunks and cold rerank passed. Tool+C inside the ten-second deadline remains unverified. |
-| [Parallel execution](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L414): all operations and subscription contracts listed below | Stage 8.1 uses one-slot queued ordinary text and retrieval, and explicit two-slot text comparison through one heavy context. See [bounded requests](parallel-requests.md). | Up to six admitted operations; independent immutable identities, callbacks and Stop; ownership retained through actual terminal settlement and slot release. Two slots require a supported CPU text profile and separate conservative memory admission. | **8.1**. Deferred admission/result regressions cover queue cancellation, slot accounting, failure settlement and late subscription removal. Native single-slot, two-slot and retrieval evidence must be recorded separately; embeddings/rerank remain one-slot. |
-| [Sessions and cache](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L696): `loadSession(filepath)`, `saveSession(filepath, {tokenSize}?)`, `clearCache(clearData?)`; parallel state file fields; context `state_cache_budget_mb`, `state_cache_max_checkpoints` | Sessions remain deferred. Stage 3 uses confirmed `clearCache(true)` only to invalidate state after LoRA mutation. Cross-turn prompt state cache remains disabled by `PromptStateCachePolicy` and init policy. | State must match model/config and conversation ownership. Recurrent/hybrid architectures need full reset; data clearing differs from metadata reset. Saved state is sensitive application data. | **1** preserve explicit budget `0` and checkpoints `8`; enablement deferred beyond **8.1**. Cross-chat isolation, stale-state rejection, state-file round-trip, measured bounded memory and invalidation before any cache enablement. |
-| [LoRA](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L1011): init `lora`, `lora_scaled`, `lora_list`; `applyLoraAdapters(list)`, `removeLoraAdapters()`, `getLoadedLoraAdapters()` | Canonical artifact profiles and explicit apply/list/scale/remove are integrated with verified init restore, exclusive ownership and rollback. Native behavioral acceptance is tracked separately. | Base model compatibility, adapter file integrity and additional RAM; scale and reloading can affect output/state. | **3**, artifact roles **2**. Known matching adapter changes controlled output, inspect loaded list, remove and restore baseline, recover from invalid adapter. |
-| [TTS and vocoder](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L1086): `initVocoder({path,n_batch,use_gpu})`, `isVocoderEnabled()`, `getTTSCapabilities()`, `getFormattedAudioCompletion(options)`, `decodeAudioTokens(tokens)`, `decodeAudioEmbeddings(embeddings, embeddingDim)`, `getAudioSampleRate()`, `releaseVocoder()`; normal `completion`/`stopCompletion`; deprecated `generateAudioCodes(options)` | Stage 6 integrates both final-payload pipelines, exact CPU profiles, native-drain ownership and one bounded ephemeral clip/player. No audio/latent history persistence. Deprecated wrapper is not used. Device and content acceptance remain separate. | Exact matching TTS model/codec and conservative memory admission; family determines token versus continuous flow. Format result, native EOS, shape and actual codec rate are validated. Unknown pairs fail closed. Experimental upstream API is a risk, not itself a `blocked-upstream` finding. | **6**, resource roles **2**. Fresh English token and Mandarin continuous CPU synthesis/decode/playback, Stop/drain/retry, release/repeat and new ASR content passed. Five independent same-APK baselines passed; raw failed attempts, historical observations and untested cases keep their own scope in the report. |
-| [Voices, languages and phonemizer](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/tts-voices.ts): `getTTSVoice`, `listTTSVoices`, `listTTSLanguages`; `TTSCapabilities`, `OuteTTSWord`, `OuteTTSSpeaker`, `NeuTTSSpeaker`, `SpeakerPayload`; `getFormattedAudioCompletion` phonemizer hook | Stage 7 selects an independently generated synthetic Neu payload and a bounded offline eSpeak English IPA hook in the existing preview; catalog `en-us`, phonemizer `en-us` and synthesis `en` remain separate. Existing Oute/Blue paths omit speaker. | A catalog is not universal language support. Missing required hooks or unknown voices reject. Legacy Oute payload stays excluded for 1.0. Russian UI is not Russian speech. | **6–7**. Source/deferred tests, native builtin/phonemizer receipt and independent words/content checks retain separate evidence in the Stage 7 report. |
-| [Speaker lifecycle](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L1269): `createSpeaker(config)`, exported `LlamaSpeaker`, `LlamaSpeaker.bake()`, `.release()`; fields `id`, `family`, `rows`, `baked` | Stage 7 Qwen reference import/record/consent, eager or lazy bake, real formatter handle, synthesis and speaker-first release under the existing owner. Saved encrypted originals/config recreate handles after restart. | Native handles belong to one context/epoch and are never persisted. Qwen uses bounded 24 kHz PCM; ignored text/emotion are omitted. Native drain precedes deletion, codec release and chat restore. | **7**. Lifecycle races, stale/cross-context rejection, R1 → R2 → no-reference, A+LoRA restore, cold save/delete and independent reference comparison are separate acceptance categories. |
-| [Measurements and logs](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L980): `bench(pp,tg,pl,nr)`, `BenchResult`; completion `timings`, `n_probs`, `completion_probabilities`; `toggleNativeLog(enabled)`, `addNativeLogListener(listener)` and listener `.remove()` | Timings/speculative telemetry and guarded native logs integrated through engine/adapter; Stage 3 adds opt-in bounded `n_probs` diagnostics. Expanded benchmarks and product decisions driven by probabilities remain deferred. | Logs may contain sensitive data: app must sanitize/filter; do not log prompts, tool arguments, documents, audio/images or private paths. Benchmark affects memory/thermal state. Probabilities increase payload cost. | **1** preserve telemetry/privacy; expanded measurement **8**, release audit **9**. Finite counters/timings, probability fixtures, native bounded benchmark with actual backend, log subscription cleanup and privacy review. |
+| [Initialization and lifetime](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): `initLlama(params, onProgress?)`, `LlamaContext.release()`, `releaseAllLlama()`, `installJsi()`, `setContextLimit(limit)`; exported `LlamaContext` constructor | Init/release integrated through adapter and engine; lazy module load integrated. `installJsi` normally belongs to upstream initialization. No app context-limit setting or manual construction of native handles. | Compatible GGUF, native binary and sufficient RAM required. Contexts, projectors and drafts consume resources independently. Lifecycle owns release after request completion/cancellation. Web has no native runtime. | **1**, resource policy **2**. Load small model, complete, cancel, complete again, unload/reload, switch chat/model without stale callbacks. Test web rejection and lazy diagnostics without model initialization. |
+| [Model, backend and build information](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): `loadLlamaModelInfo(model)`, `getBackendDevicesInfo()`, `BuildInfo`; context `id`, `gpu`, `reasonNoGPU`, `devices`, `model`, `androidLib`, `systemInfo` | Integrated adapter model/backend/build helpers and engine/backend services. Context metadata supplies actual loaded state. | `BuildInfo.number`/`commit` describe package build metadata, not a native version getter. Discovery is not proof of selected accelerator execution. Model metadata does not prove companion readiness. | **1**, complete resource roles **2**. Compare package pin, build provenance, discovery and actual loaded context; native smoke must establish binary compatibility. |
+| [Text/chat completion and stream](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): `completion(params, onToken?)`, `stopCompletion()`; `TokenData`, `ToolCall`, `NativeCompletionResult` | Integrated `runCompletionOnContext`, normalizers, engine completion and stop paths, `useChatSession`. Stage 4 executes validated final local tool calls through the existing chat engine; Stage 6 consumes final TTS payloads in a separate bounded speech service. | Streaming `tool_calls[].function.arguments` can be incomplete JSON; parsed accumulated content is not a token delta. Preserve empty/absent/null semantics where the native bridge uses them. Do not move final audio/embedding buffers into ordinary history. | **1**; expanded generation **3**, tools **4**, speech **6**. Contract fixtures plus native stream/stop/retry and final-result consistency; callback exceptions and late callbacks must not corrupt lifecycle. |
+| [Formatting and tokens](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): `isLlamaChatSupported()`, `isJinjaSupported()`, `getFormattedChat(messages, template?, params?)`, `tokenize(text, { media_paths }?)`, `detokenize(tokens)` | Shared prompt formatting and tokenization are integrated in `PreparedLlamaRequest` and the engine; bounded `inspectTokens` diagnostics also call detokenize. Support predicates remain model metadata. | Jinja/model template determines roles, grammar and reasoning support. Media tokenization needs a compatible initialized projector. Token count must reflect the actual formatted prompt. | **1**, additional controls **3**. Compare formatted prompt and tokenization, retain all Jinja metadata, media token accounting, and future detokenize round-trip fixtures. |
+| [Generation, reasoning and prefill](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/types.ts): `CompletionParams`, `CompletionBaseParams`, `ChatTemplateKwargs`, reasoning/thinking, `prefill_text`, template and sampling fields listed below | Existing generation profiles are extended by typed advanced settings, shared formatting and an explicit prefill operation. Checked numeric biases and EOS suppression use the pinned bridge correction; see the stage 3 map. | Model/template must expose thinking tags for budgets. Request-specific parameters must not leak to subsequent turns. Prefill/parser metadata must stay paired with formatting. | **1** preserve existing behavior; remaining generation **3**. Typecheck real declarations; sequential requests with distinct reasoning settings; native reasoning model with and without budgets. |
+| [Structured output and grammar](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): `CompletionResponseFormat`, `response_format`, `json_schema`, `grammar`, `grammar_lazy`, `grammar_triggers`, `preserved_tokens` | Text, JSON object, restricted JSON Schema and GBNF modes are integrated through shared preparation and independent final JSON validation. See the supported subset above. | Explicit grammar takes precedence over schema conversion. Grammar validity and model/template support require real execution; arbitrary schema coverage is not guaranteed by a TypeScript object. | **3**. Schema-constrained output validates against a declared schema; invalid grammar errors and cancellation leave the next request usable. |
+| [Tools](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts) | Typed call/result groups, three local functions and sequential execution. See [Local tools](local-tools.md). | Compatible Jinja template and parser required. Incomplete arguments never execute. | **4**. Verify tool selection, dispatch, cancellation, constrained continuation and recovery separately. |
+| [Speculative/MTP](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/types.ts): `NativeSpeculativeType`, `NativeSpeculativeParams`, `NativeSpeculativeConfig`; init/request `speculative` and flat `spec_*` fields; `model_draft` | Existing MTP profile/companion handling in engine and `src/utils/modelSpeculativeDecoding.ts`; telemetry preserved. | Embedded MTP or compatible separate draft required; draft has its own device/cache/memory costs. Media requests keep MTP disabled. `mtp` is an alias for `draft-mtp`. The separate `draft-simple` mode for a second language model has no selection or execution workflow in the app. | **1** preserve; roles/artifacts **2**, generation **3**. Native eligible model with accepted/drafted counters, draft allocation failure recovery, and media exclusion. |
+| [Multimodal input and projector](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts) | `initMultimodal`, `isMultimodalEnabled`, `getMultimodalSupport`, `releaseMultimodal`, `RNLLAMA_MTMD_DEFAULT_MEDIA_MARKER`, `image_url`, `input_audio`, `video_url`, `media_paths` | The capability query reports vision and audio. A prepared Android MP4 requires vision, its own admission checks and a matching projector. Media disables speculation. | **1, 2, 7**. Verify images, WAV, MP3 and short silent video separately, including missing projector and unload/reload. |
+| [Embedding](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): `embedding(text, params?)`, `EmbeddingParams`, `NativeEmbeddingParams`, `NativeEmbeddingResult`; init `embedding`, `pooling_type`, `embd_normalize` | Stage 5 pooled local document vectors through `DocumentRetrievalRuntime`, shared retrieval routing and encrypted derived indexes. Completion/TTS embeddings remain a separate contract. | Exact verified model profile; mean/L2 E5 vectors, model-specific prefixes and specials, dimension and memory guards. B is temporary and uses the serial engine owner. | **5**, resources **2**. Android CPU preparation/search Stop, finite pooled vectors, fixed-corpus retrieval, repeat/cold reuse, A+LoRA restoration and persistent deletion passed on the recorded source/APK. Ordinary control proof and its observation limits are recorded separately. |
+| [Rerank](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): `rerank(query, documents, params?)`, `RerankParams`, `RerankResult`, `NativeRerankParams`, `NativeRerankResult` | Optional Stage 5 genuine rank-pooled cross-encoder, shared by chat document context and local document search. | At most eight validated pairs; actual native detokenize/retokenize and special boundaries must fit. Reject missing, duplicate/out-of-range original IDs, nonfinite scores and native failure sentinel. Scores remain raw relative relevance. | **5**. Android CPU native original indexes, all twelve reranked queries, actual retrieved prompt chunks and cold rerank passed. Tool+C inside the ten-second deadline remains unverified. |
+| [Parallel execution](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): all operations and subscription contracts listed below | Stage 8.1 uses one-slot queued ordinary text and retrieval, and explicit two-slot text comparison through one heavy context. See [bounded requests](parallel-requests.md). | Up to six admitted operations; independent immutable identities, callbacks and Stop; ownership retained through actual terminal settlement and slot release. Two slots require a supported CPU text profile and separate conservative memory admission. | **8.1**. Deferred admission/result regressions cover queue cancellation, slot accounting, failure settlement and late subscription removal. Native single-slot, two-slot and retrieval evidence must be recorded separately; embeddings/rerank remain one-slot. |
+| [Sessions and cache](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts) | One live CPU sequence can reuse matching tokens. The app uses `clearCache(true)`. Native `loadSession`, `saveSession` and queued state-file fields have no app workflow. | [Live prompt reuse](parallel-requests.md#live-prompt-reuse) requires the same context and chat owner, exact token matching and a verified evaluated prefix. Checkpoints stay at zero budget. | **3, 8**. Require positive reuse, matching output, cold cross-chat isolation, cancellation and clearing on the target binary. |
+| [LoRA](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): init `lora`, `lora_scaled`, `lora_list`; `applyLoraAdapters(list)`, `removeLoraAdapters()`, `getLoadedLoraAdapters()` | Canonical artifact profiles and explicit apply/list/scale/remove are integrated with verified init restore, exclusive ownership and rollback. Native behavioral acceptance is tracked separately. | Base model compatibility, adapter file integrity and additional RAM; scale and reloading can affect output/state. | **3**, artifact roles **2**. Known matching adapter changes controlled output, inspect loaded list, remove and restore baseline, recover from invalid adapter. |
+| [TTS and vocoder](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts) | `initVocoder`, `isVocoderEnabled`, `getTTSCapabilities`, `getFormattedAudioCompletion`, `completion`, `stopCompletion`, `decodeAudioTokens`, `decodeAudioLatents`, `getAudioSampleRate`, `releaseVocoder` | Exact model, codec and language, CPU memory admission, complete output and bounded PCM. | **6**. Verify each pair through synthesis, decoding, playback, cancellation, cleanup and independent content checks. |
+| [Voices and phonemization](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/tts.ts) | `TTSCapabilities`, `TTSSpeakerInfo`, `TTSCompletionParams` and the formatter's phonemizer hook | The app checks the selected codec voice or provides bounded PCM. NeuTTS requires its offline frontend. | **6–7**. Check the actual language, spoken words and missing prerequisites. |
+| [Speaker lifecycle](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts) | `createSpeaker` and `LlamaSpeaker.release` use context-owned handles. Native speaker file APIs are outside the app workflow. | Saved voices use encrypted source audio and settings. A context change requires a fresh handle. | **7**. Verify release, cross-context rejection, voice changes, cold reopen, deletion and reference similarity. |
+| [Decision models](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/types.ts) | The catalog filters the pinned runtime's known decision-only GGUF types. The load path also checks `model.decision` for generation support. | A model with a decision head can still support chat. | Typed questions through `decide` and `parallel.decide` remain outside the chat workflow. |
+| [Measurements and logs](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts): `bench(pp,tg,pl,nr)`, `BenchResult`; completion `timings`, `n_probs`, `completion_probabilities`; `toggleNativeLog(enabled)`, `addNativeLogListener(listener)` and listener `.remove()` | Timings/speculative telemetry and guarded native logs integrated through engine/adapter; Stage 3 adds opt-in bounded `n_probs` diagnostics. Expanded benchmarks and product decisions driven by probabilities remain deferred. | Logs may contain sensitive data: app must sanitize/filter; do not log prompts, tool arguments, documents, audio/images or private paths. Benchmark affects memory/thermal state. Probabilities increase payload cost. | **1** preserve telemetry/privacy; expanded measurement **8**, release audit **9**. Finite counters/timings, probability fixtures, native bounded benchmark with actual backend, log subscription cleanup and privacy review. |
 
 ## Complete parameter and result ledger
 
-The ledger groups all public load/completion fields without turning each field into a UI setting. Sources are [`ContextParams` and public completion types](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/index.ts#L214) and [`NativeContextParams` / `NativeCompletionParams`](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/src/types.ts#L45).
+The ledger groups runtime parameters by ownership. See [public context and completion types](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/index.ts) and [native declarations](https://github.com/mybigday/llama.rn/blob/v0.13.0/src/types.ts).
 
 | Contract group | Fields and ownership |
 | --- | --- |
-| Model/resource load, stages 1–2 | `model`, `is_model_asset`, `model_draft`, `draft_model`, `is_model_draft_asset`, `use_progress_callback`, `vocab_only`, `use_mmap`, `use_mlock`, `no_extra_bufts`; upstream init owns progress callback plumbing. File ownership/integrity belongs to app resource policy. |
+| Model/resource load, stages 1–2 | `model`, `is_model_asset`, `model_draft`, `draft_model`, `is_model_draft_asset`, `use_progress_callback`, `vocab_only`, `lazy_mode`, `use_mmap`, `use_mlock`, `no_extra_bufts`; upstream init owns progress callback plumbing. File ownership/integrity belongs to app resource policy. |
 | Context/backend/memory, stages 1–2 and 8 | `n_ctx`, `n_batch`, `n_ubatch`, `n_parallel`, `n_threads`, `cpu_mask`, `cpu_strict`, `n_gpu_layers`, `devices`, `no_gpu_devices`, `flash_attn_type`, `flash_attn`, `cache_type_k`, `cache_type_v`, `rope_freq_base`, `rope_freq_scale`, `ctx_shift`, `kv_unified`, `swa_full`, `n_cpu_moe`, `state_cache_budget_mb`, `state_cache_max_checkpoints`. Fit, retries, cache/parallel guards and backend selection stay centrally controlled. |
 | Load adapters/features, stages 2–3 and 5–6 | `chat_template`, `lora`, `lora_scaled`, `lora_list`, `embedding`, `embd_normalize`, `pooling_type`; public pooling values `none`, `mean`, `cls`, `last`, `rank` are mapped by upstream to native numbers. TTS `embedding: true` enables hidden states where required; exact Oute token profiles use `embedding: false`. Both are separate from retrieval `embedding()`. |
 | MTP, stages 1–3 | Init/request `speculative`, `spec_type`, `spec_draft_n_max`, `spec_draft_n_min`, `spec_draft_p_min`, `spec_draft_p_split`; init additionally `spec_draft_n_gpu_layers`, `spec_draft_cache_type_k`, `spec_draft_cache_type_v`. Object form has `enabled`, `type`, `types`, `n_max`, `n_min`, `p_min`, `p_split`, and `draft` with `model`, `path`, `model_draft`, `draft_model`, `n_max`, `n_min`, `p_min`, `p_split`, `n_gpu_layers`, `cache_type_k`, `cache_type_v`. |
-| Chat/template input, stages 1 and 3–4 | `prompt`, `messages`, `chatTemplate`, `chat_template`, `jinja`, `tools`, `parallel_tool_calls`, `tool_choice`, `response_format`, `media_paths`, `add_generation_prompt`, `now`, `chat_template_kwargs`, `force_pure_content`, `prefill_text`. `RNLlamaOAICompatibleMessage`: `role`, optional `content`, `reasoning_content`; `RNLlamaMessagePart`: `type`, `text`, `image_url.url`, `input_audio.format/data/url`. |
-| Parsing/grammar/reasoning, stages 1 and 3–4 | `json_schema`, `grammar`, `grammar_lazy`, `grammar_triggers` (`type`, `value`, `token`), `preserved_tokens`, `chat_format`, `chat_parser`, `generation_prompt`, `reasoning_format` (`none`, `auto`, `deepseek`), `enable_thinking`, `thinking_forced_open`, `thinking_budget_tokens`, `thinking_budget_message`. Formatter-generated parser/tag/grammar metadata is runtime-managed, not independent settings. |
-| Sampling, stage 3 (existing subset retained in stage 1) | `n_threads`, `stop`, `n_predict`, `n_probs`, `top_k`, `top_p`, `min_p`, `xtc_probability`, `xtc_threshold`, `typical_p`, `temperature`, `penalty_last_n`, `penalty_repeat`, `penalty_freq`, `penalty_present`, `mirostat`, `mirostat_tau`, `mirostat_eta`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`, `dry_sequence_breakers`, `top_n_sigma`, `ignore_eos`, `logit_bias`, `seed`. |
-| Special completion modes, stages 6 and 8 | `embedding` requests completion embeddings for relevant models; it does not invoke `context.embedding`. Native `emit_partial_completion` is omitted from public `CompletionParams` and controlled by upstream callback plumbing. Parallel-only `load_state_path`, `save_state_path`, `save_prompt_state_path`, `load_state_size`, `save_state_size` are not ordinary completion options. |
+| Chat/template input, stages 1 and 3–4 | `prompt`, `messages`, `chatTemplate`, `chat_template`, `jinja`, `tools`, `parallel_tool_calls`, `tool_choice`, `response_format`, `media_paths`, `add_generation_prompt`, `now`, `chat_template_kwargs`, `force_pure_content`, `prefill_text`. `RNLlamaOAICompatibleMessage`: `role`, optional `content`, `reasoning_content`; `RNLlamaMessagePart`: `type`, `text`, `image_url.url`, `video_url.url`, `input_audio.format/data/url`. |
+| Parsing/grammar/reasoning, stages 1 and 3–4 | `json_schema`, `grammar`, `grammar_lazy`, `grammar_from_chat_template`, `grammar_triggers` (`type`, `value`, `token`), `preserved_tokens`, `chat_format`, `chat_parser`, `generation_prompt`, `reasoning_format` (`none`, `auto`, `deepseek`), `enable_thinking`, `thinking_forced_open`, `thinking_budget_tokens`, `thinking_budget_message`. Formatter-generated parser/tag/grammar metadata is runtime-managed, not independent settings. |
+| Sampling, stage 3 (existing subset retained in stage 1) | `n_threads`, `stop`, `n_predict`, `n_min_predict`, `n_keep`, `n_probs`, `post_sampling_probs`, `samplers`, `top_k`, `top_p`, `min_p`, `xtc_probability`, `xtc_threshold`, `typical_p`, `temperature`, `penalty_last_n`, `penalty_repeat`, `penalty_freq`, `penalty_present`, `mirostat`, `mirostat_tau`, `mirostat_eta`, `dry_multiplier`, `dry_base`, `dry_allowed_length`, `dry_penalty_last_n`, `dry_sequence_breakers`, `top_n_sigma`, `ignore_eos`, `logit_bias`, `seed`. |
+| Speech and queue parameters | The codec can supply `n_min_predict`, `embedding` and a dense `logit_bias` mask. A `speaker` can accompany `completion`. The wrapper controls `emit_partial_completion`. Queue file controls `load_state_path`, `save_state_path`, `save_prompt_state_path`, `load_state_size` and `save_state_size` remain unused. The internal `memory_session` key belongs to the application patch. |
 
 ### Results and metadata
 
-- `FormattedChatResult`: `type`, `prompt`, `has_media`, optional `media_paths`. `JinjaFormattedChatResult` adds `chat_format`, `grammar`, `grammar_lazy`, `grammar_triggers`, `generation_prompt`, `thinking_forced_open`, `thinking_start_tag`, `thinking_end_tag`, `preserved_tokens`, `additional_stops`, `chat_parser`. Retaining an empty string or array differs from discarding an absent field.
+- `FormattedChatResult`: `type`, `prompt`, `has_media`, optional `media_paths`. `JinjaFormattedChatResult` adds `chat_format`, `grammar`, `grammar_lazy`, `grammar_from_chat_template`, `grammar_triggers`, `generation_prompt`, `thinking_forced_open`, `thinking_start_tag`, `thinking_end_tag`, `preserved_tokens`, `additional_stops`, `chat_parser`. Retaining an empty string or array differs from discarding an absent field.
 - `TokenData`: required `token`; optional `completion_probabilities`, `content`, `reasoning_content`, `tool_calls`, `accumulated_text`, `requestId`. `ToolCall` has `type: 'function'`, optional `id`, and `function.name`/`function.arguments`. No intermediate JSON parsing.
-- `NativeCompletionResult`: `text`, `reasoning_content`, `tool_calls`, `content`, `chat_format`, `tokens_predicted`, `tokens_evaluated`, `draft_tokens`, `draft_tokens_accepted`, `truncated`, `stopped_eos`, `stopped_word`, `stopped_limit`, `stopping_word`, `context_full`, `interrupted`, `tokens_cached`, `timings`; optional `completion_probabilities`, `embeddings`, `embedding_dim`, `audio_tokens`. The declaration and native bridge differ for parsed fields and stop flags; see the explicit compatibility exceptions below. `requestId` is declared on token events, not on this final result type.
-- `NativeCompletionResultTimings`: `cache_n`, `prompt_n`, `prompt_ms`, `prompt_per_token_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_token_ms`, `predicted_per_second`. `NativeCompletionTokenProb` contains `content` and `probs`; each `NativeCompletionTokenProbItem` has `tok_str` and `prob`.
+- `NativeCompletionResult`: `text`, `reasoning_content`, `tool_calls`, `content`, `chat_format`, `tokens_predicted`, `tokens_evaluated`, `draft_tokens`, `draft_tokens_accepted`, `truncated`, `stopped_eos`, `stopped_word`, `stopped_limit`, `stopping_word`, `context_full`, `interrupted`, `tokens_cached`, `timings`; optional `completion_probabilities`, `embeddings`, `embedding_dim`, `audio_tokens`, `audio_latents`. The declaration and native bridge differ for parsed fields and stop flags; see the explicit compatibility exceptions below. `requestId` is declared on token events, not on this final result type.
+- `NativeCompletionResultTimings`: `cache_n`, `prompt_n`, `prompt_ms`, `prompt_per_token_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`, `predicted_per_token_ms`, `predicted_per_second`. `NativeCompletionTokenProb` contains `content` and `probs`; each `NativeCompletionTokenProbItem` has `tok_id`, `tok_str` and `prob`.
 - `NativeTokenizeResult`: `tokens`, `has_media`, `bitmap_hashes`, `chunk_pos`, `chunk_pos_media`. `NativeEmbeddingResult`: `embedding`. `NativeSessionLoadResult`: `tokens_loaded`, `prompt`; `saveSession` resolves to the saved token count.
-- `NativeLlamaContext`: `contextId`, `model`, `gpu`, `reasonNoGPU`, `systemInfo`, optional `androidLib`/`devices`. Model contains `desc`, `size`, `nEmbd`, `nParams`, `is_recurrent`, `is_hybrid`, `metadata`, `chatTemplates`, deprecated `isChatTemplateSupported`. `chatTemplates` includes `llamaChat`, Jinja `default`/`toolUse`, and `defaultCaps`/optional `toolUseCaps` (`tools`, `toolCalls`, `systemRole`, `parallelToolCalls`).
+- `NativeLlamaContext`: `contextId`, `model`, `gpu`, `reasonNoGPU`, `systemInfo`, optional `androidLib`/`devices`. Model contains `desc`, `size`, `nEmbd`, `nParams`, `is_recurrent`, `is_hybrid`, `metadata`, optional `decision`, `chatTemplates`, deprecated `isChatTemplateSupported`. `chatTemplates` includes `llamaChat`, Jinja `default`/`toolUse`, and `defaultCaps`/optional `toolUseCaps` (`tools`, `toolCalls`, `systemRole`, `parallelToolCalls`).
 - `NativeBackendDeviceInfo`: `backend`, `type`, `deviceName`, `maxMemorySize`, optional `metadata`. `NativeImageProcessingResult` (`success`, `prompt`, optional `error`) is an exported type; there is no standalone image-processing function exported from `index.ts` to invent an app wrapper for.
 - `BenchResult`: `nKvMax`, `nBatch`, `nUBatch`, `flashAttn`, `isPpShared`, `nGpuLayers`, `nThreads`, `nThreadsBatch`, `pp`, `tg`, `pl`, `nKv`, `tPp`, `speedPp`, `tTg`, `speedTg`, `t`, `speed`.
 
@@ -397,44 +457,50 @@ The ledger groups all public load/completion fields without turning each field i
 | --- | --- |
 | `parallel.completion(params, onToken?)` | `ParallelCompletionParams`; callback `(requestId, TokenData)`; resolves `{ requestId, promise: Promise<NativeCompletionResult>, stop: () => Promise<void> }`. Stop is tied to that queued request. |
 | `parallel.embedding(text, params?)` | Resolves `{ requestId, promise: Promise<NativeEmbeddingResult> }`; no returned `stop` method. |
-| `parallel.rerank(query, documents, params?)` | Resolves `{ requestId, promise: Promise<RerankResult[]> }`; wrapper sorts scores and attaches document; no returned `stop` method. |
+| `parallel.rerank(query, documents, params?)` | Returns `requestId` and a promise of `RerankResult[]` sorted by score with the documents attached. No individual Stop. |
+| `parallel.decide(request)` | Returns `requestId` and a promise of `DecisionResult<Q>`. Upstream only. |
 | `parallel.enable(config?)` | Config `{ n_parallel?, n_batch? }`; enables native parallel mode. |
 | `parallel.disable()` | Disables native parallel mode. |
 | `parallel.configure(config)` | `{ n_parallel?, n_batch? }`; also enables mode, so it is not a harmless read/config-only operation. |
 | `parallel.getStatus()` | `Promise<ParallelStatus>` snapshot. |
 | `parallel.subscribeToStatus(callback)` | `Promise<{ remove: () => void }>`; remove owns unsubscription. |
 
-`ParallelStatus` has `n_parallel`, `active_slots`, `queued_requests`, `requests`. Each `ParallelRequestStatus` has `request_id`, `type` (`completion`, `embedding`, `rerank`), `state` (`queued`, `processing_prompt`, `generating`, `done`), `prompt_length`, `tokens_generated`, `prompt_ms`, `generation_ms`, `tokens_per_second`. Do not infer public failed/cancelled status variants or a public generic `cancelRequest` from private JSI functions. The guarded Stage 8.1 patch adds typed embedding/rerank failure settlement and immediate inner-rejection observation. DONE slots remain reported until reset, so a terminal callback alone cannot prove resource release. Native acceptance remains a separate evidence category.
+`ParallelStatus` has `n_parallel`, `active_slots`, `queued_requests`, `requests`. Each `ParallelRequestStatus` has `request_id`, `type` (`completion`, `embedding`, `rerank`, `decision`), `state` (`queued`, `processing_prompt`, `generating`, `done`), `prompt_length`, `tokens_generated`, `prompt_ms`, `generation_ms`, `tokens_per_second`. Do not infer public failed/cancelled status variants or a public generic `cancelRequest` from private JSI functions. The current guarded patch adds typed embedding/rerank failure settlement and immediate inner-rejection observation. DONE slots remain reported until reset, so a terminal callback alone cannot prove resource release. Native acceptance remains a separate evidence category.
 
 ### TTS and speaker contracts
 
-`TTSCapabilities` exposes `type`, `promptKind`, `family`, `requiresPhonemes`, `defaultLanguage`. Families in this declaration are `outetts`, `soprano`, `neutts`, `csm`, `qwen3_tts`, `moss_tts`, `moss_ttsd`, `chatterbox`, `bluemagpie`, or empty. Prompt kinds distinguish OuteTTS generations and Chatterbox multilingual. This list is an upstream type inventory, not a Pocket AI tested-model list.
+`TTSCapabilities` describes `type`, `promptKind`, `family`,
+`requiresPhonemes`, `defaultLanguage`, `builtinVoices`, `canSpeakerFromAudio`,
+`canTakeInstruct`, `needsVoice` and `usesRefText`. Each `TTSSpeakerInfo`
+has `name`, `refText` and `isDefault`. An advertised capability still
+requires a matching app profile.
 
-`getFormattedAudioCompletion` takes `{ prompt, speaker?, phonemizer?, language? }`, where `speaker` is a built-in voice name, `LlamaSpeaker`, or `SpeakerPayload`. It returns `{ prompt, grammar?, embedding, flow }`, with `flow` equal to `tokens`, `continuous_embd`, or empty. Use the returned mode to select the matching pipeline:
+`initVocoder` takes a codec path and optional `n_batch`, `use_gpu` and
+`kv_overrides`. The app calls `getFormattedAudioCompletion` with a prompt
+and the selected language, voice and optional phonemizer. The public
+formatter also accepts `instruct`. The app checks the returned
+`completionParams`, including any grammar, mask and minimum token count.
+It supplies the same voice when calling `completion`.
 
-1. Token flow: format, call normal `completion` with the returned settings, decode the final `audio_tokens` using `decodeAudioTokens`, obtain sample rate, then deliver PCM through the bounded Stage 6 playback path.
-2. Continuous embedding flow: format, call `completion`, pass final `embeddings` and `embedding_dim` to `decodeAudioEmbeddings`, obtain sample rate, then deliver PCM.
+The stable formatter can report `flow: tokens` for several payload layouts.
+The verified codec profile determines the decoder. OuteTTS, NeuTTS,
+Chatterbox and Qwen3-TTS return `audio_tokens` for `decodeAudioTokens`.
+BlueMagpie returns `audio_latents` for `decodeAudioLatents`. Both methods
+return mono samples. Completion embeddings and retrieval vectors are
+separate data.
 
-Both decoders resolve `number[]`. Neither establishes streaming playback. Stage 6 uses only validated final payloads with natural EOS, actual codec sample rate and known-family predecode bounds. The legacy `generateAudioCodes` wrapper takes `prompt`, `maxFrames`, `temperature`, `topP`, `topK`, `seed`, optional `onFrame(step,codes)` and returns `codes`, `nCodebook`, `nFrames`, `stoppedOnEos`, `aborted`; it is deprecated in favor of the normal completion loop and is not called by the app.
-
-`getTTSVoice(family, name, language?)` resolves a payload or `null`; `listTTSVoices(family, language?)` and `listTTSLanguages(family)` return names. `OuteTTSWord` has `word`, `duration`, `codes`; `OuteTTSSpeaker` has `words`. `NeuTTSSpeaker` has `ref_phones`, `ref_codes`. `SpeakerPayload` additionally permits a custom payload. The optional phonemizer hook `(text, language) => string | Promise<string>` is caller-owned; the wrapper uses it for required phonemes and applicable reference text.
-
-Stage 6 omits speaker for its selected native speakerless paths; explicit `speaker: "default"` is not interchangeable with omission and can reject OuteTTS 1.0. Empty helper lists do not disprove that path. Stage 7 installs a bounded offline `en-us` phonemizer for the admitted NeuTTS profile. An unsupported actual required-phoneme capability still rejects instead of using ordinary text. Helper contents do not extend the exact application's synthesis-language profiles.
-
-`createSpeaker` accepts `refAudio: Float32Array | number[]`, `refAudioSampleRate`, optional `refText`, `emotion`, `bake`. A returned `LlamaSpeaker` has readonly `id`/`family`, mutable `rows`/`baked`, and async `bake`/`release`. Its constructor takes context ID plus native handle metadata; applications should obtain real handles through `createSpeaker`, not fabricate IDs.
-
-Stage 7 implements explicit sample capture/import and real create/bake/format/release for the exact
-Qwen profile. Eager bake validates the returned object's state. Lazy format validates a guarded
-native receipt because upstream does not update the JS object's rows/baked when formatting bakes.
-No handle is fabricated or carried across contexts. Stage 6 receipts do not prove reference
-conditioning; the separate Stage 7 comparison must establish that effect.
+`createSpeaker` accepts `refAudio`, `refAudioSampleRate` and optional
+`refText`. The app omits `emotion`. The resulting `LlamaSpeaker` exposes
+`id`, `family` and `release()`. Upstream `saveSpeaker`, `loadSpeaker` and
+`listSpeakers` operate on speaker files. Pocket AI retains only explicitly
+saved reference sources and configuration in its encrypted store.
 
 ## Aliases, discrepancies and runtime-owned controls
 
-- [Native JSI result construction](https://github.com/mybigday/llama.rn/blob/v0.13.0-rc.3/cpp/jsi/JSICompletion.h#L10) differs from `src/types.ts`: `createToolCalls` emits `id: null` for an empty native ID although `ToolCall.id` is declared optional string. `setChatOutputFields` omits empty `content`, `reasoning_content` and `tool_calls` although final-result declarations require them. Native `stopped_word` and `stopped_limit` are booleans although declarations say string and number. The adapter models these specific native compatibility cases explicitly, preserves null tool IDs/boolean stop flags and retains its existing absent-parsed-field clearing policy required by the chat engine. They are not grounds to cast the whole result blindly or label all upstream support blocked.
+- [Native JSI result construction](https://github.com/mybigday/llama.rn/blob/v0.13.0/cpp/jsi/JSICompletion.h) can emit a null tool ID, omit empty parsed fields and return boolean `stopped_word` and `stopped_limit` flags. The adapter models these differences from the installed declarations explicitly.
 - Deprecated `chatTemplate` aliases `chat_template`; `flash_attn` is superseded by `flash_attn_type`; `no_gpu_devices` is superseded by `devices`; model `isChatTemplateSupported` is superseded by the template capability structure. None needs a duplicate UI setting.
 - `draft_model` aliases `model_draft`; speculative draft object path aliases and `mtp`/`draft-mtp` describe the same resource/mode. Preserve a single application choice and normalize deliberately.
-- The old positional `getFormattedAudioCompletion(speaker, text)` signature was removed. The options object in the selected source is authoritative. `generateAudioCodes` remains exported but deprecated.
+- Voice names come from codec capabilities. The stable runtime no longer exports the old bundled voice lookup functions or a separate speaker bake operation.
 - The source's `NativeContextParams.n_gpu_layers` comment says “Currently only for iOS”, while the same type explicitly documents Android backend device selectors. Treat that comment as insufficient evidence of backend capability; use actual discovery/context data and platform smoke tests. Do not claim a backend works from the requested layer count.
 - The implementation's internal valid-cache list includes `bf16`, but public `ContextParams.cache_type_k/v` does not. Use the public union; do not cast unsupported values into settings.
 - Upstream JSI installation captures and deletes `global.llama*` bindings. Global presence tests cannot establish runtime health. Public API shape checks prove only the JavaScript contract; native build provenance plus smoke execution establishes binary compatibility.
@@ -448,11 +514,13 @@ conditioning; the separate Stage 7 comparison must establish that effect.
 | **1 — Runtime and contracts** | Exact runtime/native artifact identity, adapter field preservation, real-declaration type compatibility, lazy/web behavior, retained safety policy, diagnostics and honest native matrix. No tool execution, audio playback, parallel enablement or state-cache activation. |
 | **2 — Model roles, artifacts and resources** | Explicit model/companion ownership, integrity, backend/resource fit and lifecycle without substituting a globally selected model for the active chat model. |
 | **3 — Generation, structured output and LoRA** | Verified settings and templates, schema/grammar output, reasoning/prefill, adapter management, eligible speculative decoding. |
-| **4 — Tools** | Implemented bounded local allowlist, validated final calls, sequential execution, canonical history and result-to-model loop. Application tests and documented Android CPU acceptance pass; automatic calculator non-selection and untested platforms remain explicit. Partial streams remain non-executable. |
-| **5 — Embeddings/rerank** | Implemented pooled vectors, hybrid rank fusion, genuine optional rerank and bounded encrypted indexes through shared chat/tool ownership. Android CPU fixed-corpus, LoRA, tool/schema, Stop, repeat/cold reuse and persistent deletion passed; ordinary EN/RU controls were captured with documented observation and answer-quality limits. |
-| **6 — TTS** | Implemented bounded token/continuous pipelines, exact CPU profiles, prerequisite checks and ephemeral playback. Both fresh CPU protocol/content flows, ordinary no-A/background, five independent same-APK baselines and implementation-source CI passed. Historical Speak/EN-RU review/overlength UI, no-A content `not_run`, memory limits, finite privacy capture and untested cases retain explicit scope. |
-| **7 — Audio input and sample-based voices** | Implemented explicit recording/finalization, bounded native preparation, ordinary audio drafts, builtin/offline phonemizer and reference create/eager-lazy bake/release with encrypted saved sources. Source/native/content/reference comparison and untested scopes are reported separately; implementation alone does not pass acceptance. |
-| **8.1 — Bounded parallel requests** | One-slot queue, explicit same-model two-answer comparison, queued retrieval, independent cancellation and native drain. Sessions and nonzero prompt-state cache remain excluded. CPU correctness and timing observations are recorded separately from application tests. |
-| **9 — Completeness and stable release** | Reconcile exports/types against final selected stable tag; model/platform evidence and release regression gates. Deferred or unavailable paths cannot silently become “supported.” |
+| **4 — Tools** | The earlier Android CPU fixture covered required calls and result continuation. Automatic calculator selection produced no call in its recorded case. |
+| **5 — Embeddings and reranking** | The earlier corpus, LoRA and persistence results apply to the tested files and Android build. A tool run with reranking inside its deadline still needs separate evidence. |
+| **6 — TTS** | The recorded CPU pairs passed the documented synthesis and content checks. Current codec profiles, including Russian Chatterbox, need independent verification. |
+| **7 — Audio input and sample-based voices** | The earlier recording checks had separate lifecycle, content and privacy scopes. Verify reference conditioning and the current PCM speaker API separately. |
+| **8.1 — Bounded parallel requests** | The recorded protocol covered the queue, comparison and retrieval on its own builds. Live prompt reuse needs additional same-chat and cross-chat checks. |
+| **9 — Completeness and stable release** | Check the pinned stable API, fresh binaries, model and backend coverage, failure recovery and release regressions. |
 
-Stage 1 retains `state_cache_budget_mb: 0` and `state_cache_max_checkpoints: 8`, existing slot limits with parallel disabled, multimodal context-shifting restrictions and MTP disable on media. It preserves memory-fit/OOM recovery, backend discovery, transactional reload, chat/model ownership and stored history/profiles. Native dependency changes require a new binary; package `BuildInfo` is not permission for a JS-only OTA to an old binary.
+A runtime dependency change requires a fresh native binary. Record device
+results for each tested build, model and backend. Keep unavailable paths
+and historical observations separate from current acceptance.

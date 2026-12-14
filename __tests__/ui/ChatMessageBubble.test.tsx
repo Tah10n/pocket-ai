@@ -339,10 +339,23 @@ describe('ChatMessageBubble', () => {
       const card = getByTestId(`message-attachment-${attachment.kind}-user-files-${attachment.id}`);
       expect(StyleSheet.flatten(card.props.style)?.backgroundColor).toBeUndefined();
       expect(getByText(attachment.fileName).props.colorRole).toBe('onAccent');
-      expect(within(card).getByText(attachment.kind === 'document' ? 'Document' : 'Audio').props.colorRole).toBe('onAccent');
+      expect(within(card).getByText(`chat.attachments.${attachment.kind}Label`).props.colorRole).toBe('onAccent');
       expect(card.props.accessibilityRole).toBe('summary');
     }
     expect(getByText('Attached prompt').props.colorRole).toBe('onAccent');
+  });
+
+  it('keeps the silent-video label readable and preserves the filename extension in a user bubble', () => {
+    const attachment: ChatAttachment = {
+      id: 'file', kind: 'video', state: 'ready', threadId: 'thread', messageId: 'user',
+      fileName: 'long-file-name-using-special-characters.mp4', mimeType: 'video/mp4',
+      localUri: 'test-dir/sample.mp4', pathCategory: 'chat_attachment',
+      source: 'document_picker', sizeBytes: 1024, createdAt: 1,
+      video: { samplingVersion: 1, derivedAttachmentIds: [] },
+    };
+    const view = render(<ChatMessageBubble id="user" isUser content="" attachments={[attachment]} />);
+    expect(view.getByText('chat.attachments.videoSilent').props.numberOfLines).toBe(2);
+    expect(view.getByText(attachment.fileName).props.ellipsizeMode).toBe('middle');
   });
 
   it.each([

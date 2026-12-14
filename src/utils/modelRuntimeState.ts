@@ -12,7 +12,7 @@ import {
 } from './modelCapabilities';
 import { applyEffectiveProjectorState } from './effectiveProjectorState';
 import { isManagedCompanionArtifact, mergeModelArtifacts } from './modelArtifacts';
-import { filterModelRoleEvidenceForFile, hasStaleModelGgufRoleEvidence, mergeModelRoleEvidence, normalizeModelRoleValidation, withoutModelGgufRoleMetadata } from './modelRoles';
+import { filterModelRoleEvidenceForFile, getDecisionOnlyGguf, getModelFileIdentity, hasStaleModelGgufRoleEvidence, resolveDecisionOnlyMarker, mergeModelRoleEvidence, normalizeModelRoleValidation, withoutModelGgufRoleMetadata } from './modelRoles';
 
 interface MergeModelWithRuntimeStateOptions {
   activeModelId?: string;
@@ -514,7 +514,8 @@ function mergeModelWithRuntimeStateUncached(
   // Runtime fallback can fill a missing digest, size or revision after variant
   // selection. Invalidate raw purpose before discarding its old scope marker,
   // or role resolution would immediately bind it to that new identity again.
-  if (hasStaleModelGgufRoleEvidence(mergedModel.roleEvidence, mergedModel)) {
+  if (hasStaleModelGgufRoleEvidence(mergedModel.roleEvidence, mergedModel)
+    || (mergedModel.decisionOnly?.source === 'gguf' && mergedModel.decisionOnly.fileIdentity !== getModelFileIdentity(mergedModel))) {
     mergedModel.gguf = withoutModelGgufRoleMetadata(mergedModel.gguf);
   }
   mergedModel.roleEvidence = mergeModelRoleEvidence(
@@ -524,6 +525,11 @@ function mergeModelWithRuntimeStateUncached(
   // Checks are committed to the registry. Its absence of a receipt is also
   // authoritative: stale route/queue snapshots must not revalidate fresh bytes.
   mergedModel.roleValidation = normalizeModelRoleValidation(localModel?.roleValidation, mergedModel);
+  const localDeclaration = getDecisionOnlyGguf(localModel?.gguf);
+  if (localDeclaration && localModel && getModelFileIdentity(localModel) === getModelFileIdentity(mergedModel)) {
+    mergedModel.gguf = { ...mergedModel.gguf, ...localDeclaration };
+  }
+  mergedModel.decisionOnly = resolveDecisionOnlyMarker(mergedModel, localModel?.decisionOnly);
   return mergedModel;
 }
 

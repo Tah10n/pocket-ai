@@ -146,6 +146,17 @@ describe('TabLayout', () => {
     expect(preventDefault).toHaveBeenCalledTimes(4);
   });
 
+  it('lets the tab label grow within one line and keeps the full accessible name', () => {
+    render(<TabLayout />);
+    const label = getLatestScreenOptions().tabBarLabel({
+      color: mockThemeContext.colors.tabBarInactive, position: 'below-icon', children: 'Настройки',
+    });
+    expect(label.props).toMatchObject({
+      children: 'Настройки', maxFontSizeMultiplier: 1.4, numberOfLines: 1, adjustsFontSizeToFit: true,
+      style: expect.objectContaining({ color: mockThemeContext.colors.tabBarInactive }),
+    });
+  });
+
   it('gives every tab a translated accessibility label and stable QA selector', () => {
     render(<TabLayout />);
 

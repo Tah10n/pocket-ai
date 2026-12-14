@@ -542,16 +542,20 @@ function tabBarAndroidLiquidGlassRecipe(
   };
 }
 
+// A floating surface with no working blur still sits over scrolling text.
+// Keep a solid background in the same color family as the decorated canvas.
+function glassChromeFallback(mode: MaterialColorMode): string {
+  return mode === 'dark' ? '#1e3143' : '#e2efff';
+}
+
 function tabBarEffectDefinition(
   colors: MaterialPalette,
   mode: MaterialColorMode,
 ): MaterialRecipeDefinition {
-  const isDark = mode === 'dark';
-  const matteColor = isDark ? '#f4f7fb' : '#f8fafc';
   const denseFallback: DenseMaterialRecipe = {
     renderer: 'tinted',
-    fill: isDark ? paint('#060b14', 0.24) : paint(matteColor, 0.24),
-    tint: isDark ? paint(matteColor, 0.22) : null,
+    fill: paint(glassChromeFallback(mode)),
+    tint: null,
     contrastFilm: null,
     rim: rim(colors.borderSubtle, 0, 0),
     shadow: NO_SHADOW,
@@ -583,10 +587,11 @@ function effectDefinition(
   intensity: number,
   interactionSupport: MaterialRendererRecipe['interactionSupport'],
 ): MaterialRecipeDefinition {
+  const neutralBackground = interactionSupport === 'static' ? glassChromeFallback(mode) : colors.surfaceOverlay;
   const denseFallback = denseRecipe(
     'tinted',
     tintColor === colors.surface || tintColor === colors.surfaceOverlay
-      ? colors.surfaceOverlay
+      ? neutralBackground
       : tintColor,
     colors.borderSubtle,
     interactionSupport === 'static' ? 'static' : 'pressable',

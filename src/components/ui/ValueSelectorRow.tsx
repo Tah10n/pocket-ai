@@ -9,6 +9,7 @@ export interface ValueSelectorRowProps {
   density?: 'default' | 'compact';
   label?: string;
   value: string;
+  allowValueWrap?: boolean;
   supportingText?: string;
   leading?: React.ReactNode;
   badges?: React.ReactNode;
@@ -26,6 +27,7 @@ export function ValueSelectorRow({
   density = 'default',
   label,
   value,
+  allowValueWrap = false,
   supportingText,
   leading,
   badges,
@@ -72,7 +74,7 @@ export function ValueSelectorRow({
           hasLabel ? 'justify-end' : 'justify-start',
         )}>
           <Text colorRole="primary"
-            numberOfLines={1}
+            numberOfLines={allowValueWrap ? undefined : 1}
             className={composeTextRole('body', joinClassNames(
               'min-w-0 shrink',
               hasLabel ? 'text-right' : 'text-left',

@@ -1,6 +1,7 @@
 import { getAndroidQaLocalToolsHistoryMarker, subscribeAndroidQaLocalToolsHistory, getAndroidQaLocalToolsEvidence, subscribeAndroidQaLocalTools, runAndroidQaLocalTools } from '../../services/AndroidQaLocalTools';
 import { ChatToolsControl } from '@/components/ui/ChatToolsControl';
 import { ChatDocumentRetrievalControl } from '@/components/ui/ChatDocumentRetrievalControl';
+import { isInstalledSearchModel, useChatSearchSetup } from '@/hooks/useChatSearchSetup';
 import { sanitizeLocalToolSettings, type LocalToolSettings } from '@/types/localTools';
 import { sanitizeDocumentRetrievalSettings, type DocumentRetrievalSettings } from '@/types/documentRetrieval';
 import { getAuxiliarySelection } from '@/services/AuxiliaryModelService';
@@ -16,7 +17,7 @@ import { isThreadLoraProfileReady, loraExecutionIdentity } from '@/utils/chatLor
 import { runPromptDiagnostic } from '@/services/PromptDiagnosticsService';
 import type { LoraProfileAdapter } from '@/utils/advancedLoadProfile';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
     Alert,
     AppState,
@@ -35,6 +36,7 @@ import {
 import { useBottomTabBarHeight } from '@react-navigation/bottom-tabs';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { observeAndroidKeyboardInsets } from '../../utils/androidKeyboardInsets';
+import { useFloatingKeyboardComposer } from '@/hooks/useFloatingKeyboardComposer';
 import { useFocusEffect, useIsFocused, usePreventRemove } from '@react-navigation/native';
 import { FlashList, FlashListRef } from '@shopify/flash-list';
 import { Box } from '@/components/ui/box';
@@ -84,6 +86,7 @@ import { useChatTabBarVisibility } from '../../hooks/useChatTabBarVisibility';
 import { useChatImageAttachments } from '../../hooks/useChatImageAttachments';
 import { useChatDocumentAttachments } from '../../hooks/useChatDocumentAttachments';
 import { useChatMediaAttachments } from '../../hooks/useChatMediaAttachments';
+import { confirmChatModelSwitch, useChatModelSwitchGuard } from '../../hooks/useChatModelSwitchGuard';
 import { useModelParametersSheetController } from '@/hooks/useModelParametersSheetController';
 import { useModelRegistryRevision } from '@/hooks/useModelRegistryRevision';
 import { useRouter } from 'expo-router';
@@ -94,6 +97,8 @@ import {
     type GenerationParamsSnapshot,
 } from '../../types/chat';
 import type { ChatDocumentAttachmentDraft, ChatMediaAttachmentDraft } from '../../types/attachments';
+import { isPreparedVideoAttachment } from '../../utils/chatVideoAttachments';
+import { isVideoPreparationAvailable } from '../../services/VideoPreparationService';
 import type {
     AttachmentDraft,
     MultimodalReadinessState,
@@ -274,6 +279,8 @@ function canSendRetainedAttachment(
         case 'image':
             return isVisionReadinessReady(readiness);
         case 'video':
+            return isVisionReadinessReady(readiness)
+                && isPreparedVideoAttachment(attachment) && isVideoPreparationAvailable();
         default:
             return false;
     }
@@ -807,7 +814,7 @@ function EnabledAndroidQaGenerationEvidenceSurface({
         ForegroundServiceStartFailureCategory | null
     >(null);
     const [isHiddenForVisualCapture, setIsHiddenForVisualCapture] = useState(false);
-    const didStartQaBackgroundTaskRef = useRef(false);
+    const qaBackgroundRequest = useRef<symbol | null>(null);
     const evidence = useSyncExternalStore(
         subscribeAndroidQaGenerationEvidence,
         getAndroidQaGenerationEvidenceSnapshot,
@@ -815,31 +822,37 @@ function EnabledAndroidQaGenerationEvidenceSurface({
     );
 
     const startQaBackgroundTask = useCallback(async () => {
+        if (qaBackgroundRequest.current || backgroundTaskService.isTaskActive('inference')) return;
+        const request = Symbol();
+        qaBackgroundRequest.current = request;
         setBackgroundTaskState('starting');
         setBackgroundTaskFailureCategory(null);
         const outcome = await backgroundTaskService.startBackgroundInference(
             'Android QA foreground service',
             { requireServiceStart: true },
         );
-        didStartQaBackgroundTaskRef.current = outcome.serviceRunning;
+        if (qaBackgroundRequest.current !== request) return;
         setBackgroundTaskState(outcome.status);
         setBackgroundTaskFailureCategory(outcome.failureCategory ?? null);
         if (!outcome.requirementSatisfied) {
-            await backgroundTaskService.stopBackgroundTask('inference');
+            qaBackgroundRequest.current = null;
+            if (outcome.status !== 'skipped_no_active_task') await backgroundTaskService.stopBackgroundTask('inference');
         }
     }, []);
 
     const stopQaBackgroundTask = useCallback(async () => {
+        if (!qaBackgroundRequest.current) return;
+        qaBackgroundRequest.current = null;
         await backgroundTaskService.stopBackgroundTask('inference');
-        didStartQaBackgroundTaskRef.current = false;
+        if (qaBackgroundRequest.current) return;
         setBackgroundTaskState('idle');
         setBackgroundTaskFailureCategory(null);
     }, []);
 
     useEffect(() => () => {
-        if (didStartQaBackgroundTaskRef.current && backgroundTaskService.isTaskActive('inference')) {
-            void backgroundTaskService.stopBackgroundTask('inference');
-        }
+        if (!qaBackgroundRequest.current) return;
+        qaBackgroundRequest.current = null;
+        if (backgroundTaskService.isTaskActive('inference')) void backgroundTaskService.stopBackgroundTask('inference');
     }, []);
 
     useFocusEffect(useCallback(() => () => {
@@ -1113,6 +1126,30 @@ function isAndroidQaThreadModelReserved(ttsBusy?: boolean): boolean {
         || publication.status !== 'idle' || publication.requiresForceStop;
 }
 
+type SpeechPreview = {
+    id: number; text: string; reason?: PreparedSpeechText['reason'];
+    source?: { threadId: string; messageId: string }; originalContent?: string;
+};
+
+type SpeechReturn = {
+    preview: Omit<SpeechPreview, 'id'>;
+    threadId: string | null;
+    newThreadRevision: number;
+    blurred: boolean;
+};
+
+function isSpeechReturnCurrent(pending: SpeechReturn): boolean {
+    const chat = useChatStore.getState();
+    if (chat.activeThreadId !== pending.threadId || chat.newThreadRevision !== pending.newThreadRevision) return false;
+    const thread = pending.threadId ? chat.threads[pending.threadId] : undefined;
+    if (pending.threadId && !thread) return false;
+    const { source, originalContent } = pending.preview;
+    if (!source) return true;
+    const message = thread?.messages.find(item => item.id === source.messageId);
+    return source.threadId === pending.threadId && message?.role === 'assistant'
+        && message.state === 'complete' && message.content === originalContent;
+}
+
 const ChatScreenContent = () => {
     const {
         activeThread,
@@ -1164,10 +1201,9 @@ const ChatScreenContent = () => {
     useFocusEffect(useCallback(() => closeComparison, [closeComparison]));
     const isTtsQaBusy = useSyncExternalStore(subscribeAndroidQaSpeechOwnership,
         isAndroidQaTtsBlockingPublicSpeech, isAndroidQaTtsBlockingPublicSpeech);
-    const [speechPreview, setSpeechPreview] = useState<{
-        id: number; text: string; reason?: PreparedSpeechText['reason'];
-        source?: { threadId: string; messageId: string }; originalContent?: string;
-    } | null>(null);
+    const newThreadRevision = useChatStore((state) => state.newThreadRevision);
+    const [speechPreview, setSpeechPreview] = useState<SpeechPreview | null>(null);
+    const speechReturn = useRef<SpeechReturn | null>(null);
     const [speechCleanupPending, setSpeechCleanupPending] = useState(false);
     const [speechUiError, setSpeechUiError] = useState<TtsErrorCode | 'unsafe_content'>();
     const speechVersion = useRef(0);
@@ -1179,30 +1215,42 @@ const ChatScreenContent = () => {
     const speechFocused = useRef(isScreenFocused);
     speechFocused.current = isScreenFocused;
     const onSpeechCleanupFailure = useCallback(() => {
+        speechReturn.current = null;
         speechCleanupFailed.current = true;
         if (speechMounted.current) setSpeechUiError('storage_failed');
     }, []);
-    const cancelSpeech = useCallback(() => {
+    const cancelSpeech = useCallback((reason?: 'blur') => {
+        const pending = speechReturn.current;
+        if (reason === 'blur' && pending && !pending.blurred) pending.blurred = true;
+        else speechReturn.current = null;
         referencePickerHandoff.current?.revoke();
-        ++speechVersion.current;
+        const version = ++speechVersion.current;
         if (speechMounted.current) {
             setSpeechPreview(null);
             setSpeechCleanupPending(true);
         }
         const work = ttsService.cancelAndClear();
         void work.then(() => {
-            if (speechMounted.current && !speechCleanupFailed.current) setSpeechCleanupPending(false);
+            if (speechMounted.current && version === speechVersion.current && !speechCleanupFailed.current) {
+                setSpeechCleanupPending(false);
+            }
         }, onSpeechCleanupFailure);
         return work;
     }, [onSpeechCleanupFailure]);
     useEffect(() => {
         speechMounted.current = true;
+        // A rapid switch away and back can be batched into a single render.
+        const unsubscribe = useChatStore.subscribe(() => {
+            if (speechReturn.current && !isSpeechReturnCurrent(speechReturn.current)) speechReturn.current = null;
+        });
         const listener = AppState.addEventListener('change', next => {
+            if (next !== 'active') speechReturn.current = null;
             if (referencePickerHandoff.current) referencePickerHandoff.current.onAppState(next);
             else if (next !== 'active') void cancelSpeech().catch(() => undefined);
         });
         return () => {
             speechMounted.current = false;
+            unsubscribe();
             listener.remove();
             void cancelSpeech().catch(() => undefined);
         };
@@ -1266,17 +1314,26 @@ const ChatScreenContent = () => {
         };
     }, [onSpeechCleanupFailure, speechPreview]);
     useFocusEffect(useCallback(() => () => {
-        // Invalidate first; cleanup rejection remains visible and blocks further starts.
-        void cancelSpeech().catch(() => undefined);
+        // Only the first blur after opening voice settings may keep the editor text.
+        void cancelSpeech('blur').catch(() => undefined);
     }, [cancelSpeech]));
+    useEffect(() => {
+        const pending = speechReturn.current;
+        if (!pending?.blurred || !isScreenFocused || speechCleanupPending) return;
+        speechReturn.current = null;
+        if (!speechMounted.current || speechCleanupFailed.current || AppState.currentState !== 'active'
+            || isGenerationBusy || isTtsQaBusy || !isSpeechReturnCurrent(pending)) return;
+        setSpeechPreview({ ...pending.preview, id: ++speechVersion.current });
+    }, [isGenerationBusy, isScreenFocused, isTtsQaBusy, speechCleanupPending]);
     useEffect(() => {
         const threadId = activeThread?.id ?? null;
         return () => {
-            if ((useChatStore.getState().activeThreadId ?? null) !== threadId) {
+            const chat = useChatStore.getState();
+            if (chat.activeThreadId !== threadId || chat.newThreadRevision !== newThreadRevision) {
                 void cancelSpeech().catch(() => undefined);
             }
         };
-    }, [activeThread?.id, cancelSpeech]);
+    }, [activeThread?.id, cancelSpeech, newThreadRevision]);
     useEffect(() => {
         if (!speechPreview?.source) return;
         const message = messages.find(item => item.id === speechPreview.source?.messageId);
@@ -1286,6 +1343,7 @@ const ChatScreenContent = () => {
         }
     }, [activeThread?.id, cancelSpeech, messages, speechPreview]);
     const openSpeechPreview = useCallback((messageId?: string, qaFlow?: TtsFlow) => {
+        speechReturn.current = null;
         if (isGenerationBusy || isAndroidQaTtsBlockingPublicSpeech()
             || speechCleanupFailed.current || !speechFocused.current) return;
         const qaSeedCurrent = () => !qaFlow || (isAndroidQaGenerationEvidenceEnabled()
@@ -1326,6 +1384,7 @@ const ChatScreenContent = () => {
         }, onSpeechCleanupFailure);
     }, [cancelSpeech, isGenerationBusy, onSpeechCleanupFailure]);
     const openQaSpeechPreview = useCallback((flow: TtsFlow) => {
+        speechReturn.current = null;
         const evidence = getAndroidQaTtsEvidence();
         if (isAndroidQaGenerationEvidenceEnabled() && evidence.status === 'running'
             && evidence.mode === 'playback_start' && evidence.phase === 'awaiting_public_controls' && flow === 'tokens') {
@@ -1369,7 +1428,6 @@ const ChatScreenContent = () => {
         originalContent: string;
         attachments: ChatMessage['attachments'];
     } | null>(null);
-    const newThreadRevision = useChatStore((state) => state.newThreadRevision);
     const [draftParameters, setDraftParameters] = useState<{
         owner: string;
         params: GenerationParamsSnapshot;
@@ -1411,9 +1469,20 @@ const ChatScreenContent = () => {
         [engineState.loadProgress],
     );
     const activeThreadId = activeThread?.id ?? null;
+    const isAutotuning = engineState.autotuneOwnerModelId !== undefined;
+    const draftModel = useRef<{ revision: number; id: string } | null>(null);
+    // A failed reload can clear the stored selection. Keep the failed draft
+    // attached to its own model until a retry, removal, or explicit switch.
+    const draftOwner = draftModel.current?.revision === newThreadRevision ? draftModel.current.id : null;
+    const failedDraftModelId = draftOwner
+        && (engineState.status === EngineStatus.ERROR
+            || (engineState.status === EngineStatus.IDLE && engineState.blockedLoadModelId === draftOwner))
+        && registry.getModel(draftOwner)?.localPath ? draftOwner : null;
     const currentChatActiveModelId = activeThread
         ? getThreadActiveModelId(activeThread)
-        : settings.activeModelId ?? engineState.activeModelId ?? null;
+        : isAutotuning
+            ? engineState.autotuneOwnerModelId ?? settings.activeModelId ?? null
+            : settings.activeModelId ?? engineState.activeModelId ?? failedDraftModelId;
     const isModelSelectionPending = pendingModelSelection != null;
     const isPendingModelSelectionForCurrentThread = pendingModelSelection != null
         && pendingModelSelection.threadId === activeThreadId;
@@ -1421,10 +1490,34 @@ const ChatScreenContent = () => {
         && isEngineReady
         && engineState.activeModelId === currentChatActiveModelId
         && (!activeThread || isThreadLoraProfileReady(activeThread, llmEngineService.getEffectiveLoadParameters?.()));
+    // Search and speech may temporarily borrow the chat model's memory. Keep
+    // its identity visible without asking the user to restore it during the handoff.
+    const isModelTemporarilyDetached = isAutotuning || Boolean(engineState.auxiliaryOperation
+        && currentChatActiveModelId && !engineState.auxiliaryRestoreError);
     const isInputDisabled = !isCurrentChatModelReady
+        || isAutotuning
+        || Boolean(engineState.auxiliaryOperation)
         || diagnosticBusy
         || isPendingModelSelectionForCurrentThread
         || isGenerationBusy;
+    const disabledPlaceholder = (() => {
+        if (!isInputDisabled) return undefined;
+        if (isStoppingGeneration) return t('chat.inputStopping');
+        if (isPreparingDocuments || isPreparingRetrieval) return t('chat.inputReading');
+        if (isGenerating && activeThread) {
+            const reply = activeThread.messages.at(-1);
+            const request = activeThread.messages.at(-2);
+            if (reply?.role === 'assistant' && !reply.content && !reply.thoughtContent
+                && request?.role === 'user' && request.attachments?.some(file => 'kind' in file && file.kind === 'video')) {
+                return t('chat.inputAnalyzingVideo');
+            }
+        }
+        if (isGenerating || comparisonController.isBusy) return t('chat.inputAnswering');
+        if (isAutotuning) return t('chat.inputTuning');
+        if (engineState.auxiliaryOperation || diagnosticBusy) return t('chat.inputBusy');
+        if (isModelInitializing || isPendingModelSelectionForCurrentThread) return t('chat.inputStarting');
+        return undefined;
+    })();
     const statusLabel = activeThread?.status === 'stopped'
         ? t('chat.statusStopped')
         : activeThread?.status === 'error'
@@ -1440,7 +1533,12 @@ const ChatScreenContent = () => {
         hardwareStatus,
     );
     const isAndroidKeyboardOpen = Platform.OS === 'android' && isAndroidKeyboardVisible;
-    const shouldFloatComposerOverContent = shouldFloatAndroidComposerOverContent({
+    const attachmentThreadOwnerKey = activeThreadId ?? `new-thread:${newThreadRevision}`;
+    const { isComposerRaised, moveComposer, setInputFocused, setVisibleWithoutBottomInset } = useFloatingKeyboardComposer(
+        Platform.OS === 'android' && isScreenFocused && !isInputDisabled,
+        attachmentThreadOwnerKey,
+    );
+    const shouldFloatComposerOverContent = !isComposerRaised && shouldFloatAndroidComposerOverContent({
         platform: Platform.OS,
         composerPresentation: resolvedTheme.components.chat.composerPresentation,
         isKeyboardVisible: isAndroidKeyboardVisible,
@@ -1462,7 +1560,7 @@ const ChatScreenContent = () => {
     });
     const listBottomPadding =
         (hardwareBannerInputs.showLowMemoryWarning || hardwareBannerInputs.showThermalWarning ? 22 : 14)
-        + (isModelInitializing ? MODEL_WARMUP_BANNER_RESERVED_HEIGHT : 0)
+        + (isModelInitializing && !isModelTemporarilyDetached ? MODEL_WARMUP_BANNER_RESERVED_HEIGHT : 0)
         + bottomChromeInset;
 
     const downloadedModels = useMemo(() => {
@@ -1521,15 +1619,18 @@ const ChatScreenContent = () => {
         && !pendingRegenerateMessage
         && engineState.activeModelId === displayedChatActiveModelId
         && hasReadyVisionSupport;
-    const attachmentThreadOwnerKey = activeThread?.id ?? `new-thread:${newThreadRevision}`;
-    const imageAttachmentOwnerKey = [
+    // The temporary model shown while a selection loads does not own drafts.
+    // Keep the existing owner until the selection is committed or the thread changes.
+    const attachmentOwnerKey = [
         attachmentThreadOwnerKey,
-        displayedChatActiveModelId ?? 'no-displayed-model',
+        currentChatActiveModelId ?? 'no-displayed-model',
     ].join('|');
+    const preserveDraftsWhileDisabled = isInputDisabled && !pendingRegenerateMessage && Boolean(currentChatActiveModelId);
     const imageAttachmentDrafts = useChatImageAttachments({
         enabled: imageAttachmentsEnabled,
         disabledReason: imageAttachmentsDisabledReason,
-        ownerKey: imageAttachmentOwnerKey,
+        ownerKey: attachmentOwnerKey,
+        preserveDraftsWhileDisabled,
         preserveFailedDraftsOnNewThreadCommit: true,
     });
     const documentAttachmentsDisabledReason = pendingRegenerateMessage
@@ -1539,21 +1640,14 @@ const ChatScreenContent = () => {
         !isInputDisabled
         && !pendingRegenerateMessage
         && engineState.activeModelId === displayedChatActiveModelId;
-    const documentAttachmentOwnerKey = [
-        attachmentThreadOwnerKey,
-        displayedChatActiveModelId ?? 'no-displayed-model',
-    ].join('|');
     const documentAttachmentDrafts = useChatDocumentAttachments({
         enabled: documentAttachmentsEnabled,
         disabledReason: documentAttachmentsDisabledReason,
-        ownerKey: documentAttachmentOwnerKey,
+        ownerKey: attachmentOwnerKey,
+        preserveDraftsWhileDisabled,
         preserveFailedDraftsOnNewThreadCommit: true,
     });
     const openDocumentAttachmentPicker = documentAttachmentDrafts.attachDocuments;
-    const mediaAttachmentOwnerKey = [
-        attachmentThreadOwnerKey,
-        displayedChatActiveModelId ?? 'no-displayed-model',
-    ].join('|');
     const audioAttachmentReadinessReason = resolveAudioAttachmentReadinessReason({
         activeModelId: engineState.activeModelId,
         displayedModelId: displayedChatActiveModelId,
@@ -1569,24 +1663,45 @@ const ChatScreenContent = () => {
     const audioAttachmentsDisabledReason = pendingRegenerateMessage
         ? MEDIA_ATTACHMENTS_EDITING_REASON_KEY
         : audioAttachmentReadinessReason;
+    const videoAttachmentsEnabled = useMemo(() => imageAttachmentsEnabled
+        && multimodalReadiness.modelId === displayedChatActiveModelId
+        && isVideoPreparationAvailable(), [displayedChatActiveModelId, imageAttachmentsEnabled, multimodalReadiness.modelId]);
     const mediaAttachmentDrafts = useChatMediaAttachments({
         audioEnabled: audioAttachmentsEnabled,
+        videoEnabled: videoAttachmentsEnabled,
         audioDisabledReason: audioAttachmentsDisabledReason,
-        ownerKey: mediaAttachmentOwnerKey,
+        ownerKey: attachmentOwnerKey,
         onAudioCleanupFailure: onSpeechCleanupFailure,
     });
+    const hasDraftFiles = Boolean(imageAttachmentDrafts.drafts.length
+        || documentAttachmentDrafts.drafts.length || mediaAttachmentDrafts.drafts.length);
+    useLayoutEffect(() => {
+        draftModel.current = !activeThreadId && hasDraftFiles && currentChatActiveModelId
+            ? { revision: newThreadRevision, id: currentChatActiveModelId } : null;
+    }, [activeThreadId, currentChatActiveModelId, hasDraftFiles, newThreadRevision]);
+    const retryDraftModelId = !activeThreadId && hasDraftFiles && !isCurrentChatModelReady
+        && currentThreadModelArtifact?.localPath && downloadedModels.some(model => model.id === currentChatActiveModelId)
+        ? currentChatActiveModelId : null;
+    useChatModelSwitchGuard(
+        activeThreadId,
+        newThreadRevision,
+        currentChatActiveModelId,
+        imageAttachmentDrafts.drafts,
+        documentAttachmentDrafts.drafts,
+        mediaAttachmentDrafts.drafts,
+    );
     const [recordingOwner, setRecordingOwner] = useState<string | null>(null);
     const recordingDisabledReason = speechUiError === 'storage_failed'
         ? 'audioRecording.errors.storage_failed'
         : speechCleanupPending ? 'audioRecording.cleanupPending' : undefined;
     useEffect(() => {
-        if (!isScreenFocused || (recordingOwner && recordingOwner !== mediaAttachmentOwnerKey)) setRecordingOwner(null);
-    }, [isScreenFocused, mediaAttachmentOwnerKey, recordingOwner]);
+        if (!isScreenFocused || (recordingOwner && recordingOwner !== attachmentOwnerKey)) setRecordingOwner(null);
+    }, [isScreenFocused, attachmentOwnerKey, recordingOwner]);
     const openAudioRecording = useCallback(() => {
         if (audioAttachmentsEnabled && !speechCleanupFailed.current && !recordingDisabledReason) {
-            setRecordingOwner(mediaAttachmentOwnerKey);
+            setRecordingOwner(attachmentOwnerKey);
         }
-    }, [audioAttachmentsEnabled, mediaAttachmentOwnerKey, recordingDisabledReason]);
+    }, [audioAttachmentsEnabled, attachmentOwnerKey, recordingDisabledReason]);
     const retainedRegenerateAttachments = pendingRegenerateMessage?.attachments ?? [];
     const canSendRetainedRegenerateAttachments = retainedRegenerateAttachments.length > 0
         && !isInputDisabled
@@ -1695,8 +1810,8 @@ const ChatScreenContent = () => {
     const thermalWarningMessage = hardwareBannerInputs.thermalState === 'critical'
         ? t('chat.thermalDescriptionCritical')
         : t('chat.thermalDescriptionElevated');
-    const activeThreadNeedsItsModel = Boolean(activeThread) && !isCurrentChatModelReady;
-    const activeThreadModelUnavailable = activeThreadNeedsItsModel && !canLoadCurrentThreadModel;
+    const activeThreadNeedsItsModel = Boolean(activeThread || retryDraftModelId) && !isCurrentChatModelReady;
+    const activeThreadModelUnavailable = activeThreadNeedsItsModel && !canLoadCurrentThreadModel && !retryDraftModelId;
     const recoveryTitle = activeThreadModelUnavailable
         ? t('chat.threadModelUnavailableTitle')
         : activeThreadNeedsItsModel
@@ -1714,11 +1829,12 @@ const ChatScreenContent = () => {
     const selectedPreset = activeThread?.presetSnapshot
         ?? (settings.activePresetId ? resolvePresetSnapshot(settings.activePresetId) : null);
     const activePresetLabel = selectedPreset?.id ? selectedPreset.name : t('common.default');
-    const shouldShowModelRecovery = !isCurrentChatModelReady || isPendingModelSelectionForCurrentThread;
+    const shouldShowModelRecovery = !isModelTemporarilyDetached
+        && (!isCurrentChatModelReady || isPendingModelSelectionForCurrentThread);
     const shouldShowRecoveryBanner = shouldShowModelRecovery && hasMessages;
     const shouldShowRecoveryCard = shouldShowModelRecovery && !hasMessages;
-    const shouldShowFloatingWarmupBanner = isModelInitializing && !shouldShowRecoveryCard;
-    const shouldReserveComposerTabBarInset = !shouldFloatComposerOverContent && !isAndroidKeyboardOpen;
+    const shouldShowFloatingWarmupBanner = isModelInitializing && !isModelTemporarilyDetached && !shouldShowRecoveryCard;
+    const shouldReserveComposerTabBarInset = !isComposerRaised && !shouldFloatComposerOverContent && !isAndroidKeyboardOpen;
     const composerBottomInsetStyle = shouldReserveComposerTabBarInset && tabBarInset > 0
         ? { paddingBottom: tabBarInset }
         : undefined;
@@ -1746,16 +1862,16 @@ const ChatScreenContent = () => {
         ),
         [hasDownloadedModels],
     );
-    const resolvedModelRecoveryActionLabel = canLoadCurrentThreadModel
+    const resolvedModelRecoveryActionLabel = canLoadCurrentThreadModel || retryDraftModelId
         ? t('chat.loadThreadModel')
         : hasActiveModel
             ? t('chat.openModels')
             : hasDownloadedModels
                 ? t('chat.loadModel')
                 : t('chat.downloadModel');
-    const headerModelLabel = shouldShowRecoveryCard && !hasActiveModel
+    const headerModelLabel = shouldShowRecoveryCard && !hasActiveModel && !retryDraftModelId
         ? undefined
-        : modelLabel;
+        : activeChatModel?.name?.trim() || modelLabel;
     const listMaintainVisibleContentPosition = useMemo(() => {
         // NOTE: FlashList auto-scroll uses autoscrollToBottomThreshold. Some versions ignore the
         // `disabled` flag, so we set the threshold negative to truly disable auto-follow.
@@ -2241,17 +2357,19 @@ const ChatScreenContent = () => {
             const chatState = useChatStore.getState();
             const threadId = chatState.activeThreadId;
             const thread = threadId ? chatState.getThread(threadId) : undefined;
-            const threadModelId = thread ? getThreadActiveModelId(thread) : '';
+            const draftId = threadId === null && newThreadRevision === chatState.newThreadRevision
+                ? retryDraftModelId : null;
+            const threadModelId = thread ? getThreadActiveModelId(thread) : draftId;
             const model = threadModelId ? registry.getModel(threadModelId) : undefined;
             const canLoadModel = Boolean(
-                thread
-                && model?.localPath
+                model?.localPath
+                && (thread || (draftId && isChatCatalogModel(model)))
                 && (
                     model.lifecycleStatus === LifecycleStatus.DOWNLOADED
                     || model.lifecycleStatus === LifecycleStatus.ACTIVE
                 ),
             );
-            if (!threadId || !thread || !threadModelId || !canLoadModel) {
+            if (!threadModelId || !canLoadModel) {
                 router.navigate(modelRecoveryActionRoute);
                 return;
             }
@@ -2260,7 +2378,7 @@ const ChatScreenContent = () => {
             const result = await executeThreadModelLoad({
                 targetModelId: threadModelId,
                 threadId,
-                expectedThreadModelId: threadModelId,
+                expectedThreadModelId: thread ? threadModelId : null,
                 applySelection: false,
                 options: {
                     preferLastWorkingProfile: true,
@@ -2289,6 +2407,8 @@ const ChatScreenContent = () => {
     }, [
         executeThreadModelLoad,
         modelRecoveryActionRoute,
+        newThreadRevision,
+        retryDraftModelId,
         router,
         showAlertForError,
     ]);
@@ -2676,7 +2796,7 @@ const ChatScreenContent = () => {
         scheduleScrollToLatestMessage(false, hasForcedFollowPass);
     };
 
-    const resetAndroidKeyboardState = useCallback(() => {
+    const resetAndroidKeyboardState = useCallback((visibleWithoutBottomInset = false) => {
         if (Platform.OS !== 'android') {
             return;
         }
@@ -2688,10 +2808,11 @@ const ChatScreenContent = () => {
 
         isKeyboardVisibleRef.current = false;
         androidKeyboardMetricsRef.current = null;
+        setVisibleWithoutBottomInset(visibleWithoutBottomInset);
         setIsAndroidKeyboardVisible(false);
         setAndroidKeyboardInset(0);
         baseWindowHeightRef.current = Dimensions.get('window').height;
-    }, []);
+    }, [setVisibleWithoutBottomInset]);
 
     const updateAndroidKeyboardInsetFromLayout = useCallback(() => {
         if (Platform.OS !== 'android') {
@@ -2886,6 +3007,7 @@ const ChatScreenContent = () => {
             const mediaDrafts = shouldSendMediaAttachmentDrafts
                 ? mediaAttachmentDrafts.consumeDraftsForSend({
                     includeAudio: audioAttachmentsEnabled,
+                    includeVideo: videoAttachmentsEnabled,
                 })
                 : [];
             const hasSendableAttachmentDrafts = attachmentDrafts.length > 0;
@@ -3236,10 +3358,10 @@ const ChatScreenContent = () => {
             return;
         }
         if (
-            engineState.auxiliaryOperation
+            isAutotuning
+            || engineState.auxiliaryOperation
             || engineState.auxiliaryRestoreError
-            ||
-            !isScreenFocused
+            || !isScreenFocused
             || !activeThreadId
             || !currentChatActiveModelId
             || isGenerationBusy
@@ -3315,6 +3437,7 @@ const ChatScreenContent = () => {
         activeThreadId,
         currentChatActiveModelId,
         engineState.activeModelId,
+        isAutotuning,
         engineState.auxiliaryOperation,
         engineState.auxiliaryRestoreError,
         engineState.diagnostics?.contextRecoveryStatus,
@@ -3368,6 +3491,7 @@ const ChatScreenContent = () => {
         const showKeyboard = (metrics: AndroidKeyboardMetrics) => {
             if (!isKeyboardVisibleRef.current) setActionPanel(null);
             isKeyboardVisibleRef.current = true;
+            setVisibleWithoutBottomInset(false);
             setIsAndroidKeyboardVisible(true);
             androidKeyboardMetricsRef.current = metrics;
             updateAndroidKeyboardInsetFromLayout();
@@ -3376,9 +3500,9 @@ const ChatScreenContent = () => {
         // RN does not send frame changes on Android. Once the window has reported
         // its own insets, late RN show/hide events must not overwrite them.
         let hasNativeSnapshot = false;
-        const onKeyboardInsets = (top: number | null) => {
+        const onKeyboardInsets = (top: number | null, visibleWithoutBottomInset = false) => {
             hasNativeSnapshot = true;
-            if (top === null) resetAndroidKeyboardState();
+            if (top === null) resetAndroidKeyboardState(visibleWithoutBottomInset);
             else showKeyboard({ rootTop: top });
         };
         let stopObserving = observeAndroidKeyboardInsets(keyboardViewportRef.current, onKeyboardInsets);
@@ -3413,7 +3537,7 @@ const ChatScreenContent = () => {
             keyboardShowSubscription.remove();
             keyboardHideSubscription.remove();
         };
-    }, [isScreenFocused, resetAndroidKeyboardState, updateAndroidKeyboardInsetFromLayout]);
+    }, [isScreenFocused, resetAndroidKeyboardState, setVisibleWithoutBottomInset, updateAndroidKeyboardInsetFromLayout]);
 
     useEffect(() => {
         return () => {
@@ -3514,8 +3638,8 @@ const ChatScreenContent = () => {
                 toolRun={msg.toolRun}
                 isStreaming={msg.state === 'streaming'}
                 messageState={msg.state}
-                tokensPerSec={msg.tokensPerSec}
-                inferenceMetrics={msg.inferenceMetrics}
+                tokensPerSec={settings.showAdvancedInferenceControls ? msg.tokensPerSec : undefined}
+                inferenceMetrics={settings.showAdvancedInferenceControls ? msg.inferenceMetrics : undefined}
                 canDelete={msg.state !== 'streaming' && !isGenerationBusy}
                 canRegenerate={
                     msg.role === 'user'
@@ -3540,8 +3664,36 @@ const ChatScreenContent = () => {
         isTtsQaBusy,
         messages.length,
         openSpeechPreview,
+        settings.showAdvancedInferenceControls,
         speechCleanupPending,
     ]);
+
+    const canConfigureSearch = () => {
+        const chat = useChatStore.getState();
+        return !isGenerationBusy && !isModelSelectionPending && !retrievalPreparationOwnerRef.current
+            && !hasActiveChatGenerationWork() && chat.activeThreadId === (activeThread?.id ?? null)
+            && (activeThread ? Boolean(chat.threads[activeThread.id]) : chat.newThreadRevision === newThreadRevision);
+    };
+    const changeSearch = (next: DocumentRetrievalSettings) => {
+        if (!canConfigureSearch()) return false;
+        if (activeThread) {
+            useChatStore.getState().updateThreadDocumentRetrieval(activeThread.id, next);
+            const saved = useChatStore.getState().threads[activeThread.id]?.documentRetrieval;
+            return saved?.mode === next.mode && saved.rerank === next.rerank;
+        }
+        setDraftRetrievalSettings({ owner: draftParametersOwner, settings: next });
+        return true;
+    };
+    const beginSearchSetup = useChatSearchSetup(
+        activeThread ? `thread:${activeThread.id}` : `draft:${draftParametersOwner}`,
+        isScreenFocused, canConfigureSearch, () => {
+            if (!isInstalledSearchModel('embedding', getAuxiliarySelection('embedding'))) return false;
+            return changeSearch({ ...retrievalSettings, mode: 'hybrid' });
+        },
+    );
+    const showDocumentShortcut = documentAttachmentDrafts.drafts.length > 0 || retrievalDocuments.length > 0
+        || retrievalSettings.mode !== 'lexical' || retrievalSettings.rerank || isPreparingRetrieval
+        || Boolean(retrievalStatus.lastSearch || retrievalStatus.cacheFailures?.length);
 
     return (
         <>
@@ -3564,6 +3716,13 @@ const ChatScreenContent = () => {
                 modelSelectable={hasDownloadedModels}
                 statusLabel={statusLabel}
                 statusTone={statusTone}
+                actionsExpanded={actionPanel !== null}
+                onMoveInput={moveComposer}
+                inputRaised={isComposerRaised}
+                onToggleActions={comparisonController.comparison ? undefined : () => {
+                    if (!actionPanel) Keyboard.dismiss();
+                    setActionPanel(current => current ? null : 'menu');
+                }}
                 canStartNewChat={!isGenerationBusy}
                 onStartNewChat={() => {
                     try {
@@ -3574,65 +3733,67 @@ const ChatScreenContent = () => {
                     }
                 }}
                 onOpenModelControls={() => {
+                    setActionPanel(null);
                     openModelParameters(configurableModelId);
                 }}
                 onOpenPresetSelector={() => {
+                    setActionPanel(null);
                     setPresetSelectorOpen(true);
                 }}
                 canOpenPresetSelector={!isGenerationBusy}
                 onOpenModelSelector={hasDownloadedModels
                     ? () => {
+                        setActionPanel(null);
                         setModelSelectorOpen(true);
                     }
                     : undefined}
-                canOpenModelSelector={hasDownloadedModels && !isGenerationBusy}
-                canOpenModelControls={Boolean(configurableModelId) && !isGenerationBusy && !isModelSelectionPending}
+                canOpenModelSelector={hasDownloadedModels && !isGenerationBusy && !isAutotuning}
+                canOpenModelControls={Boolean(configurableModelId) && !isGenerationBusy && !isModelSelectionPending && !isAutotuning}
                 onBack={!isGenerationBusy && router.canGoBack() ? () => router.back() : undefined}
             />
 
             <Box testID="chat-document-controls-region" style={{ paddingTop: headerInset }}>
                 {comparisonController.comparison ? (
-                    <ScrollView className="max-h-96 mx-3 my-1" nestedScrollEnabled>
-                        <ChatComparisonPanel comparison={comparisonController.comparison}
-                            onStop={(index) => { void comparisonController.stop(index); }}
-                            onChoose={comparisonController.choose} onClose={comparisonController.close} />
-                    </ScrollView>
-                ) : (
+                    <ChatComparisonPanel comparison={comparisonController.comparison}
+                        question={messages.findLast(message => message.role === 'user')?.content}
+                        onStop={(index) => { void comparisonController.stop(index); }}
+                        onChoose={comparisonController.choose} onClose={comparisonController.close} />
+                ) : actionPanel || toolSettings.enabled || showDocumentShortcut ? (
                     <ChatActionBar
                         panel={actionPanel}
                         toolsEnabled={toolSettings.enabled}
+                        showDocuments={showDocumentShortcut}
                         documentMode={retrievalSettings.rerank ? `${retrievalSettings.mode}+rerank` : retrievalSettings.mode}
                         compareDisabled={isInputDisabled || isTtsQaBusy || speechCleanupPending || Boolean(speechPreview)}
                         speechDisabled={isGenerationBusy || isTtsQaBusy || speechCleanupPending || speechUiError === 'storage_failed'}
                         onCompare={() => {
-                            Keyboard.dismiss();
                             if (comparisonReason) {
-                                setActionPanel(actionPanel === 'comparison' ? null : 'comparison');
+                                setActionPanel(actionPanel === 'comparison' ? 'menu' : 'comparison');
                                 return;
                             }
                             setActionPanel(null);
+                            Keyboard.dismiss();
                             void comparisonController.start().catch((error) => {
                                 showAlertForError('common.actionFailed', 'ChatScreen.compare', error);
                             });
                         }}
                         onSpeak={() => {
-                            Keyboard.dismiss();
                             setActionPanel(null);
                             openSpeechPreview();
                         }}
                         onTools={() => {
-                            Keyboard.dismiss();
-                            setActionPanel(actionPanel === 'tools' ? null : 'tools');
+                            if (!actionPanel) Keyboard.dismiss();
+                            setActionPanel(actionPanel === 'tools' ? 'menu' : 'tools');
                         }}
                         onDocuments={() => {
-                            Keyboard.dismiss();
+                            if (!actionPanel) Keyboard.dismiss();
                             if (actionPanel !== 'documents' && activeThread && useChatStore.getState().activeThreadId === activeThread.id) {
                                 void refreshDocumentRetrievalPreparationMetadata(activeThread.id);
                             }
-                            setActionPanel(actionPanel === 'documents' ? null : 'documents');
+                            setActionPanel(actionPanel === 'documents' ? 'menu' : 'documents');
                         }}
                     />
-                )}
+                ) : null}
                 {actionPanel === 'comparison' && comparisonReason ? (
                     <Text colorRole="secondary" className="mx-4 mb-2 text-sm" accessibilityLiveRegion="polite">
                         {t(`comparison.${comparisonReason}`)}
@@ -3660,26 +3821,18 @@ const ChatScreenContent = () => {
                 <ChatDocumentRetrievalControl key={activeThread?.id ?? draftParametersOwner}
                     toolbarExpanded={actionPanel === 'documents'}
                     settings={retrievalSettings} disabled={isGenerationBusy || isModelSelectionPending}
-                    embeddingModelName={embeddingModel?.name} rerankerModelName={rerankerModel?.name}
+                    embeddingModelName={isInstalledSearchModel('embedding', embeddingModel) ? embeddingModel?.name : undefined}
+                    rerankerModelName={isInstalledSearchModel('reranker', rerankerModel) ? rerankerModel?.name : undefined}
                     documents={retrievalDocuments} actualMode={retrievalStatus.lastSearch?.actualMode}
                     fallbackReason={retrievalStatus.lastSearch?.fallbackReason}
                     cacheFailures={retrievalStatus.cacheFailures}
                     onManageModels={() => {
-                        if (!isScreenActiveRef.current || isGenerationBusy || isModelSelectionPending
-                            || retrievalPreparationOwnerRef.current || hasActiveChatGenerationWork()) return;
-                        const chat = useChatStore.getState();
-                        if (chat.activeThreadId !== (activeThread?.id ?? null)
-                            || (!activeThread && chat.newThreadRevision !== newThreadRevision)) return;
-                        router.push('/document-search');
+                        if (!isScreenActiveRef.current || !canConfigureSearch()) return;
+                        router.push({ pathname: '/document-search', params: { chatSetup: beginSearchSetup() } });
                     }}
                     onChange={(next) => {
-                        const chatState = useChatStore.getState();
                         try {
-                            if (activeThread) {
-                                if (chatState.activeThreadId === activeThread.id) chatState.updateThreadDocumentRetrieval(activeThread.id, next);
-                            } else if (chatState.activeThreadId === null && chatState.newThreadRevision === newThreadRevision) {
-                                setDraftRetrievalSettings({ owner: draftParametersOwner, settings: next });
-                            }
+                            if (isScreenActiveRef.current) changeSearch(next);
                         } catch (error) {
                             showAlertForError('common.actionFailed', 'ChatScreen.documentRetrieval', error);
                         }
@@ -3701,6 +3854,12 @@ const ChatScreenContent = () => {
                         if (activeThread) cancelDocumentRetrievalPreparation(activeThread.id);
                     }} />
             </Box>
+            {/* Keep the same input mounted and focused when moving it above the messages. */}
+            <Box
+                testID="chat-composer-layout"
+                className="flex-1"
+                style={isComposerRaised ? styles.raisedComposerLayout : undefined}
+            >
             <ScreenAndroidContentBlurTarget
                 blurTargetRef={warmupContentBlurTargetRef}
                 style={styles.warmupContentBlurTarget}
@@ -3838,7 +3997,7 @@ const ChatScreenContent = () => {
                                     className="items-center px-6 py-8"
                                 >
                                     <ScreenIconTile
-                                        iconName={hasActiveModel ? 'hourglass-empty' : 'download'}
+                                        iconName={retryDraftModelId && !isModelInitializing ? 'refresh' : hasActiveModel ? 'hourglass-empty' : 'download'}
                                         tone="warning"
                                         size="lg"
                                         iconSize="xl"
@@ -3893,7 +4052,7 @@ const ChatScreenContent = () => {
                                         }}
                                     >
                                         <MaterialSymbols
-                                            name={hasActiveModel ? 'tune' : 'download'}
+                                            name={retryDraftModelId ? 'refresh' : hasActiveModel ? 'tune' : 'download'}
                                             size={18}
                                             colorRole="onAccent"
                                         />
@@ -3943,6 +4102,7 @@ const ChatScreenContent = () => {
                                 sendDisabled={retainedRegenerateAttachmentsSendBlocked}
                                 onStopGeneration={stopGeneration}
                                 disabled={isInputDisabled}
+                                disabledPlaceholder={disabledPlaceholder}
                                 isSending={isGenerating || isPreparingDocuments}
                                 androidContentBlurTargetRef={warmupContentBlurTargetRef}
                                 attachmentDrafts={imageAttachmentDrafts.drafts}
@@ -3951,6 +4111,9 @@ const ChatScreenContent = () => {
                                 onAttachImages={imageAttachmentDrafts.attachImages}
                                 onAttachDocuments={handleAttachDocuments}
                                 onAttachAudio={mediaAttachmentDrafts.attachAudio}
+                                onAttachVideo={mediaAttachmentDrafts.attachVideo}
+                                videoAttachmentsEnabled={videoAttachmentsEnabled}
+                                isVideoAttachmentActionBusy={mediaAttachmentDrafts.isPickingVideo}
                                 onRecordAudio={openAudioRecording}
                                 recordingDisabledReason={recordingDisabledReason}
                                 onRemoveAttachmentDraft={imageAttachmentDrafts.removeDraft}
@@ -3983,12 +4146,14 @@ const ChatScreenContent = () => {
                         <View onLayout={handleComposerContainerLayout}>
                             <ChatInputBar
                                 draft={composerDraft}
+                                onInputFocusChange={setInputFocused}
                                 onDraftChange={setComposerDraft}
                                 allowEmptyMessageSend={canSendRetainedRegenerateAttachments}
                                 onSendMessage={handleSendMessage}
                                 sendDisabled={retainedRegenerateAttachmentsSendBlocked}
                                 onStopGeneration={stopGeneration}
                                 disabled={isInputDisabled}
+                                disabledPlaceholder={disabledPlaceholder}
                                 isSending={isGenerating || isPreparingDocuments}
                                 androidContentBlurTargetRef={warmupContentBlurTargetRef}
                                 attachmentDrafts={imageAttachmentDrafts.drafts}
@@ -3997,6 +4162,9 @@ const ChatScreenContent = () => {
                                 onAttachImages={imageAttachmentDrafts.attachImages}
                                 onAttachDocuments={handleAttachDocuments}
                                 onAttachAudio={mediaAttachmentDrafts.attachAudio}
+                                onAttachVideo={mediaAttachmentDrafts.attachVideo}
+                                videoAttachmentsEnabled={videoAttachmentsEnabled}
+                                isVideoAttachmentActionBusy={mediaAttachmentDrafts.isPickingVideo}
                                 onRecordAudio={openAudioRecording}
                                 recordingDisabledReason={recordingDisabledReason}
                                 onRemoveAttachmentDraft={imageAttachmentDrafts.removeDraft}
@@ -4025,6 +4193,7 @@ const ChatScreenContent = () => {
                         ) : null}
                     </View>
             )}
+            </Box>
 
             {shouldShowFloatingWarmupBanner ? (
                 <ModelWarmupBanner
@@ -4039,10 +4208,10 @@ const ChatScreenContent = () => {
                 visible={isModelSelectorOpen}
                 models={downloadedModels}
                 currentModelId={displayedChatActiveModelId}
-                canSelect={!isGenerationBusy}
+                canSelect={!isGenerationBusy && !isAutotuning}
                 androidContentBlurTargetRef={warmupContentBlurTargetRef}
                 onClose={() => setModelSelectorOpen(false)}
-                onSelectModel={(modelId) => {
+                onSelectModel={(modelId) => confirmChatModelSwitch(t, modelId, () => {
                     void handleSelectModelFromHeader(modelId).catch((error) => {
                         try {
                             showAlertForError(
@@ -4056,7 +4225,7 @@ const ChatScreenContent = () => {
                             );
                         }
                     });
-                }}
+                })}
             />
 
             <PresetSelectorSheet
@@ -4097,13 +4266,21 @@ const ChatScreenContent = () => {
                 initialText={speechPreview.text} reviewReason={speechPreview.reason} source={speechPreview.source}
                 isPreviewCurrent={isSpeechPreviewCurrent} onClose={closeSpeechPreview}
                 onCleanupFailure={onSpeechCleanupFailure} onReferencePickerHandoff={beginReferencePickerHandoff}
-                onOpenModels={() => {
+                onOpenModels={(draft) => {
                     if (!isSpeechPreviewCurrent()) return;
                     closeSpeechPreview();
+                    if (!speechMounted.current || speechCleanupFailed.current) return;
+                    const { reason, source, originalContent } = speechPreview;
+                    const pending = {
+                        preview: { text: draft, reason, source, originalContent },
+                        threadId: activeThread?.id ?? null, newThreadRevision, blurred: false,
+                    };
+                    if (!isSpeechReturnCurrent(pending)) return;
+                    speechReturn.current = pending;
                     router.push('/speech');
                 }} /> : null}
             {recordingOwner ? <AudioRecordingSheet key={recordingOwner} ownerKey={recordingOwner} purpose="chat"
-                isCurrent={() => isScreenFocused && recordingOwner === mediaAttachmentOwnerKey && audioAttachmentsEnabled}
+                isCurrent={() => isScreenFocused && recordingOwner === attachmentOwnerKey && audioAttachmentsEnabled}
                 onAttach={(prepared, _source, options) => mediaAttachmentDrafts.attachRecordedAudio(prepared, options)}
                 onClose={() => setRecordingOwner(null)} onCleanupFailure={onSpeechCleanupFailure} /> : null}
             <ErrorReportSheet
@@ -4141,6 +4318,9 @@ const styles = StyleSheet.create({
     },
     warmupContentBlurTarget: {
         flex: 1,
+    },
+    raisedComposerLayout: {
+        flexDirection: 'column-reverse',
     },
     androidFloatingComposer: {
         position: 'absolute',

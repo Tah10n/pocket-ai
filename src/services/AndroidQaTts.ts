@@ -12,6 +12,7 @@ import { getModelFileIdentity } from '../utils/modelRoles';
 import { getAppCacheRootDir } from './FileSystemSetup';
 import { isAndroidQaDocumentModelBootstrapEnabled, ANDROID_QA_DOCUMENT_MODEL_ID } from './AndroidQaDocumentModelBootstrap';
 import { getAndroidQaEffectiveProfileIdentity, prepareAndroidQaStage3Adapter } from './AndroidQaStage3';
+import { getAndroidQaTtsModelId } from './AndroidQaTtsIdentity';
 import { prepareAndroidQaStage7Seed } from './AndroidQaStage7Seed';
 import { selectAuxiliaryModel } from './AuxiliaryModelService';
 import { llmEngineService } from './LLMEngineService';
@@ -31,12 +32,12 @@ type Receipt = {
 export interface AndroidQaTtsEvidence {
   schemaVersion: 1; status: 'idle' | 'running' | 'native_passed' | 'failed'; phase: string;
   flow?: TtsFlow; clipId?: string; failureCode?: string; requiresForceStop: boolean;
-  backend: 'cpu'; runtimeVersion: '0.13.0-rc.3'; patchSha256: string; steps: Receipt[];
+  backend: 'cpu'; runtimeVersion: '0.13.0'; patchSha256: string; steps: Receipt[];
   contentVerification: 'not_run';
   mode?: 'playback_start'; synthesisCount?: number;
 }
 const initial = (): AndroidQaTtsEvidence => ({ schemaVersion: 1, status: 'idle', phase: 'idle',
-  requiresForceStop: false, backend: 'cpu', runtimeVersion: '0.13.0-rc.3', patchSha256: LLAMA_SOURCE_PATCH_SHA256,
+  requiresForceStop: false, backend: 'cpu', runtimeVersion: '0.13.0', patchSha256: LLAMA_SOURCE_PATCH_SHA256,
   steps: [], contentVerification: 'not_run' });
 let evidence = initial();
 let active: Promise<void> | null = null;
@@ -68,9 +69,7 @@ function claimNewFixtureDownload(model: ModelMetadata, owned: OwnedFixtureDownlo
 
 /** Uses the same registry, identity and download queue as the public resource UI. */
 export async function prepareAndroidQaTtsProfile(profile: TtsExecutionProfile): Promise<ModelMetadata> {
-  const fixtureId = ['outetts-1.0-0.6b-q4_k_m-dac-speech-f16', 'bluemagpie-barbet-1b-q4_k_m-audiovae-q8_0'].includes(profile.id)
-    ? profile.flow : profile.id;
-  const desired: ModelMetadata = { id: `pocket-ai/android-qa-tts-${fixtureId}`, name: `Android QA ${profile.family}`,
+  const desired: ModelMetadata = { id: getAndroidQaTtsModelId(profile), name: `Android QA ${profile.family}`,
     author: profile.backbone.repository.split('/')[0], size: profile.backbone.bytes, sha256: profile.backbone.sha256,
     downloadUrl: sourceUrl(profile.backbone), resolvedFileName: profile.backbone.filename, hfRevision: profile.backbone.revision,
     lifecycleStatus: LifecycleStatus.AVAILABLE, fitsInRam: null, downloadProgress: 0, metadataTrust: 'trusted_remote',
@@ -317,7 +316,10 @@ async function execute(flow: TtsFlow, playbackOnly = false): Promise<void> {
           } });
       } catch (error) { cancelled = error instanceof TtsError && error.code === 'cancelled'; }
       finally { if (timer) clearTimeout(timer); await stopPromise; }
-      check(cancelled && completion?.interrupted === true && stopSettled && !llmEngineService.hasAuxiliaryContextOperation(), 'stop_drain');
+      check(stopSettled, 'stop_not_settled');
+      check(completion?.interrupted === true, 'stop_not_interrupted');
+      check(cancelled, 'stop_not_cancelled');
+      check(!llmEngineService.hasAuxiliaryContextOperation(), 'stop_drain');
       assertRestored(); pass({ id: 'stop_drain', flow, interrupted: true, completionDrained: true, profileRestored: true, chatUnchanged: true });
       await synthesize(fixture.acceptanceTexts[2], `${flow}-retry`);
       }

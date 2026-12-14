@@ -11,7 +11,7 @@ import { registry } from '../../src/services/LocalStorageRegistry';
 import { getSettings, resetSettings, updateSettings } from '../../src/services/SettingsStore';
 import * as settingsStore from '../../src/services/SettingsStore';
 import { getSystemMemorySnapshot } from '../../src/services/SystemMetricsService';
-import { DEFAULT_TTS_PROFILE_ID, TTS_EXECUTION_PROFILES, getTtsInitParameters, estimateTtsPeakBytes,
+import { DEFAULT_TTS_PROFILE_ID, TTS_EXECUTION_PROFILES, selectTtsWindow, getTtsInitParameters, estimateTtsPeakBytes,
   type TtsExecutionProfile } from '../../src/services/TtsExecutionProfiles';
 import { synthesizeTtsOnContext, type TtsPcmResult } from '../../src/services/TtsSynthesisRuntime';
 import { TtsPlaybackController } from '../../src/services/TtsPlayback';
@@ -360,7 +360,7 @@ function chooseReference() {
   const prepare = jest.spyOn(audioPreparation, 'prepareManagedAudio').mockResolvedValue(prepared);
   const read = jest.spyOn(audioPreparation, 'readPreparedReferencePcm').mockResolvedValue(Array(4800).fill(0.25));
   const discard = jest.spyOn(audioPreparation, 'discardPreparedAudio').mockResolvedValue(undefined);
-  const voice = { kind: 'reference' as const, bake: 'lazy' as const, source: { kind: 'temporary' as const,
+  const voice = { kind: 'reference' as const, source: { kind: 'temporary' as const,
     sourceUri: 'file:///reference-source.wav', sourceSha256: 'c'.repeat(64), durationMs: 200, consent: true as const } };
   return { voice, prepare, prepared, read, discard };
 }
@@ -374,7 +374,8 @@ it('prepares and checks the immutable reference at profile rate before createSpe
   expect(synthesize).toHaveBeenCalledWith(context, qwenProfile, expect.objectContaining({ voice,
     referenceAudio: { sampleRate: 24000, samples: [] } })); // Same private array emptied after actual context drain.
   expect((await read.mock.results[0].value).length).toBe(0);
-  expect(service.getExecutionIdentity()).toContain('lazy');
+  expect(service.getExecutionIdentity()).toContain('llama.rn/0.13.0');
+  expect(service.getExecutionIdentity()).not.toMatch(/lazy|eager|reference-source\.wav|0\.13\.0-rc/u);
   expect(engine.getState().activeModelId).toBe(chatId);
 });
 
@@ -437,7 +438,7 @@ it.each(['deletion', 'reselection'] as const)('releases a saved source lease aft
     release: jest.fn(async () => { events.push('reference-source-released'); }) };
   jest.spyOn(referenceVoiceStore, 'acquire').mockReturnValue(lease);
   const gate = deferred<TtsPcmResult>(); synthesize.mockReturnValue(gate.promise);
-  const work = service.start({ text: 'Hello.', language: 'en', voice: { kind: 'reference', bake: 'eager',
+  const work = service.start({ text: 'Hello.', language: 'en', voice: { kind: 'reference',
     source: { kind: 'saved', voiceId: voice.id, sourceSha256: voice.sourceSha256 } } });
   const rejected = expect(work).rejects.toMatchObject({ code: 'selection_changed' });
   await until(() => synthesize.mock.calls.length > 0);
@@ -518,20 +519,35 @@ it('rejects a selection changed while the file digest is still pending', async (
   expect(resolveTtsBinding().profile.id).toBe(continuousProfile.id);
 });
 
-it.each(TTS_EXECUTION_PROFILES.filter(profile => !profile.voiceModes))('uses a fresh isolated native profile for $flow without writing history or running chat tools', async profile => {
+it('refuses incompatible alphabets before detaching chat or loading any speech assets', async () => {
+  choose();
+  await expect(service.start({ text: 'Добрый день!', language: 'en' })).rejects.toMatchObject({ code: 'language_unsupported' });
+  expect(engine.runWithAuxiliarySequence).not.toHaveBeenCalled();
+  expect(synthesize).not.toHaveBeenCalled();
+  expect(state.activeModelId).toBe(chatId);
+});
+
+it.each(TTS_EXECUTION_PROFILES.filter(profile => !profile.voiceModes))('uses a fresh isolated native profile for $id without writing history or running chat tools', async profile => {
   const source = createAssistantSource();
+  registry.saveModels([chatModel(), ttsModel(profile)]);
+  jest.mocked(FileSystem.getInfoAsync).mockImplementation(async uri => ({ exists: true, isDirectory: false,
+    uri: String(uri), size: profile.codec.bytes, modificationTime: 1 }));
+  jest.mocked(RNFS.hash).mockResolvedValue(profile.codec.sha256);
   choose(profile);
+  const language = profile.languages[0];
+  const [first, second] = language === 'ru' ? ['Здравствуйте.', 'Добрый день!']
+    : language === 'zh-tw' ? ['你好。', '再次問好。'] : ['Hello.', 'Hello again.'];
   const settings = getSettings();
   const threads = useChatStore.getState().threads;
   const historyWrite = jest.spyOn(settingsStore, 'saveChatHistory');
-  await service.start({ text: 'Hello.', language: profile.languages[0], source, playAfterSynthesis: false });
-  await service.start({ text: 'Hello again.', language: profile.languages[0], source, playAfterSynthesis: false });
+  await service.start({ text: first, language, source, playAfterSynthesis: false });
+  await service.start({ text: second, language, source, playAfterSynthesis: false });
   expect(contextRequests).toHaveLength(2);
   expect(contextRequests[0].initParams).toEqual(getTtsInitParameters(profile, `/models/${profile.flow}-backbone-original.gguf`));
   expect(contextRequests[0].initParams).not.toBe(contextRequests[1].initParams);
   expect(contextRequests[0]).toMatchObject({ modelId: `tts/${profile.flow}`, nativeDrainTimeoutMs: 600_000 });
   expect(synthesize).toHaveBeenLastCalledWith(context, profile, expect.objectContaining({
-    text: 'Hello again.', language: profile.languages[0], codecPath: `/models/${profile.flow}-codec-original.gguf`,
+    text: second, language, codecPath: `/models/${profile.flow}-codec-original.gguf`,
   }));
   expect(synthesize.mock.calls[0][2]).not.toHaveProperty('tools');
   expect(synthesize.mock.calls[0][2]).not.toHaveProperty('messages');
@@ -567,7 +583,7 @@ it('admits sufficient OS allocatable memory after detaching A even when free pag
   });
 });
 
-it('admits the automatically selected speakerless default within the observed phone budget', async () => {
+it('uses the smaller CPU allocation for short default speech within the observed phone budget', async () => {
   const preferred = TTS_EXECUTION_PROFILES.find(profile => profile.id === DEFAULT_TTS_PROFILE_ID)!;
   registry.saveModels([chatModel(), ttsModel(preferred)]);
   updateSettings({ auxiliaryModels: {}, autoSelectTtsModel: true });
@@ -575,11 +591,13 @@ it('admits the automatically selected speakerless default within the observed ph
   jest.mocked(FileSystem.getInfoAsync).mockImplementation(async uri => ({ exists: true, isDirectory: false,
     uri: String(uri), size: preferred.codec.bytes, modificationTime: 1 }));
   jest.mocked(RNFS.hash).mockResolvedValue(preferred.codec.sha256);
-  const requiredBytes = estimateTtsPeakBytes(preferred);
   const availableBytes = 2_814_287_872;
   const freeBytes = 161_202_176;
   const thresholdBytes = 452_984_832;
   const budgetBytes = 2_361_303_040;
+  const compact = selectTtsWindow(preferred, 'Hello.', budgetBytes);
+  const requiredBytes = estimateTtsPeakBytes(compact);
+  expect(estimateTtsPeakBytes(preferred)).toBeGreaterThan(budgetBytes);
   jest.mocked(getSystemMemorySnapshot).mockImplementationOnce(async () => {
     expect(state.status).toBe(EngineStatus.IDLE);
     expect(events).toEqual(['detach-a']);
@@ -587,11 +605,11 @@ it('admits the automatically selected speakerless default within the observed ph
   });
   await service.start({ text: 'Hello.', language: 'en', voice: { kind: 'speakerless' },
     playAfterSynthesis: false });
-  expect(requiredBytes).toBe(2_275_477_600);
-  expect(contextRequests[0].initParams).toMatchObject({ n_ctx: 2816, n_batch: 128,
+  expect(requiredBytes).toBe(2_334_221_120);
+  expect(contextRequests[0].initParams).toMatchObject({ n_ctx: 3328, n_batch: 128,
     embedding: false, cache_type_k: 'f16', cache_type_v: 'f16', n_gpu_layers: 0,
     use_mmap: true, use_mlock: false, no_extra_bufts: true });
-  expect(synthesize).toHaveBeenCalledWith(context, preferred, expect.objectContaining({
+  expect(synthesize).toHaveBeenCalledWith(context, compact, expect.objectContaining({
     voice: { kind: 'speakerless' } }));
   expect(service.getState().memoryAdmission).toMatchObject({ requiredBytes, availableBytes, freeBytes,
     thresholdBytes, budgetBytes, lowMemory: false, pressureLevel: 'normal' });
@@ -614,7 +632,8 @@ it('retains the exact failed admission snapshot before loading or inference can 
       .rejects.toMatchObject({ code: 'memory_insufficient' });
     expect(service.getState().memoryAdmission).toEqual({ availableBytes, freeBytes,
       processAvailableBytes: undefined, thresholdBytes, budgetBytes: availableBytes - thresholdBytes,
-      requiredBytes: estimateTtsPeakBytes(tokensProfile), lowMemory: false, pressureLevel: 'normal' });
+      requiredBytes: estimateTtsPeakBytes(selectTtsWindow(tokensProfile, 'Hello.', availableBytes - thresholdBytes)),
+      lowMemory: false, pressureLevel: 'normal' });
     expect(phases).not.toContain('loading');
     expect(getSystemMemorySnapshot).toHaveBeenCalledTimes(1);
     expect(initContext).not.toHaveBeenCalled();
@@ -661,7 +680,9 @@ it.each([
 ])('refuses $reason before context initialization', async ({ memory, code }) => {
   choose();
   jest.mocked(getSystemMemorySnapshot).mockResolvedValueOnce(memory as never);
-  await expect(service.start({ text: 'Hello.', language: 'en' })).rejects.toMatchObject({ code });
+  // Full-length speech must keep the full budget even if the smaller window would fit.
+  await expect(service.start({ text: 'A longer sentence needs enough space for the speech model to finish every word.', language: 'en' }))
+    .rejects.toMatchObject({ code });
   expect(initContext).not.toHaveBeenCalled();
   expect(synthesize).not.toHaveBeenCalled();
   expect(playback.setClip).not.toHaveBeenCalled();
@@ -928,6 +949,21 @@ it.each(['release_failed', 'storage_failed'] as const)(
     expect(service.getState().errorCode).toBeUndefined();
   },
 );
+
+it('keeps natural completion at the end and rewinds the same clip on manual stop', async () => {
+  choose();
+  await service.start({ text: 'Hello.', language: 'en' });
+  const finished = { phase: 'stopped' as const, position: 2, duration: 2 };
+  playback.getState.mockReturnValue(finished);
+  playback.subscribe.mock.calls[0][0](finished);
+  expect(service.getState()).toMatchObject(finished);
+  const paused = { ...finished, phase: 'paused' as const, position: 1 };
+  playback.getState.mockReturnValue(paused);
+  playback.subscribe.mock.calls[0][0](paused);
+  await service.stop();
+  expect(service.getState()).toMatchObject({ phase: 'stopped', position: 0, duration: 2 });
+  expect(synthesize).toHaveBeenCalledTimes(1);
+});
 
 it('keeps an ordinary native playback error generic without latching cleanup failure', async () => {
   choose();

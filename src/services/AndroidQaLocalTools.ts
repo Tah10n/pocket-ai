@@ -33,7 +33,7 @@ type Receipt = { id: StepId; status: 'passed' | 'observed' | 'failed' | 'not_run
   nativeStage?: 'count_prompt' | 'completion';
   historyRetained?: boolean; profileRestored?: boolean };
 export type AndroidQaLocalToolsEvidence = {
-  schemaVersion: 1; runtimeVersion: '0.13.0-rc.3'; backend: 'cpu';
+  schemaVersion: 1; runtimeVersion: '0.13.0'; backend: 'cpu';
   modelRevision: string; modelSha256: string;
   status: 'idle' | 'running' | 'passed' | 'failed'; phase: StepId | 'idle' | 'preconditions' | 'complete';
   failureCode?: 'precondition' | 'assertion' | 'operation_failed' | 'timeout' | 'cleanup_failed';
@@ -42,7 +42,7 @@ export type AndroidQaLocalToolsEvidence = {
   appErrorCode?: AppErrorCode;
   nativeFailureCategory?: 'formatter_parser_generation';
 };
-const initial = (): AndroidQaLocalToolsEvidence => ({ schemaVersion: 1, runtimeVersion: '0.13.0-rc.3', backend: 'cpu',
+const initial = (): AndroidQaLocalToolsEvidence => ({ schemaVersion: 1, runtimeVersion: '0.13.0', backend: 'cpu',
   modelRevision: ANDROID_QA_TOOL_FIXTURE.revision, modelSha256: ANDROID_QA_TOOL_FIXTURE.sha256,
   status: 'idle', phase: 'idle', requiresForceStop: false, steps: [] });
 let evidence = initial();

@@ -14,6 +14,8 @@ import type {
 } from 'llama.rn';
 import type { LlmChatMessage } from '../types/chat';
 import { hasEquivalentLlmTextContentPart } from '../utils/llmMessageText';
+import { isVideoClipPath } from '../utils/chatVideoAttachments';
+import { isVideoMediaPath } from '../utils/videoClip';
 import { requireLlamaModule, type LlamaModule } from './llamaRnModule';
 import { applyPromptStateCacheSafetyGate } from './PromptStateCachePolicy';
 import type { StructuredOutputValidation } from '../utils/structuredOutput';
@@ -116,7 +118,8 @@ function isToolCall(value: unknown): value is LlamaToolCall {
 function isTokenProbability(value: unknown): value is NativeCompletionTokenProb {
   return isRecord(value) && isString(value.content) && Array.isArray(value.probs)
     && value.probs.every((prob: unknown) => isRecord(prob)
-      && isString(prob.tok_str) && isFiniteNumber(prob.prob));
+      && isFiniteNumber(prob.tok_id) && Number.isSafeInteger(prob.tok_id) && prob.tok_id >= 0
+      && isString(prob.tok_str) && isFiniteNumber(prob.prob) && prob.prob >= 0 && prob.prob <= 1);
 }
 
 function readRequestId(value: unknown): number | undefined {
@@ -254,6 +257,9 @@ function normalizeLlmContentParts(value: unknown, messageIndex: number): RNLlama
     if (type === 'image_url') {
       const imageUrl = assertRecord(entry.image_url, `chat message ${messageIndex} contentParts[${partIndex}].image_url`);
       const url = readTrimmedString(imageUrl.url);
+      if (url && isVideoMediaPath(url)) {
+        throw new Error('[LLMEngine] Video requires a private clip attachment.');
+      }
       if (!url) {
         throw new Error(`[LLMEngine] Invalid chat message at index ${messageIndex}: contentParts[${partIndex}].image_url.url must be a non-empty string`);
       }
@@ -271,6 +277,9 @@ function normalizeLlmContentParts(value: unknown, messageIndex: number): RNLlama
       // AudioDecoderAdmission probes an Expo URI. llama.rn strips file://
       // without decoding spaces before passing the path to fopen.
       const url = readTrimmedString(inputAudio.url)?.replace(/%20/gu, ' ');
+      if (url && isVideoMediaPath(url)) {
+        throw new Error('[LLMEngine] Video cannot be attached as audio.');
+      }
       // rn-mtmd treats values without a data URI scheme as file paths.
       const payload = readTrimmedString(inputAudio.data);
       const data = payload && !payload.startsWith('data:audio/')
@@ -357,10 +366,11 @@ export function normalizeLlamaMessages(messages: LlmChatMessage[]): LlamaProtoco
       const nativeContentParts: RNLlamaMessagePart[] = [
         ...(shouldUseContentFallback ? [{ type: 'text', text: content }] : []),
         ...contentParts,
-        ...(mediaPaths ?? []).map((url) => ({
-          type: 'image_url',
-          image_url: { url },
-        })),
+        ...(mediaPaths ?? []).map((url): RNLlamaMessagePart => {
+          if (!isVideoMediaPath(url)) return { type: 'image_url', image_url: { url } };
+          if (!isVideoClipPath(url)) throw new Error('[LLMEngine] Video requires a private clip attachment.');
+          return { type: 'video_url', video_url: { url } };
+        }),
       ];
 
       return { role, content: nativeContentParts, ...protocol };
@@ -382,6 +392,7 @@ export function normalizeFormattedChatResult(value: unknown): LlamaFormattedChat
   const additionalStops = readFormattedStrings(record.additional_stops) ?? [];
   const chatFormat = readFiniteNumber(record.chat_format);
   const grammar = readString(record.grammar);
+  const grammarSource = readBoolean(record.grammar_from_chat_template);
   const grammarLazy = readBoolean(record.grammar_lazy);
   const grammarTriggers = readGrammarTriggers(record.grammar_triggers);
   const generationPrompt = readString(record.generation_prompt);
@@ -399,6 +410,7 @@ export function normalizeFormattedChatResult(value: unknown): LlamaFormattedChat
     additional_stops: additionalStops,
     ...(chatFormat !== undefined ? { chat_format: Math.round(chatFormat) } : null),
     ...(grammar !== undefined ? { grammar } : null),
+    ...(grammarSource !== undefined ? { grammar_from_chat_template: grammarSource } : null),
     ...(grammarLazy !== undefined ? { grammar_lazy: grammarLazy } : null),
     ...(grammarTriggers ? { grammar_triggers: grammarTriggers } : null),
     ...(generationPrompt !== undefined ? { generation_prompt: generationPrompt } : null),
@@ -468,7 +480,7 @@ export function normalizeCompletionResult(value: unknown): LlamaCompletionResult
     || (typeof accumulatedText === 'string' && accumulatedText.length > 0)
     || (Array.isArray(record.tool_calls) && record.tool_calls.length > 0);
 
-  // llama.rn 0.13.0-rc.3 exports raw `text`, but its JSI bridge omits parsed
+  // llama.rn 0.13.0 exports raw `text`, but its JSI bridge omits parsed
   // content/reasoning fields when their native strings are empty. Once another
   // parsed field proves parsing succeeded, restore that omission as an explicit
   // clear. With only raw text, absence stays undefined so callers can parse/fallback.
@@ -520,6 +532,7 @@ export function normalizeCompletionResult(value: unknown): LlamaCompletionResult
   if (record.requestId !== undefined) normalized.requestId = readRequestId(record.requestId);
   if (record.tool_calls !== undefined) normalized.tool_calls = readContractArray(record.tool_calls, isToolCall, 'completion tool_calls');
   if (record.completion_probabilities !== undefined) normalized.completion_probabilities = readContractArray(record.completion_probabilities, isTokenProbability, 'completion probabilities');
+  if (record.audio_latents !== undefined) normalized.audio_latents = readContractArray(record.audio_latents, isFiniteNumber, 'audio_latents');
   if (record.audio_tokens !== undefined) normalized.audio_tokens = readContractArray(record.audio_tokens, isFiniteNumber, 'audio_tokens');
   if (record.embeddings !== undefined) normalized.embeddings = readContractArray(record.embeddings, isFiniteNumber, 'embeddings');
   if (record.timings !== undefined) {

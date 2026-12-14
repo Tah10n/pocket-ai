@@ -10,10 +10,11 @@ const compiled = ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true,
 } }).outputText;
 
-function harness({ overlap = true, wrongMarker = false, enabled = true, recover = false, restoreContext = true } = {}) {
+function harness({ overlap = true, wrongMarker = false, enabled = true, recover = false, restoreContext = true,
+  activeThreadId = null, retainAdapter = true, adapters = [] } = {}) {
   let clock = 100;
   let cancelled = false;
-  let profile = { backendPolicy: 'cpu', loraAdapters: [], cpuThreads: 4 };
+  let profile = { backendPolicy: 'cpu', loraAdapters: adapters, cpuThreads: 4 };
   const writes = [];
   const lifecycle = [];
   const sessionSource = { enumerateChunks: jest.fn(), release: async () => lifecycle.push('release source') };
@@ -48,7 +49,7 @@ function harness({ overlap = true, wrongMarker = false, enabled = true, recover 
       return [cancelled ? { status: 'cancelled' } : { status: 'success', result: { content: 'QA_ALPHA_81 answer' } },
         { status: 'success', result: { content: wrongMarker ? 'QA_ALPHA_81 answer' : 'QA_BETA_81 answer' } }];
     },
-    applyLoraConfiguration: async (_id, adapters) => { profile = { ...profile, loraAdapters: adapters }; return adapters; },
+    applyLoraConfiguration: async (_id, adapters) => { if (retainAdapter) profile = { ...profile, loraAdapters: adapters }; return adapters; },
   };
   const model = { id: 'qa', localPath: 'model.gguf', downloadIntegrity: { sha256: fixture.base.sha256 },
     artifacts: [{ id: 'adapter', installState: 'installed', integrity: {
@@ -59,7 +60,7 @@ function harness({ overlap = true, wrongMarker = false, enabled = true, recover 
       writeAsStringAsync: async (file, data) => { if (file.endsWith('.json')) writes.push(JSON.parse(data)); },
       deleteAsync: async () => lifecycle.push('delete source file'),
     },
-    '../store/chatStore': { useChatStore: { getState: () => ({ activeThreadId: 'thread' }) } },
+    '../store/chatStore': { useChatStore: { getState: () => ({ activeThreadId, newThreadRevision: 1 }) } },
     '../types/chat': { createChatId: () => 'synthetic' }, '../types/documentRetrieval': { DocumentRetrievalError },
     '../utils/generationControls': { freezeGenerationParameters: value => value },
     '../utils/modelArtifacts': { getCompanionBindingIdentity: () => 'identity' },
@@ -157,6 +158,33 @@ test('independent stop requires cancellation of one request and successful other
   await exports.runAndroidQaParallelRequests('stop_one');
   expect(exports.getAndroidQaParallelRequestsEvidence()).toMatchObject({ status: 'native_passed',
     steps: [expect.objectContaining({ runningStop: true, nextSucceeded: true, overlapObserved: true })] });
+});
+
+test('an open conversation keeps its own adapter and cannot produce a misleading ready result', async () => {
+  const { exports, prepared } = harness({ activeThreadId: 'existing-chat' });
+  await exports.runAndroidQaParallelRequests('prepare_auxiliary');
+  expect(prepared).toEqual([]);
+  expect(exports.getAndroidQaParallelRequestsEvidence()).toMatchObject({ status: 'failed', failureCode: 'new_chat_required' });
+});
+
+test('direct auxiliary checks reject disabled or duplicate adapters even with a pinned artifact', async () => {
+  const adapter = { artifactId: 'adapter', scale: 1 };
+  for (const adapters of [[{ ...adapter, scale: 0 }], [adapter, adapter]]) {
+    const { exports, lifecycle } = harness({ adapters });
+    await exports.runAndroidQaParallelRequests('auxiliary');
+    expect(exports.getAndroidQaParallelRequestsEvidence()).toMatchObject({
+      status: 'failed', failureCode: 'loaded_lora_fixture_required', steps: [],
+    });
+    expect(lifecycle).toEqual([]);
+  }
+});
+
+test('preparation verifies the effective LoRA after applying it', async () => {
+  const { exports } = harness({ retainAdapter: false });
+  await exports.runAndroidQaParallelRequests('prepare_auxiliary');
+  expect(exports.getAndroidQaParallelRequestsEvidence()).toMatchObject({
+    status: 'failed', failureCode: 'loaded_lora_fixture_required',
+  });
 });
 
 test('fixture preparation is explicit and is not labelled native inference acceptance', async () => {

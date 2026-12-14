@@ -1,30 +1,70 @@
-// Lightweight host regression: compile the actual installed parser, grammar sampler and grammar builder.
+// Compile the installed NeuTTS formatter, RN mask, llama grammar sampler and TTS guards.
 // Run in a developer shell: CXX=clang++ node scripts/check-neutts-grammar.js
 // Windows: a Visual Studio developer shell with CXX=cl is also supported.
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { SOURCE_PATCHES, BUILD_FILES, hashSource } = require('../patches/llama-rn-0.13.0-rc.3');
-const root = path.resolve(__dirname, '..');
-const cpp = path.join(root, 'node_modules/llama.rn/cpp');
+const { SOURCE_PATCHES, BUILD_FILES, hashSource } = require('../patches/llama-rn-0.13.0');
+const root = path.resolve(__dirname, '../node_modules/llama.rn');
+
 function pinned(relative) {
-  const source = fs.readFileSync(path.join(root, 'node_modules/llama.rn', relative), 'utf8').replace(/\r\n/gu, '\n');
+  const source = fs.readFileSync(path.join(root, relative), 'utf8').replace(/\r\n/gu, '\n');
   const patch = SOURCE_PATCHES.find(item => item.source === relative);
-  const known = patch ? [patch.beforeSha256, patch.afterSha256, ...(patch.intermediates || []).map(item => item.sha256)] : [BUILD_FILES[relative]];
-  if (!known.includes(hashSource(source))) {
-    throw new Error('Unknown grammar test input fingerprint: ' + relative);
+  if (hashSource(source) !== (patch ? patch.afterSha256 : BUILD_FILES[relative])) {
+    throw new Error('Unknown native test input fingerprint: ' + relative);
   }
   return source;
 }
-const parser = pinned('cpp/llama-grammar.cpp');
-const sampler = pinned('cpp/llama-sampler.cpp');
-const samplerStart = sampler.indexOf('struct llama_sampler_grammar {');
-const samplerEnd = sampler.indexOf('// Fwd declare to break reset --> init_impl');
-if (samplerStart < 0 || samplerEnd <= samplerStart) throw new Error('Native grammar sampler extraction boundary missing');
-const grammarSampler = sampler.slice(samplerStart, samplerEnd);
-const builder = pinned('cpp/rn-tts.cpp').match(/static std::string build_neutts_dynamic_grammar\(\) \{[\s\S]*?\n\}/u)?.[0];
-if (!builder) throw new Error('Native Neu grammar builder missing');
+function extract(source, begin, end, includeEnd = false) {
+  const start = source.indexOf(begin);
+  const stop = source.indexOf(end, start);
+  if (start < 0 || stop <= start) throw new Error('Native extraction boundary missing: ' + begin);
+  return source.slice(start, stop + (includeEnd ? end.length : 0));
+}
+function nativeFunction(source, signature) {
+  return extract(source, signature, '\n}', true);
+}
+function fixture(name, sections) {
+  let text = fs.readFileSync(path.join(__dirname, '../__tests__/fixtures', name + '-main.cpp'), 'utf8');
+  for (const [marker, code] of Object.entries(sections)) {
+    if (!text.includes('// ' + marker)) throw new Error('Missing native test section: ' + marker);
+    text = text.replace('// ' + marker, () => code);
+  }
+  return text;
+}
+
+const parser = pinned('vendor/llama.cpp/src/llama-grammar.cpp');
+const sampler = pinned('vendor/llama.cpp/src/llama-sampler.cpp');
+const family = pinned('vendor/codec.cpp/common/audio_lm_family.cpp');
+const tokens = pinned('vendor/codec.cpp/common/audio_lm_family_token.cpp');
+const tts = pinned('cpp/rn-tts.cpp');
+pinned('vendor/llama.cpp/src/llama-grammar.h');
+pinned('vendor/llama.cpp/src/llama-vocab.h');
+pinned('vendor/codec.cpp/include/codec_audio_lm.h');
+pinned('vendor/codec.cpp/common/audio_lm_family.h');
+
+const grammar = fixture('neutts-grammar', {
+  LLAMA_GRAMMAR: parser,
+  GRAMMAR_SAMPLER: extract(sampler, 'struct llama_sampler_grammar {', '// Fwd declare to break reset --> init_impl'),
+  NEUTTS_MASK: nativeFunction(pinned('vendor/llama.cpp/common/sampling.cpp'), 'static bool common_neutts_mask('),
+  VOCAB_PIECE: nativeFunction(family, 'std::string alm_vocab::piece('),
+  VOCAB_FIND: nativeFunction(family, 'int32_t alm_vocab::find_piece('),
+  MIN_LENGTH_GRAMMAR: nativeFunction(family, 'std::string alm_min_length_grammar('),
+  NEU_RANGE: nativeFunction(tokens, 'bool neutts_range('),
+  NEU_FORMAT: extract(tokens, '    bool tts_format(const alm_tts_request & req,', '\n    }', true),
+  ALLOWED_MASK: extract(tts, '    if (f.n_allowed > 0) {', '\n    llama_rn_audio_completion_result res;'),
+});
+const limits = fixture('tts-generation-limits', {
+  META_STRING: nativeFunction(tts, 'std::string meta_string('),
+  GENERATION_CHECK: extract(tts, 'static constexpr size_t RN_TTS_MAX_PCM_SAMPLES', 'void llama_rn_context_tts::collectGeneration()'),
+  PCM_CHECK: extract(tts, '    if (rate <= 0 || rate > 48000', '    return pcm;'),
+});
+
+const compiler = process.env.CXX || (process.platform === 'win32' ? 'cl' : 'c++');
+const msvc = /(^|[/\\])(?:clang-)?cl(?:\.exe)?$/iu.test(compiler);
+const includes = ['llama.cpp/src', 'llama.cpp/include', 'llama.cpp/ggml/include', 'codec.cpp/include', 'codec.cpp/common']
+  .map(dir => (msvc ? '/I' : '-I') + path.join(root, 'vendor', dir));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-neu-grammar-'));
 function run(executable, args) {
   const result = spawnSync(executable, args, { cwd: temp, encoding: 'utf8', timeout: 60000, windowsHide: true });
@@ -34,32 +74,18 @@ function run(executable, args) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error('Native grammar regression command failed: ' + result.status);
 }
-try {
-  const source = path.join(temp, 'grammar.cpp');
-  const output = path.join(temp, process.platform === 'win32' ? 'grammar.exe' : 'grammar');
-  fs.writeFileSync(source, parser + '\n' + grammarSampler + '\n' + builder + '\n' + fs.readFileSync(path.join(root, '__tests__/fixtures/neutts-grammar-main.cpp'), 'utf8'));
-  const compiler = process.env.CXX || (process.platform === 'win32' ? 'cl' : 'c++');
-  run(compiler, /(^|[/\\])cl(?:\.exe)?$/iu.test(compiler)
-    ? ['/nologo', '/EHsc', '/std:c++17', '/Od', '/I' + cpp, source, '/Fe:' + output]
-    : ['-std=c++17', '-O0', '-I', cpp, source, '-o', output]);
+function compileAndRun(name, body) {
+  const source = path.join(temp, name + '.cpp');
+  const output = path.join(temp, process.platform === 'win32' ? name + '.exe' : name);
+  fs.writeFileSync(source, body);
+  run(compiler, msvc
+    ? ['/nologo', '/utf-8', '/EHsc', '/std:c++17', '/Od', ...includes, source, '/Fe:' + output]
+    : ['-std=c++17', '-O0', ...includes, source, '-o', output]);
   run(output, []);
-  // Exercise the exact diagnostic statements with controlled sampling/vocab inputs.
-  // This does not replace the actual parser/sampler coverage above or an app build.
-  const completion = pinned('cpp/rn-completion.cpp');
-  const sampleStart = completion.indexOf('        llama_token new_token_id = common_sampler_sample(ctx_sampling, parent_ctx->ctx, -1);');
-  const sampleEnd = completion.indexOf('        const int32_t n_probs =', sampleStart);
-  const reset = completion.match(/    num_tokens_predicted = 0;\n    tts_sampled_tokens = 0;\n    tts_stop_token_kind = 0;/u)?.[0];
-  if (sampleStart < 0 || sampleEnd <= sampleStart || !reset) throw new Error('Neu receipt extraction boundary missing');
-  const receipt = fs.readFileSync(path.join(root, '__tests__/fixtures/neutts-receipt-main.cpp'), 'utf8')
-    .replace('// NATIVE_SAMPLE_BLOCK', completion.slice(sampleStart, sampleEnd))
-    .replace('// NATIVE_RESET_BLOCK', reset);
-  const receiptSource = path.join(temp, 'receipt.cpp');
-  const receiptOutput = path.join(temp, process.platform === 'win32' ? 'receipt.exe' : 'receipt');
-  fs.writeFileSync(receiptSource, receipt);
-  run(compiler, /(^|[/\\])cl(?:\.exe)?$/iu.test(compiler)
-    ? ['/nologo', '/EHsc', '/std:c++17', '/Od', receiptSource, '/Fe:' + receiptOutput]
-    : ['-std=c++17', '-O0', receiptSource, '-o', receiptOutput]);
-  run(receiptOutput, []);
+}
+try {
+  compileAndRun('grammar', grammar);
+  compileAndRun('limits', limits);
 } finally {
   // Exact uniquely allocated test directory only; includes compiler object/executable.
   fs.rmSync(temp, { recursive: true, force: true });

@@ -10,7 +10,7 @@ import {
   sanitizeLogitBias,
 } from '../../src/utils/generationControls';
 
-describe('generation controls for llama.rn 0.13.0-rc.3', () => {
+describe('generation controls for llama.rn 0.13.0', () => {
   it('freezes automatic clock across engine refreezing without persisting an explicit override', () => {
     const frozen = freezeGenerationParameters({ template: { jinja: false } }, 100);
     expect(frozen.template?.now).toBeUndefined();
@@ -93,7 +93,8 @@ describe('generation controls for llama.rn 0.13.0-rc.3', () => {
     const input = { ignoreEos: true, logitBias: [[5, 10], [0, -100], [5, 0]] as [number, number][] };
     const request: CompletionParams = resolveAdvancedSampling(input);
     expect(request).toMatchObject({ ignore_eos: true, logit_bias: [[0, -100], [5, 0]] });
-    request.logit_bias![0][1] = 99;
+    if (!Array.isArray(request.logit_bias)) throw new Error('Expected a sparse token bias table');
+    request.logit_bias[0][1] = 99;
     expect(input.logitBias).toEqual([[5, 10], [0, -100], [5, 0]]);
     expect(resolveAdvancedSampling({})).toMatchObject({ ignore_eos: false, logit_bias: [] });
   });

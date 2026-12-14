@@ -90,7 +90,13 @@ When a user adds an attachment to a chat:
   reused; opaque parser handles remain process-local. Reopening an owned file can require
   local parsing and byte revalidation. Opening search options or restoring history does
   not automatically prepare indexes or run a search.
-- Video attachment processing is disabled. The app does not accept new video attachments, sample video frames, claim direct-video understanding, or extract video audio tracks.
+- With a compatible vision model, Android can read a short MP4 from the system picker.
+  It keeps a silent copy of the video track in chat attachment storage. The original stays in
+  place. Frame sampling and decoding run on the device. The sampled frames are not saved
+  as separate images. Delete the attachment or its chat to remove the managed copy.
+- For consecutive CPU text turns, the app can reuse the previous chat's matching prompt
+  prefix within that same chat and loaded model. This optimization stays in memory.
+  Clearing history also clears the live chat sequence. No session file is created.
 - Backup behavior follows the app's platform configuration: Android release builds disable OS auto-backup, and iOS release builds exclude downloaded model files and local chat attachments from device and iCloud backups.
 
 ## When the app uses the network

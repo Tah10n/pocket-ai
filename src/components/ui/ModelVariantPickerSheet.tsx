@@ -23,7 +23,7 @@ export function ModelVariantPickerSheet({
   onSelectVariant,
   onClose,
 }: ModelVariantPickerSheetProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const activeVariant = visible && model ? getActiveModelVariant(model) : undefined;
   const items = useMemo<ListPickerSheetItem[]>(() => {
     if (!visible || !model?.variants) {
@@ -38,6 +38,7 @@ export function ModelVariantPickerSheet({
       const sizeLabel = formatModelFileSize(
         fileSize,
         t(isSizeResolving ? 'models.sizeResolving' : 'models.sizeUnknown'),
+        i18n?.language,
       );
       const memoryBadge = getVariantMemoryBadgePresentation(model, variant, { useModelFallback: selected });
       const title = `${variant.quantizationLabel} - ${sizeLabel}`;
@@ -72,7 +73,7 @@ export function ModelVariantPickerSheet({
         testID: `model-variant-${model.id}-${variant.variantId}`,
       };
     });
-  }, [activeVariant?.variantId, model, onClose, onSelectVariant, t, visible]);
+  }, [activeVariant?.variantId, i18n?.language, model, onClose, onSelectVariant, t, visible]);
 
   return (
     <ListPickerSheet

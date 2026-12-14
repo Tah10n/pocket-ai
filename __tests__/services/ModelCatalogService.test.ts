@@ -992,6 +992,40 @@ describe('ModelCatalogService', () => {
     coldStartService.dispose();
   });
 
+  it.each(['memory', 'persistent'])('repairs %s split selections without losing a complete sibling', kind => {
+    const part = 'Q4/flash-00001-of-00004.gguf';
+    const whole = 'flash-Q5_K_M.gguf';
+    const cached = (id: string, mixed: boolean): ModelMetadata => ({
+      ...makeStaleProjectorCacheModel(id),
+      resolvedFileName: part, activeVariantId: part, size: 10_946_368, fitsInRam: true,
+      downloadUrl: 'https://huggingface.co/' + id + '/resolve/main/' + part,
+      variants: [
+        { variantId: part, fileName: part, size: 10_946_368, quantizationLabel: 'Q4_K_M' },
+        ...(mixed ? [{ variantId: whole, fileName: whole, size: 3_000_000_000, quantizationLabel: 'Q5_K_M' }] : []),
+      ],
+    });
+    const results = { models: [cached('org/parts', false), cached('org/mixed', true)], hasMore: false, nextCursor: null };
+    const service = new ModelCatalogService();
+    try {
+      if (kind === 'memory') {
+        const cacheKey = (service as any).buildMemorySearchCacheKey('gguf', null, 20, null, false, undefined);
+        (service as any).searchCache.set(cacheKey, { result: results, timestamp: Date.now(), isBufferedCursor: false });
+      } else {
+        (service as any).persistentCache.putSearch(
+          (service as any).buildPersistentSearchScope('gguf', 20, null, false), results,
+        );
+      }
+      const models = service.getCachedSearchResult('gguf')?.models;
+      expect(models?.map(model => model.id)).toEqual(['org/mixed']);
+      expect(models?.[0]).toMatchObject({ resolvedFileName: whole, activeVariantId: whole, size: 3_000_000_000 });
+      expect(models?.[0].downloadUrl).toContain(whole);
+      expect(models?.[0].sha256).toBeUndefined();
+      expect(models?.[0].variants?.map(variant => variant.fileName)).toEqual([whole]);
+    } finally {
+      service.dispose();
+    }
+  });
+
   it('sanitizes stale projector filenames from in-memory cached search results', async () => {
     const service = new ModelCatalogService();
     const staleModel = makeStaleProjectorCacheModel('org/projector-cache-model');

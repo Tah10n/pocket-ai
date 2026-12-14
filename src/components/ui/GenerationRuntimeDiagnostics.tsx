@@ -38,6 +38,11 @@ export function GenerationRuntimeDiagnostics({ value }: { value: NonNullable<Eng
           <Text testID="generation-runtime-tokens" colorRole="secondary" className="text-sm leading-5">
             {t('generationDiagnostics.tokens', { prompt: timings.tokensEvaluated, generated: timings.tokensPredicted })}
           </Text>
+          {finite(value.reusedPromptTokens) && value.reusedPromptTokens > 0 ? (
+            <Text testID="generation-runtime-reused" colorRole="secondary" className="text-sm leading-5">
+              {t('generationDiagnostics.reusedPrompt', { tokens: value.reusedPromptTokens })}
+            </Text>
+          ) : null}
           {finite(timings.promptPerSecond) ? <Text testID="generation-runtime-prompt-speed" colorRole="secondary" className="text-sm leading-5">
             {t('generationDiagnostics.promptSpeed', { speed: timings.promptPerSecond.toFixed(2) })}
           </Text> : null}

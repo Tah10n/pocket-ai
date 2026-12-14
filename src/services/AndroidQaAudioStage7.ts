@@ -28,7 +28,7 @@ import { getSettings, updateSettings } from './SettingsStore';
 import { referenceVoiceStore } from './ReferenceVoiceStore';
 import { TTS_EXECUTION_PROFILES } from './TtsExecutionProfiles';
 import { ttsService } from './TtsService';
-import { NEU_SYNTHETIC_VOICE_ID } from './NeuSyntheticVoice';
+import { EN_SYNTHETIC_VOICE } from './BundledVoiceCatalog';
 
 type VoiceMode = 'voices' | 'phonemizer' | 'reference' | 'phonemizer_diagnostic';
 type Mode = 'recording' | 'input' | VoiceMode | 'cold_voice';
@@ -40,7 +40,7 @@ export interface AndroidQaAudioStage7Step {
   sizeBytes?: number; sourceSha256?: string; profileId?: string; callbacks?: number;
   outputCharacters?: number; profileRestored?: boolean; chatUnchanged?: boolean;
   interrupted?: boolean; noAutomaticResume?: boolean; headerValidated?: boolean;
-  speakerRows?: number; speakerBaked?: boolean; phonemizerElapsedMs?: number;
+  speakerPassed?: boolean; phonemizerElapsedMs?: number;
   phonemizerModuleInitMs?: number; phonemizerConversionMs?: number;
   operations?: string[]; voiceCount?: number; selected?: boolean; handlesPersisted?: false;
   fixtureKind?: 'recorded' | 'imported'; contentMatched?: boolean; completionDrained?: boolean;
@@ -52,11 +52,27 @@ export interface AndroidQaAudioStage7Evidence {
   phonemizerFailure?: PhonemizerFailure;
   failureStage?: TtsFailureStage;
   failedAttempt?: { id: string; observations: TtsObservation[] };
-  steps: AndroidQaAudioStage7Step[]; runtimeVersion: '0.13.0-rc.3'; backend: 'cpu';
+  steps: AndroidQaAudioStage7Step[]; runtimeVersion: '0.13.0'; backend: 'cpu';
   contentVerification: 'not_run'; referenceConditioning: 'not_run';
 }
+function speakerReceipt(observations: TtsObservation[]) {
+  const settled = observations.filter(event => event.phase === 'settled');
+  const operations = settled.map(event => event.operation);
+  const lifecycle = operations.filter(event => !event.startsWith('phonemizer'));
+  check(lifecycle.join(',') === 'vocoder_init,speaker_create,formatter,prompt_prepare,completion,decode,speaker_release,vocoder_release',
+    'speaker_release_order');
+  const formatter = settled.find(event => event.operation === 'formatter');
+  const completion = settled.find(event => event.operation === 'completion');
+  check(formatter?.speakerPassed === true && completion?.speakerPassed === true, 'reference_not_used');
+  const decoded = settled.find(event => event.operation === 'decode');
+  check(decoded?.sampleRate === 24_000 && decoded.sampleCount && decoded.sampleCount <= 384_000
+    && ttsService.getState().clipAvailable, 'synthesis_receipt');
+  return { operations, speakerPassed: formatter.speakerPassed && completion.speakerPassed,
+    sampleRate: decoded.sampleRate, sampleCount: decoded.sampleCount, termination: completion.termination };
+}
+
 const initial = (): AndroidQaAudioStage7Evidence => ({ schemaVersion: 1, status: 'idle', phase: 'idle',
-  requiresForceStop: false, steps: [], runtimeVersion: '0.13.0-rc.3', backend: 'cpu',
+  requiresForceStop: false, steps: [], runtimeVersion: '0.13.0', backend: 'cpu',
   contentVerification: 'not_run', referenceConditioning: 'not_run' });
 let evidence = initial();
 let active: Promise<void> | null = null;
@@ -384,7 +400,7 @@ async function executeVoices(recordFailure: (stage: TtsFailureStage) => void, mo
         && getAndroidQaEffectiveProfileIdentity(llmEngineService.getEffectiveLoadParameters()) === before, 'profile_restore');
       check(JSON.stringify(useChatStore.getState().threads) === history, 'chat_history_changed');
     };
-    const synthesize = async (id: 'neu-synthetic-first' | 'neu-synthetic-repeat' | 'qwen-r1-eager' | 'qwen-r2-lazy' | 'qwen-no-reference',
+    const synthesize = async (id: 'neu-synthetic-first' | 'neu-synthetic-repeat' | 'qwen-r1' | 'qwen-r2' | 'qwen-synthetic',
       profileId: string, voice: TtsVoiceSelection, text = TARGET_TEXT) => {
       publish({ phase: id });
       const profile = TTS_EXECUTION_PROFILES.find(item => item.id === profileId);
@@ -411,18 +427,11 @@ async function executeVoices(recordFailure: (stage: TtsFailureStage) => void, mo
       } finally { observing = false; }
       failureStage = 'qa_voice_sequence';
       restored();
-      const decoded = observations.find(event => event.operation === 'decode' && event.phase === 'settled');
-      const formatted = observations.find(event => event.operation === 'formatter' && event.phase === 'settled');
-      check(decoded?.sampleCount && decoded.sampleRate && formatted && ttsService.getState().clipAvailable, 'synthesis_receipt');
-      const events = observations.filter(event => event.phase === 'settled').map(event => event.operation);
-      if (voice.kind === 'reference') {
-        check(events.includes('speaker_create') && events.includes('speaker_release') && formatted.speakerRows === 1
-          && formatted.speakerBaked === true, 'reference_not_used');
-        check(events.includes('speaker_bake') === (voice.bake === 'eager'), 'bake_mode_mismatch');
-        check(events.indexOf('speaker_release') < events.indexOf('vocoder_release'), 'speaker_release_order');
-      } else check(!events.includes('speaker_create'), 'unexpected_reference');
-      const phones = observations.find(event => event.operation === 'phonemizer' && event.phase === 'settled');
-      if (id.startsWith('neu-synthetic')) check(phones && Number.isFinite(phones.elapsedMs), 'phonemizer_not_executed');
+      const receipt = speakerReceipt(observations);
+      if (id.startsWith('neu-synthetic')) {
+        const conversions = observations.filter(event => event.operation === 'phonemizer' && event.phase === 'settled');
+        check(conversions.length === 2 && conversions.every(event => Number.isFinite(event.elapsedMs)), 'phonemizer_not_executed');
+      }
       const phoneTiming = (operation: string) => {
         const elapsed = observations.filter(event => event.operation === operation && event.phase === 'settled').map(event => event.elapsedMs);
         if (!elapsed.length || elapsed.some(value => typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 300_000)) return undefined;
@@ -431,20 +440,18 @@ async function executeVoices(recordFailure: (stage: TtsFailureStage) => void, mo
       };
       await ttsService.play(); check(ttsService.getState().phase === 'playing', 'tts_not_playing');
       await delay(300); await ttsService.stop();
-      pass({ id, profileId, sampleRate: decoded.sampleRate, sampleCount: decoded.sampleCount,
-        termination: observations.find(event => event.operation === 'completion' && event.phase === 'settled')?.termination,
-        speakerRows: formatted.speakerRows, speakerBaked: formatted.speakerBaked,
+      pass({ id, profileId, ...receipt,
         phonemizerElapsedMs: phoneTiming('phonemizer'), phonemizerModuleInitMs: phoneTiming('phonemizer_module_init'),
         phonemizerConversionMs: phoneTiming('phonemizer_conversion'),
-        operations: events, profileRestored: true, chatUnchanged: true });
+        profileRestored: true, chatUnchanged: true });
       await gate('awaiting_clip_copy', id);
       await ttsService.cancelAndClear();
     };
     if (mode !== 'reference') {
       await synthesize('neu-synthetic-first', 'neutts-nano-q4_k_m-neucodec-q8_0',
-        { kind: 'builtin', voice: NEU_SYNTHETIC_VOICE_ID }, 'A small green boat is waiting near the station.');
+        { kind: 'builtin', voice: EN_SYNTHETIC_VOICE.id }, 'A small green boat is waiting near the station.');
       await synthesize('neu-synthetic-repeat', 'neutts-nano-q4_k_m-neucodec-q8_0',
-        { kind: 'builtin', voice: NEU_SYNTHETIC_VOICE_ID }, 'Please close the window before you leave.');
+        { kind: 'builtin', voice: EN_SYNTHETIC_VOICE.id }, 'Please close the window before you leave.');
     }
     const references: Record<'r1' | 'r2', { sha256: string; durationMs: number }> = {} as never;
     if (mode !== 'phonemizer' && mode !== 'phonemizer_diagnostic') {
@@ -457,13 +464,14 @@ async function executeVoices(recordFailure: (stage: TtsFailureStage) => void, mo
         await discardPreparedAudio(prepared);
       }
       check(references.r1.sha256 !== references.r2.sha256, 'reference_fixture_same');
-      await synthesize('qwen-r1-eager', 'qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0', { kind: 'reference', bake: 'eager',
+      await synthesize('qwen-r1', 'qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0', { kind: 'reference',
         source: { kind: 'temporary', sourceUri: fixtureUri('r1'), sourceSha256: references.r1.sha256,
           durationMs: references.r1.durationMs, consent: true } });
-      await synthesize('qwen-r2-lazy', 'qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0', { kind: 'reference', bake: 'lazy',
+      await synthesize('qwen-r2', 'qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0', { kind: 'reference',
         source: { kind: 'temporary', sourceUri: fixtureUri('r2'), sourceSha256: references.r2.sha256,
           durationMs: references.r2.durationMs, consent: true } });
-      await synthesize('qwen-no-reference', 'qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0', { kind: 'speakerless' });
+      await synthesize('qwen-synthetic', 'qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0',
+        { kind: 'builtin', voice: EN_SYNTHETIC_VOICE.id });
     }
     publish({ phase: 'chat_after' });
     let callbacks = 0;
@@ -525,21 +533,18 @@ export function checkAndroidQaStage7ColdVoice(): Promise<void> {
       check(profile, 'profile_missing');
       selectAuxiliaryModel('tts', await prepareAndroidQaTtsProfile(profile));
       const observations: TtsObservation[] = [];
-      await ttsService.start({ text: TARGET_TEXT, language: 'en', voice: { kind: 'reference', bake: 'eager',
+      await ttsService.start({ text: TARGET_TEXT, language: 'en', voice: { kind: 'reference',
         source: { kind: 'saved', voiceId: voice.id, sourceSha256: voice.sourceSha256 } },
-      playAfterSynthesis: false, observe: event => observations.push(event) });
-      const decoded = observations.find(event => event.operation === 'decode' && event.phase === 'settled');
-      const formatted = observations.find(event => event.operation === 'formatter' && event.phase === 'settled');
-      const operations = observations.filter(event => event.phase === 'settled').map(event => event.operation);
-      check(decoded?.sampleCount && decoded.sampleRate && formatted?.speakerRows === 1 && formatted.speakerBaked === true
-        && operations.includes('speaker_create') && operations.includes('speaker_bake') && operations.includes('speaker_release')
-        && operations.indexOf('speaker_release') < operations.indexOf('vocoder_release'), 'cold_saved_synthesis_missing');
+      playAfterSynthesis: false, observe: event => {
+        const safe = sanitizeTtsObservation(event);
+        if (safe && observations.length < 64) observations.push(safe);
+      } });
+      const receipt = speakerReceipt(observations);
       check(llmEngineService.getState().activeModelId === originalModel
         && getAndroidQaEffectiveProfileIdentity(llmEngineService.getEffectiveLoadParameters()) === originalProfile, 'profile_restore');
       await ttsService.play(); check(ttsService.getState().phase === 'playing', 'tts_not_playing');
       await delay(300); await ttsService.stop();
-      pass({ id: 'qwen-saved-cold', profileId: profile.id, sampleRate: decoded.sampleRate, sampleCount: decoded.sampleCount,
-        speakerRows: formatted.speakerRows, speakerBaked: formatted.speakerBaked, operations, profileRestored: true });
+      pass({ id: 'qwen-saved-cold', profileId: profile.id, ...receipt, profileRestored: true });
       await gate('awaiting_clip_copy', 'qwen-saved-cold');
     } finally {
       await ttsService.cancelAndClear();

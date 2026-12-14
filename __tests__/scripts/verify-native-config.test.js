@@ -11,7 +11,7 @@ const { patches: audioPatches, VERSION: audioVersion } = require('../../patches/
 
 const { PODFILE_PREFIX, HEXAGON_GUARD } = require('../../plugins/withLlamaSourceBuild')._internal;
 
-const llamaVersion = '0.13.0-rc.3';
+const llamaVersion = '0.13.0';
 const llamaDependencies = { 'llama.rn': llamaVersion };
 
 function writeJson(file, value) {

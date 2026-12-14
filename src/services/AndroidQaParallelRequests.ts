@@ -33,7 +33,7 @@ type Step = { id: string; slots: 1 | 2; status: 'passed'; callbacks?: number[]; 
   embeddingStarted?: number; rerankStarted?: number; nativeSettled?: number; restored?: number;
   profileRestored?: boolean; loraCount?: number; candidateCount?: number; indicesValidated?: boolean };
 export type AndroidQaParallelEvidence = { schemaVersion: 1; status: 'idle' | 'running' | 'fixtures_ready' | 'native_passed' | 'failed';
-  phase: string; mode?: AndroidQaParallelMode; runtimeVersion: '0.13.0-rc.3'; sourcePatchSha256: string;
+  phase: string; mode?: AndroidQaParallelMode; runtimeVersion: '0.13.0'; sourcePatchSha256: string;
   backend: 'cpu'; requiresForceStop: boolean; failureCode?: string; steps: Step[];
   uiChoice: 'not_run'; physicalPerformance: 'not_run'; automaticResume: false;
   timingDefinition: 'native_window_admission_through_terminal_drain_total_includes_context_lifecycle'; };
@@ -41,7 +41,7 @@ let evidence: AndroidQaParallelEvidence = initial();
 let active: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 function initial(): AndroidQaParallelEvidence {
-  return { schemaVersion: 1, status: 'idle', phase: 'idle', runtimeVersion: '0.13.0-rc.3',
+  return { schemaVersion: 1, status: 'idle', phase: 'idle', runtimeVersion: '0.13.0',
     sourcePatchSha256: LLAMA_SOURCE_PATCH_SHA256, backend: 'cpu', requiresForceStop: false,
     steps: [], uiChoice: 'not_run', physicalPerformance: 'not_run', automaticResume: false,
     timingDefinition: 'native_window_admission_through_terminal_drain_total_includes_context_lifecycle' };
@@ -243,11 +243,12 @@ async function compare(stopOne: boolean): Promise<void> {
 
 async function auxiliary(): Promise<void> {
   const owner = captureOwner();
-  check((owner.profile.loraAdapters?.length ?? 0) > 0, 'loaded_lora_fixture_required');
-  check(owner.profile.loraAdapters!.every(adapter => owner.model.artifacts?.some(artifact =>
-    artifact.id === adapter.artifactId && artifact.installState === 'installed'
+  const adapters = owner.profile.loraAdapters;
+  check(adapters?.length === 1 && adapters[0].scale === 1, 'loaded_lora_fixture_required');
+  check(owner.model.artifacts?.some(artifact =>
+    artifact.id === adapters[0].artifactId && artifact.installState === 'installed'
     && artifact.integrity?.kind === 'sha256' && artifact.integrity.sha256 === fixture.adapter.sha256
-    && artifact.integrity.sizeBytes === fixture.adapter.sizeBytes)), 'pinned_lora_fixture_required');
+    && artifact.integrity.sizeBytes === fixture.adapter.sizeBytes), 'pinned_lora_fixture_required');
   const checkSelection = () => { check(owner.isCurrent(), 'selection_changed'); };
   // Never download or silently replace the auxiliary selections from this harness.
   for (const role of ['embedding', 'reranker'] as const) {
@@ -326,9 +327,15 @@ async function auxiliary(): Promise<void> {
 
 async function prepareAuxiliary(): Promise<void> {
   const owner = captureOwner();
-  const threadId = useChatStore.getState().activeThreadId;
-  const isCurrent = () => useChatStore.getState().activeThreadId === threadId
-    && registry.getModel(owner.model.id)?.downloadIntegrity?.sha256 === fixture.base.sha256;
+  // An existing chat owns its saved LoRA selection. ChatScreen rightfully restores
+  // that selection after an unrelated model edit, invalidating this fixture.
+  const { activeThreadId, newThreadRevision } = useChatStore.getState();
+  check(activeThreadId === null, 'new_chat_required');
+  const isCurrent = () => {
+    const live = useChatStore.getState();
+    return live.activeThreadId === null && live.newThreadRevision === newThreadRevision
+      && registry.getModel(owner.model.id)?.downloadIntegrity?.sha256 === fixture.base.sha256;
+  };
   publish({ phase: 'prepare_pinned_auxiliary_files' });
   await prepareAndroidQaDocumentRetrievalModels(600_000);
   check(isCurrent(), 'selection_changed');
@@ -336,6 +343,10 @@ async function prepareAuxiliary(): Promise<void> {
   check(isCurrent(), 'selection_changed');
   publish({ phase: 'apply_pinned_lora' });
   await llmEngineService.applyLoraConfiguration(owner.model.id, [adapter], { isCurrent });
+  check(isCurrent(), 'selection_changed');
+  const applied = llmEngineService.getEffectiveLoadParameters()?.loraAdapters;
+  check(applied?.length === 1 && applied[0].artifactId === adapter.artifactId
+    && applied[0].scale === adapter.scale, 'loaded_lora_fixture_required');
 }
 
 export function runAndroidQaParallelRequests(mode: AndroidQaParallelMode = 'single'): Promise<void> {

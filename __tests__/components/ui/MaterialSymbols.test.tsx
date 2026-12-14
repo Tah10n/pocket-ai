@@ -19,6 +19,9 @@ describe('MaterialSymbols', () => {
     expect(mockMaterialIcons).toHaveBeenCalledWith(expect.objectContaining({
       name: 'info-outline',
       size: iconSizePx.md,
+      accessible: false,
+      accessibilityElementsHidden: true,
+      importantForAccessibility: 'no-hide-descendants',
     }));
   });
 

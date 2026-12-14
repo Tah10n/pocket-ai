@@ -42,7 +42,7 @@ function createIdentity(overrides: Partial<DocumentIndexIdentity> = {}): Documen
     preprocessingVersion: 'embedding-subchunks-v1', modelSha256: 'b'.repeat(64), modelRevision: 'revision-1',
     modelBytes: 128, tokenizerIdentity: 'tokenizer-1', pooling: 'mean', normalization: 2,
     queryPrefix: 'query: ', documentPrefix: 'passage: ', dimensions: 2, vectorFormat: 'float32',
-    runtimeIdentity: 'llama.rn-0.13.0-rc.3-patch-sha', ...overrides,
+    runtimeIdentity: 'llama.rn-0.13.0-patch-sha', ...overrides,
   };
 }
 

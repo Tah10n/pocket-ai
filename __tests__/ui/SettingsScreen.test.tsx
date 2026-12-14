@@ -1,7 +1,8 @@
 import React from 'react';
 import { Alert, StyleSheet } from 'react-native';
-import { act, fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render, renderHook } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { useChatModelSwitchGuard } from '../../src/hooks/useChatModelSwitchGuard';
 import { SettingsScreen } from '../../src/ui/screens/SettingsScreen';
 import { llmEngineService } from '../../src/services/LLMEngineService';
 import { AppError } from '../../src/services/AppError';
@@ -9,6 +10,10 @@ import { getAppStorageMetrics } from '../../src/services/StorageManagerService';
 import { screenLayoutMetrics } from '../../src/utils/themeTokens';
 import { resolveTheme } from '../../src/design-system/themes/resolver';
 import type { AuxiliaryModelBindings } from '../../src/services/SettingsStore';
+
+jest.mock('../../src/store/chatStore', () => ({
+  useChatStore: { getState: () => ({ activeThreadId: null, newThreadRevision: 0 }) },
+}));
 
 const mockBack = jest.fn();
 const mockReplace = jest.fn();
@@ -188,7 +193,7 @@ describe('SettingsScreen', () => {
     mockEngineIsReady = false;
     mockSettingsValue = { language: 'en' };
     (getAppStorageMetrics as jest.Mock).mockResolvedValue({ appFilesBytes: 12_000_000_000 });
-    (llmEngineService.unload as jest.Mock).mockResolvedValue(undefined);
+    (llmEngineService.unload as jest.Mock).mockReset().mockResolvedValue(undefined);
     mockDeviceMetricsResult = {
       metrics: {
         ram: createSystemRamMetrics(),
@@ -223,10 +228,27 @@ describe('SettingsScreen', () => {
     }
   });
 
+  it('puts chat features first and keeps appearance and language ahead of device metrics', async () => {
+    const view = await renderScreen();
+    const order = [
+      'settings.chatFeatures', 'chat.retrieval.title', 'tts.title',
+      'settings.appearance', 'settings.themeMode', 'settings.themeStyle', 'settings.language',
+      'settings.systemConfiguration', 'settings.resources', 'settings.memoryTitle', 'settings.storageTitle',
+    ];
+    const labels = view.getAllByText(/^(settings|chat|tts)\./)
+      .map(label => label.props.children)
+      .filter(label => order.includes(label));
+    expect(labels).toEqual(order);
+  });
+
   it.each(['document-search', 'speech'])('opens dedicated %s settings even with a stale selection', async path => {
     mockSettingsValue = { language: 'en', auxiliaryModels: { tts: { modelId: 'tts/custom-missing', fileIdentity: 'stale' } } };
     const view = await renderScreen();
-    fireEvent.press(view.getByTestId(`settings-${path}`));
+    const card = view.getByTestId(`settings-${path}`);
+    const speech = path === 'speech';
+    expect(card.props.accessibilityLabel).toBe(speech ? 'tts.title' : 'chat.retrieval.title');
+    expect(card.props.accessibilityHint).toBe(speech ? 'featureModels.speechSettings' : 'featureModels.searchSettings');
+    fireEvent.press(card);
     expect(mockPush).toHaveBeenCalledWith(`/${path}`);
     expect(mockPush).not.toHaveBeenCalledWith('/(tabs)/models');
   });
@@ -369,6 +391,28 @@ describe('SettingsScreen', () => {
 
     expect(flattenStyle(getByTestId('settings-screen-content').props.style).paddingBottom)
       .toBe(screenLayoutMetrics.contentBottomInset);
+  });
+
+  it('offers force-unload only outside autotune and waits for an attachment confirmation', async () => {
+    mockEngineState = { activeModelId: 'author/model', autotuneOwnerModelId: 'author/model' };
+    mockEngineIsReady = true;
+    const busy = await renderScreen();
+    expect(busy.queryByText('settings.forceUnloadModel')).toBeNull();
+    busy.unmount();
+
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      mockEngineState = { activeModelId: 'author/model' };
+      renderHook(() => useChatModelSwitchGuard(null, 0, 'author/model', [{}], [], []));
+      const { getByText } = await renderScreen();
+      fireEvent.press(getByText('settings.forceUnloadModel'));
+      expect(alert.mock.calls[0]?.[0]).toBe('chat.modelSelector.discardAttachmentsUnloadTitle');
+      expect(llmEngineService.unload).not.toHaveBeenCalled();
+      await act(async () => { alert.mock.calls[0]?.[2]?.[1].onPress?.(); });
+      expect(llmEngineService.unload).toHaveBeenCalledTimes(1);
+    } finally {
+      alert.mockRestore();
+    }
   });
 
   it('reports force-unload failures and refreshes metrics', async () => {

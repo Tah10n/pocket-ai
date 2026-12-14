@@ -37,6 +37,8 @@ import {
 } from '../../src/types/chat';
 import { presetManager } from '../../src/services/PresetManager';
 import { AppError } from '../../src/services/AppError';
+import * as videoPreparation from '../../src/services/VideoPreparationService';
+import { copiedVideoDraft } from '../fixtures/chatVideoAttachmentFixtures';
 import { backgroundTaskService } from '../../src/services/BackgroundTaskService';
 import { notificationService } from '../../src/services/NotificationService';
 import { registry } from '../../src/services/LocalStorageRegistry';
@@ -120,6 +122,7 @@ jest.mock('../../src/services/LLMEngineService', () => ({
     beginPromptPreparation: jest.fn(() => jest.fn()),
     beginLocalToolRun: jest.fn(),
     chatCompletion: jest.fn(),
+    clearLiveChatSession: jest.fn().mockResolvedValue(undefined),
     countPromptTokens: jest.fn(),
     assertActiveMultimodalReadyForMediaPaths: jest.fn(),
     stopCompletion: jest.fn(),
@@ -8632,6 +8635,57 @@ describe('useChatSession', () => {
     }));
   });
 
+  it('sends and regenerates a private silent clip using exact vision token counts without audio', async () => {
+    const available = jest.spyOn(videoPreparation, 'isVideoPreparationAvailable').mockReturnValue(true);
+    const video = copiedVideoDraft();
+    const readiness = { modelId: 'author/model-q4', status: 'ready' as const, support: ['vision' as const], checkedAt: 1 };
+    try {
+      saveAuthorModelWithMultimodalReadiness(readiness);
+      const getSession = renderHookHarness();
+      await act(async () => {
+        await getSession()?.appendUserMessage('', { mediaAttachmentDrafts: [video], multimodalReadiness: readiness });
+      });
+      const user = useChatStore.getState().getActiveThread()?.messages[0];
+      expect(user?.attachments?.[0]).toMatchObject({ id: video.id, kind: 'video', state: 'ready', video: video.video });
+      expect(llmEngineService.countPromptTokens).toHaveBeenCalledWith(expect.objectContaining({
+        messages: expect.arrayContaining([expect.objectContaining({ role: 'user', mediaPaths: [video.localUri] })]),
+      }));
+      expect(llmEngineService.chatCompletion).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await getSession()?.regenerateFromUserMessage(user!.id, 'What changed?', { multimodalReadiness: readiness });
+      });
+      expect(llmEngineService.chatCompletion).toHaveBeenCalledTimes(2);
+      const last = (llmEngineService.chatCompletion as jest.Mock).mock.calls.at(-1)?.[0] as LlmChatCompletionOptions;
+      const sent = last.messages.find(item => item.role === 'user');
+      expect(sent).toMatchObject({ content: 'What changed?', mediaPaths: [video.localUri], attachments: user?.attachments });
+      expect(sent?.contentParts?.some(item => item.type === 'input_audio')).toBeFalsy();
+      expect(getAndroidQaGenerationEvidenceSnapshot().preparedGeneration?.attachments)
+        .toEqual([{ id: video.id, kind: 'video' }]);
+    } finally {
+      available.mockRestore();
+    }
+  });
+
+  it('rejects a clip on a text model or mixed with photos before appending a turn', async () => {
+    const available = jest.spyOn(videoPreparation, 'isVideoPreparationAvailable').mockReturnValue(true);
+    try {
+      const getSession = renderHookHarness();
+      const mediaAttachmentDrafts = [copiedVideoDraft()];
+      await act(async () => {
+        await expect(getSession()!.appendUserMessage('Describe', { mediaAttachmentDrafts }))
+          .rejects.toMatchObject({ code: 'multimodal_not_ready' });
+        await expect(getSession()!.appendUserMessage('Describe', {
+          mediaAttachmentDrafts, attachmentDrafts: [copiedDraftImageAttachment],
+          multimodalReadiness: { modelId: 'author/model-q4', status: 'ready', support: ['vision'], checkedAt: 1 },
+        })).rejects.toMatchObject({ code: 'chat_attachment_limit_exceeded' });
+      });
+      expect(llmEngineService.chatCompletion).not.toHaveBeenCalled();
+      expect(useChatStore.getState().getActiveThread()).toBeFalsy();
+    } finally {
+      available.mockRestore();
+    }
+  });
+
   it('blocks legacy video regeneration before mutating or stripping the attachment', async () => {
     const getSession = renderHookHarness();
 
@@ -11111,7 +11165,7 @@ describe('useChatSession', () => {
     }
   });
 
-  it('dismisses the thread inference notification after deleting the conversation', async () => {
+  it('clears the deleted chat session and dismisses its notification only once', async () => {
     const dismissSpy = jest.spyOn(
       notificationService,
       'dismissInferenceNotificationForThread',
@@ -11129,6 +11183,11 @@ describe('useChatSession', () => {
       });
 
       expect(useChatStore.getState().getThread(threadId)).toBeNull();
+      act(() => {
+        getSession()?.deleteThread(threadId);
+      });
+      expect(llmEngineService.clearLiveChatSession).toHaveBeenCalledTimes(1);
+      expect(llmEngineService.clearLiveChatSession).toHaveBeenCalledWith(threadId);
       expect(dismissSpy).toHaveBeenCalledTimes(1);
       expect(dismissSpy).toHaveBeenCalledWith(threadId);
     } finally {
@@ -11161,6 +11220,7 @@ describe('useChatSession', () => {
     expect(() => getSecondarySession()?.deleteThread(threadId ?? '')).toThrow(
       'Stop the current response before deleting this conversation.',
     );
+    expect(llmEngineService.clearLiveChatSession).not.toHaveBeenCalled();
     expect(threadId ? useChatStore.getState().getThread(threadId) : null).not.toBeNull();
 
     await act(async () => {

@@ -21,7 +21,15 @@ describe('SystemMetrics config plugins', () => {
     expect(source).toContain('resolveAnchor(tag, id, retriesLeft - 1)');
     expect(source).toContain('postFrameCallback(');
     expect(source).toContain('removeFrameCallback(');
-    expect(source).toMatch(/private fun clear\(\) \{[\s\S]*?session = 0[\s\S]*?pendingMount = null/);
+    expect(source).toMatch(/fun dispose\(\) \{[\s\S]*?session = 0[\s\S]*?pendingMount = null/);
+  });
+
+  it('keeps independent subscriptions for the activity and every open modal', () => {
+    const source = withAndroidSystemMetrics._internal.createKeyboardInsetsSource('com.example.app');
+    expect(source).toContain('sessions[id] = observer');
+    expect(source).toContain('sessions.remove(id)?.dispose()');
+    expect(source).toContain('sessions.values.forEach { it.dispose() }');
+    expect(source).toContain('sessions.clear()');
   });
 
   it('observes keyboard frame changes between layouts without taking over window listeners', () => {
@@ -30,6 +38,14 @@ describe('SystemMetrics config plugins', () => {
     expect(source).toContain('removeOnPreDrawListener(this)');
     expect(source).toContain('imeVisible = insets.isVisible(ime)');
     expect(source).toMatch(/override fun onPreDraw\(\): Boolean \{[^}]*updateKeyboardTop\(\)[^}]*return true/);
+  });
+
+  it('distinguishes hidden and floating IMEs even when neither has a bottom edge', () => {
+    const source = withAndroidSystemMetrics._internal.createKeyboardInsetsSource('com.example.app');
+    expect(source).toContain('visibleWithoutBottomInset = imeVisible && bottom == 0');
+    expect(source).toContain('previousTop == top && previousVisibleWithoutBottomInset == visibleWithoutBottomInset');
+    expect(source).toContain('putBoolean("visibleWithoutBottomInset", visibleWithoutBottomInset)');
+    expect(source).not.toContain('frameChanged = imeVisible &&');
   });
 
   it('generates Android metrics code with budgetable total memory and separate advertised memory', () => {

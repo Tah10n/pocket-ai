@@ -1,11 +1,12 @@
-import type { CompletionParams, LlamaContext, LlamaSpeaker, SpeakerPayload } from 'llama.rn';
+import type { LlamaContext, LlamaSpeaker } from 'llama.rn';
 import { TTS_LIMITS, sanitizeTtsTerminationDiagnostics, boundedTtsLatencyMs, TtsError, TtsCleanupError, type TtsFlow, type TtsObservation, type TtsOperation, type TtsFailureStage, type TtsPhase, type TtsVoiceSelection } from '../types/tts';
-import type { TtsExecutionProfile } from './TtsExecutionProfiles';
-import { requireLlamaModule } from './llamaRnModule';
+import { isTtsTextCompatible } from '../utils/ttsText';
+import { getTtsVocoderParameters, type TtsExecutionProfile } from './TtsExecutionProfiles';
 import { getCompletionPromptTokenCount } from './LlamaPromptTokenCount';
 import { runCompletionOnContext, type LlamaCompletionResult } from './LlamaRuntimeAdapter';
 import { phonemizeSpeech } from './TtsPhonemizer';
-import { getNeuSyntheticVoice } from './NeuSyntheticVoice';
+import { getBundledVoiceInfo } from './BundledVoiceCatalog';
+import { getBundledSyntheticVoice } from './BundledSyntheticVoice';
 import { resolveAndroidQaNeuFrontend, type AndroidQaNeuFrontend } from './AndroidQaNeuFrontend';
 
 export interface TtsRuntimeOptions {
@@ -30,7 +31,7 @@ export interface TtsPcmResult {
 }
 
 export function validateTtsCompletion(result: LlamaCompletionResult): void {
-  // Continuous/codec-AR limit exits in rc.3 may leave stopped_limit=false. Only EOS proves
+  // An interrupted codec loop may leave stopped_limit=false. Only EOS proves
   // natural termination. Hook errors can still return partial latent/code arrays.
   if (result.interrupted || result.context_full || result.truncated || result.stopped_limit
     || result.stopped_word || result.stopped_eos !== true) throw new TtsError('generation_incomplete');
@@ -42,22 +43,23 @@ export function validateTtsAudioPayload(
   let elements: number[] | undefined;
   let frames: number;
   let dimension: number | undefined;
+  if (flow !== profile.flow || sampleRate !== profile.sampleRate) throw new TtsError('payload_invalid');
   if (flow === 'tokens' || flow === 'talker_embd') {
     elements = result.audio_tokens;
     const codebooks = profile.codebooks;
-    if (!codebooks || !profile.codebookSize || !Array.isArray(elements) || !elements.length
+    if (result.audio_latents !== undefined || !codebooks || !profile.codebookSize || !Array.isArray(elements) || !elements.length
       || elements.length > profile.maxFrames * codebooks || elements.length % codebooks
       || elements.some(value => !Number.isSafeInteger(value) || value < 0 || value >= profile.codebookSize!)) {
       throw new TtsError('payload_invalid');
     }
     frames = elements.length / codebooks;
   } else {
-    elements = result.embeddings;
-    dimension = result.embedding_dim;
-    if (!Number.isSafeInteger(dimension) || !dimension || dimension < 1
-      || dimension !== profile.latentDimension || !Array.isArray(elements) || !elements.length
-      || elements.length > profile.maxFrames * dimension || elements.length % dimension
-      || elements.some(value => !Number.isFinite(value))) throw new TtsError('payload_invalid');
+    elements = result.audio_latents;
+    dimension = profile.latentDimension;
+    if (result.audio_tokens !== undefined || !Number.isSafeInteger(dimension) || !dimension || dimension < 1
+      || !profile.latentFramesPerStep || !Array.isArray(elements) || !elements.length
+      || elements.length > profile.maxFrames * dimension || elements.length % (dimension * profile.latentFramesPerStep)
+      || elements.some(value => !Number.isFinite(value) || !Number.isFinite(Math.fround(value)))) throw new TtsError('payload_invalid');
     frames = elements.length / dimension;
   }
   // Known codec metadata bounds decode allocation before calling native, including Blue's
@@ -66,6 +68,42 @@ export function validateTtsAudioPayload(
   if (!Number.isSafeInteger(predictedSamples) || predictedSamples > TTS_LIMITS.pcmSamples
     || predictedSamples / sampleRate > TTS_LIMITS.durationSeconds) throw new TtsError('input_too_large');
   return { elements, dimension, frames };
+}
+
+type FormattedAudio = Awaited<ReturnType<LlamaContext['getFormattedAudioCompletion']>>;
+
+// llama.rn 0.13.0 reports flow=tokens for all supported requests. The pinned codec
+// determines the result layout. Only forward the formatter's documented controls.
+function checkedCompletionParams(formatted: FormattedAudio, profile: TtsExecutionProfile) {
+  const params = formatted?.completionParams;
+  if (!params || formatted.flow !== 'tokens' || typeof params.prompt !== 'string' || !params.prompt.trim()
+    || params.prompt !== formatted.prompt || params.prompt.length > TTS_LIMITS.promptCharacters
+    || typeof params.embedding !== 'boolean' || params.embedding !== formatted.embedding
+    || ((profile.flow !== 'tokens' || profile.family === 'chatterbox') && !params.embedding)
+    || (profile.backboneEmbeddings === false && params.embedding)
+    || ((profile.flow === 'talker_embd' || profile.family === 'chatterbox') && !params.prompt.includes('<__voice__>'))
+    || params.grammar !== formatted.grammar
+    || (params.grammar !== undefined && (typeof params.grammar !== 'string' || params.grammar.length > 1_000_000))) {
+    throw new TtsError('codec_incompatible');
+  }
+  const { logit_bias: mask, n_min_predict: minimum } = params;
+  if (minimum !== undefined && (!Number.isSafeInteger(minimum) || minimum < 0 || minimum >= profile.generationSteps)) {
+    throw new TtsError('codec_incompatible');
+  }
+  if (mask !== undefined && (!(mask instanceof Float32Array) || !mask.length || mask.length > 1_000_000
+    || !mask.includes(0) || mask.some(value => value !== 0 && value !== -Infinity))) {
+    throw new TtsError('codec_incompatible');
+  }
+  // Neu's grammar holds back the end token. The mask independently limits the vocabulary.
+  if (profile.family === 'neutts' && (!params.grammar || !minimum || !mask?.includes(-Infinity))) {
+    throw new TtsError('codec_incompatible');
+  }
+  return {
+    prompt: params.prompt, embedding: params.embedding,
+    ...(params.grammar === undefined ? {} : { grammar: params.grammar }),
+    ...(minimum === undefined ? {} : { n_min_predict: minimum }),
+    ...(mask === undefined ? {} : { logit_bias: mask }),
+  };
 }
 
 export async function synthesizeTtsOnContext(
@@ -92,7 +130,15 @@ export async function synthesizeTtsOnContext(
   check();
   resolveAndroidQaNeuFrontend(options.qaFrontend, profile.id, options.text, options.language, options.voice);
   if (!options.text.trim() || options.text.length > TTS_LIMITS.textCharacters) throw new TtsError('input_too_large');
-  if (!profile.languages.includes(options.language)) throw new TtsError('language_unsupported');
+  if (!profile.languages.includes(options.language) || !isTtsTextCompatible(options.text, options.language)) {
+    throw new TtsError('language_unsupported');
+  }
+  const multilingual = profile.promptKind === 'chatterbox_multilingual';
+  // The T3 codec does not use the phonemizer's language hint. Its tokenizer
+  // expects a single language tag followed by lowercase, decomposed text.
+  const normalized = multilingual ? options.text.toLowerCase().normalize('NFKD') : options.text;
+  if (multilingual && /\[[a-z_]+\]|<__[^>]*__>/i.test(normalized)) throw new TtsError('language_unsupported');
+  const input = multilingual ? `[${options.language}]${normalized}` : normalized;
   let initIssued = false;
   let primaryError: unknown;
   let stopFailed = false;
@@ -107,8 +153,11 @@ export async function synthesizeTtsOnContext(
   options.signal?.addEventListener('abort', stop);
   try {
     options.onPhase?.('loading');
+    check();
     initIssued = true;
-    const initialized = await observed('vocoder_init', () => context.initVocoder({ path: options.codecPath, n_batch: 512, use_gpu: false }));
+    const initialized = await observed('vocoder_init', () => context.initVocoder({
+      path: options.codecPath, ...getTtsVocoderParameters(profile),
+    }));
     check();
     if (!initialized || !await context.isVocoderEnabled()) throw new TtsError('codec_incompatible');
     check();
@@ -130,111 +179,105 @@ export async function synthesizeTtsOnContext(
       catch (error) { observeFailure('phonemizer'); throw error; }
       finally { observe({ operation: 'phonemizer', phase: 'settled', elapsedMs: Math.max(0, Date.now() - started) }); }
     } : undefined;
-    let speaker: SpeakerPayload | LlamaSpeaker | undefined;
-    if (voice.kind === 'builtin') {
-      failureStage = 'builtin_voice_lookup';
-      const language = profile.builtinLanguage;
-      if (!language || !profile.builtinVoices?.includes(voice.voice)) throw new TtsError('voice_unavailable');
-      const llama = profile.family === 'neutts' ? undefined : requireLlamaModule();
-      if (llama && (!llama.listTTSLanguages(capabilities.family).includes(language)
-        || !llama.listTTSVoices(capabilities.family, language).includes(voice.voice))) throw new TtsError('voice_unavailable');
-      const payload = profile.family === 'neutts' ? getNeuSyntheticVoice(voice.voice)
-        : llama!.getTTSVoice(capabilities.family, voice.voice, language);
-      if (!payload || typeof payload !== 'object') throw new TtsError('voice_unavailable');
-      const copied = { ...payload } as Record<string, unknown>;
-      if (profile.family === 'neutts') {
-        if (!Array.isArray(copied.ref_codes) || !copied.ref_codes.length || copied.ref_codes.length > 800
-          || copied.ref_codes.some(value => !Number.isSafeInteger(value) || value < 0 || value >= 65536)) {
-          throw new TtsError('voice_unavailable');
-        }
-        // Reference transcript and user target independently use the production frontend.
-        if (!copied.ref_phones && typeof copied.ref_text === 'string' && phonemizer) {
-          copied.ref_phones = await phonemizer(copied.ref_text, profile.phonemizerLanguage!);
-          check();
-        }
-        if (typeof copied.ref_phones !== 'string' || !copied.ref_phones.trim() || copied.ref_phones.length > 4096) {
-          throw new TtsError('prerequisite_missing');
-        }
-      }
-      speaker = copied as SpeakerPayload;
-    } else if (voice.kind === 'reference') {
-      const reference = options.referenceAudio;
+    let speaker: string | LlamaSpeaker | undefined;
+    let reference: { samples: Float32Array; sampleRate: number; refText?: string } | undefined;
+    if (voice.kind === 'builtin' && !profile.builtinVoices?.includes(voice.voice)) {
+      throw new TtsError('voice_unavailable');
+    }
+    if (voice.kind === 'reference') {
+      const audio = options.referenceAudio;
       const policy = profile.reference;
-      if (!policy || !reference || reference.sampleRate !== policy.sampleRate
-        || !Array.isArray(reference.samples) || reference.samples.length < policy.sampleRate / 5
-        || reference.samples.length > policy.maxSamples
-        || reference.samples.some(value => !Number.isFinite(value) || value < -1 || value > 1)) {
+      if (!policy || !audio || audio.sampleRate !== policy.sampleRate
+        || !Array.isArray(audio.samples) || audio.samples.length < policy.sampleRate / 5
+        || audio.samples.length > policy.maxSamples
+        || audio.samples.some(value => !Number.isFinite(value) || value < -1 || value > 1)) {
         throw new TtsError('reference_invalid');
       }
       if (voice.source.kind === 'temporary' && voice.source.consent !== true) throw new TtsError('consent_required');
-      ownedSpeaker = await observed('speaker_create', () => context.createSpeaker({
-        refAudio: reference.samples, refAudioSampleRate: reference.sampleRate, bake: false,
-      }));
+      reference = { samples: Float32Array.from(audio.samples), sampleRate: audio.sampleRate };
+    } else if (voice.kind === 'builtin' && getBundledVoiceInfo(voice.voice)) {
+      failureStage = 'builtin_voice_lookup';
+      const clip = await getBundledSyntheticVoice(voice.voice);
       check();
-      if (!Number.isSafeInteger(ownedSpeaker.id) || ownedSpeaker.id < 0 || ownedSpeaker.family !== profile.family) {
-        throw new TtsError('reference_invalid');
-      }
-      if (voice.bake !== 'lazy') {
-        await observed('speaker_bake', () => ownedSpeaker!.bake());
+      reference = { samples: clip.samples, sampleRate: clip.sampleRate };
+      if (profile.family === 'neutts') {
+        if (!phonemizer || !capabilities.usesRefText) throw new TtsError('prerequisite_missing');
+        reference.refText = await phonemizer(clip.transcript, profile.phonemizerLanguage!);
         check();
-        // rc.3 bake resolves even when native encoding failed; rows/baked are authoritative.
-        if (ownedSpeaker.baked !== true || ownedSpeaker.rows !== policy.rows) throw new TtsError('reference_invalid');
+        if (typeof reference.refText !== 'string' || !reference.refText.trim() || reference.refText.length > 4096) {
+          throw new TtsError('prerequisite_missing');
+        }
+      }
+    } else if (profile.codecVoice || voice.kind === 'builtin') {
+      failureStage = 'builtin_voice_lookup';
+      const name = profile.codecVoice ?? (voice.kind === 'builtin' ? voice.voice : undefined);
+      if (!name || !Array.isArray(capabilities.builtinVoices)
+        || !capabilities.builtinVoices.some(entry => entry.name === name)) throw new TtsError('voice_unavailable');
+      speaker = name;
+    } else if (capabilities.needsVoice) {
+      throw new TtsError('voice_unavailable');
+    }
+    if (reference) {
+      if (!capabilities.canSpeakerFromAudio) throw new TtsError('codec_incompatible');
+      const config = { refAudio: reference.samples, refAudioSampleRate: reference.sampleRate,
+        ...(reference.refText === undefined ? {} : { refText: reference.refText }) };
+      try {
+        check();
+        ownedSpeaker = await observed('speaker_create', () => context.createSpeaker(config));
+      } finally {
+        // The bridge has finished copying the reference. Keep no reusable JS audio here.
+        config.refAudio.fill(0);
+      }
+      check();
+      if (!ownedSpeaker || !Number.isSafeInteger(ownedSpeaker.id) || ownedSpeaker.id < 0
+        || ownedSpeaker.family !== profile.family || typeof ownedSpeaker.release !== 'function') {
+        throw new TtsError('reference_invalid');
       }
       speaker = ownedSpeaker;
     }
     check();
+    const speakerOption = speaker === undefined ? {} : { speaker };
     const format = async () => {
       failureStage = 'formatter';
       observe({ operation: 'formatter', phase: 'started' });
-      let response: Awaited<ReturnType<LlamaContext['getFormattedAudioCompletion']>> | undefined;
+      let formatted = false;
       try {
-        response = await context.getFormattedAudioCompletion({ prompt: options.text,
+        const result = await context.getFormattedAudioCompletion({ prompt: input,
           language: profile.phonemizerLanguage ?? profile.builtinLanguage ?? options.language,
-          ...(speaker === undefined ? {} : { speaker }), ...(phonemizer ? { phonemizer } : {}) });
-        return response;
+          ...speakerOption, ...(phonemizer ? { phonemizer } : {}) });
+        formatted = true;
+        return result;
       } catch (error) { observeFailure('formatter'); throw error; }
       finally {
-        const receipt = response as { speakerRows?: unknown; speakerBaked?: unknown } | undefined;
         observe({ operation: 'formatter', phase: 'settled',
-          ...(typeof receipt?.speakerRows === 'number' && Number.isSafeInteger(receipt.speakerRows)
-            && receipt.speakerRows >= 0 && receipt.speakerRows <= 1024 ? { speakerRows: receipt.speakerRows } : {}),
-          ...(typeof receipt?.speakerBaked === 'boolean' ? { speakerBaked: receipt.speakerBaked } : {}) });
+          ...(formatted && ownedSpeaker ? { speakerPassed: speakerOption.speaker === ownedSpeaker } : {}) });
       }
     };
     const formatted = await format();
     check();
-    if (ownedSpeaker) {
-      // The guarded bridge copies the native registry receipt after lazy autoBakeSpeaker.
-      // JS handle fields do not update when baking happens inside the formatter.
-      const receipt = formatted as typeof formatted & { speakerId?: unknown; speakerRows?: unknown; speakerBaked?: unknown };
-      if (receipt.speakerId !== ownedSpeaker.id || receipt.speakerBaked !== true
-        || receipt.speakerRows !== profile.reference!.rows) throw new TtsError('reference_invalid');
-    }
-    // A narrow runtime check admits the real Qwen flow omitted from rc.3's TS declaration.
-    const flow = String(formatted.flow) as TtsFlow;
-    if (!['tokens', 'continuous_embd', 'talker_embd'].includes(flow) || flow !== profile.flow
-      || typeof formatted.embedding !== 'boolean' || ((flow === 'continuous_embd' || flow === 'talker_embd') && !formatted.embedding)
-      || typeof formatted.prompt !== 'string' || (flow === 'talker_embd' ? formatted.prompt !== '' : !formatted.prompt)
-      || formatted.prompt.length > TTS_LIMITS.promptCharacters
-      || (formatted.grammar !== undefined && typeof formatted.grammar !== 'string')) throw new TtsError('codec_incompatible');
-    // Qwen's prefix is owned by native; tokenizing the empty returned prompt is meaningless.
-    // Bound payload text and reserve the fixed role/speaker prefix without manufacturing one.
+    const flow = profile.flow;
+    const completion = checkedCompletionParams(formatted, profile);
     failureStage = 'prompt_prepare';
-    const tokenized = await observed('prompt_prepare', () => context.tokenize(flow === 'talker_embd' ? options.text : formatted.prompt));
+    const tokenized = await observed('prompt_prepare', () => context.tokenize(completion.prompt));
     check();
     const promptTokens = getCompletionPromptTokenCount(context, tokenized);
+    // Include the codec voice prompt in the count. Qwen also expands its voice marker
+    // into control rows. A shorter allocation may never force a partial decode.
+    const room = profile.contextTokens - promptTokens - (multilingual ? 256 : flow === 'talker_embd' ? 32 : 0);
+    const generationSteps = Math.min(room, profile.generationSteps);
     if (promptTokens > (profile.maxPromptTokens ?? TTS_LIMITS.promptTokens)
-      || promptTokens + profile.generationSteps + (flow === 'talker_embd' ? 32 : 0) > profile.contextTokens) throw new TtsError('input_too_large');
+      || generationSteps < (profile.minimumGenerationRoom ?? profile.generationSteps)
+      || (completion.n_min_predict ?? 0) >= generationSteps) throw new TtsError('input_too_large');
     const sampleRate = await context.getAudioSampleRate();
     check();
     if (!Number.isSafeInteger(sampleRate) || sampleRate < 8000 || sampleRate > 192000 || sampleRate !== profile.sampleRate) throw new TtsError('codec_incompatible');
-    const params: CompletionParams = {
-      prompt: formatted.prompt, ...(formatted.grammar === undefined ? {} : { grammar: formatted.grammar }),
-      embedding: formatted.embedding, n_predict: profile.generationSteps, ...profile.sampling,
-      n_threads: 4, seed: 42, min_p: profile.family === 'outetts' ? 0.05 : 0, typical_p: 1, penalty_last_n: 64, penalty_freq: 0, penalty_present: 0,
+    const params: Parameters<LlamaContext['completion']>[0] = {
+      ...completion, ...speakerOption, n_predict: generationSteps, ...profile.sampling,
+      n_threads: 4, seed: 42, min_p: profile.family === 'outetts' || multilingual ? 0.05 : 0, typical_p: 1,
+      penalty_last_n: multilingual ? 1024 : 64, penalty_freq: 0, penalty_present: 0,
       mirostat: 0, mirostat_tau: 5, mirostat_eta: 0.1, xtc_probability: 0, xtc_threshold: 0.1,
       dry_multiplier: 0, dry_base: 1.75, dry_allowed_length: 2, dry_penalty_last_n: -1,
-      dry_sequence_breakers: [], top_n_sigma: -1, ignore_eos: false, logit_bias: [], stop: [], n_probs: 0,
+      dry_sequence_breakers: [], top_n_sigma: -1, ignore_eos: false, stop: [], n_probs: 0,
       chat_format: 0, chat_parser: '', generation_prompt: '', prefill_text: '', grammar_lazy: false,
       grammar_triggers: [], preserved_tokens: [], enable_thinking: false, reasoning_format: 'none',
       thinking_budget_tokens: -1, thinking_budget_message: '',
@@ -250,7 +293,8 @@ export async function synthesizeTtsOnContext(
       const termination = profile.family === 'neutts'
         ? sanitizeTtsTerminationDiagnostics((result as unknown as { tts_diagnostics?: unknown }).tts_diagnostics) : undefined;
       observe({ operation: 'completion', phase: 'settled', flow, termination,
-        elementCount: flow === 'continuous_embd' ? result.embeddings?.length : result.audio_tokens?.length,
+        ...(ownedSpeaker ? { speakerPassed: params.speaker === ownedSpeaker } : {}),
+        elementCount: flow === 'continuous_embd' ? result.audio_latents?.length : result.audio_tokens?.length,
         tokensPredicted: result.tokens_predicted, tokensEvaluated: result.tokens_evaluated,
         nativePrefillMs: boundedTtsLatencyMs(result.timings?.prompt_ms),
         nativeGenerationMs: boundedTtsLatencyMs(result.timings?.predicted_ms),
@@ -268,8 +312,8 @@ export async function synthesizeTtsOnContext(
     observe({ operation: 'decode', phase: 'started', flow, elementCount: payload.elements.length });
     let samples: number[];
     try {
-      samples = await (flow === 'continuous_embd' ? context.decodeAudioEmbeddings(payload.elements, payload.dimension!)
-        : context.decodeAudioTokens(payload.elements));
+      samples = await (flow === 'continuous_embd' ? context.decodeAudioLatents(Float32Array.from(payload.elements))
+        : context.decodeAudioTokens(Int32Array.from(payload.elements)));
     } catch (error) {
       observeFailure('decode');
       observe({ operation: 'decode', phase: 'settled', flow });

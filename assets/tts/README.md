@@ -1,10 +1,27 @@
-# Synthetic Neu reference source
+# Synthetic voices
 
-`pocket-synthetic-en-v1.source.wav` is an original synthetic, speakerless OuteTTS output, with no imported human reference or upstream Neu voice sample. Its eight-word transcript is **The quiet river flows beside the old bridge.** The generated JSON contains 166 reference codes and the plain transcript. Production synthesis phonemizes that transcript and each requested target independently; it does not use stored target phonemes.
+## Russian voice
 
-The source WAV and generated JSON are provided under the project's [MIT license](../../LICENSE), preserving its copyright and permission notice. The generator is also MIT-licensed. Model weights, the encoder, and the GPL-enabled native phonemizer retain their separate license scopes; see [provenance](pocket-synthetic-en-v1.provenance.json) and [distribution requirements](../../DISTRIBUTION.md). The WAV is regeneration source only: application code does not import it or bundle it as a runtime asset.
+`pocket-synthetic-ru-v1.source.wav` is a local eSpeak NG rendering of **Тихий ветер качает деревья. Вдали за рекой зажигаются огни.**
+It uses the Russian formant voice without a human reference. The [provenance record](pocket-synthetic-ru-v1.provenance.json)
+identifies the text, settings, resampling and checksums.
 
-## Exact inputs
+Chatterbox Multilingual uses this clip to create a fresh local speaker for each request.
+The app verifies its exact size, rate and SHA-256 before use. It passes only the audio
+to the codec. The 16 kHz source and 24 kHz synthesized output have different sample rates.
+The app clears the input buffer after creating the speaker and releases the handle after use.
+
+## English voice
+
+`pocket-synthetic-en-v1.source.wav` is an original synthetic OuteTTS output generated without a human reference or an upstream Neu voice sample. Its transcript is **The quiet river flows beside the old bridge.**
+
+Pocket AI bundles the WAV and checks its format and SHA-256 before use. NeuTTS Nano and the built-in option for Qwen3-TTS Base create a fresh local speaker from the clip for each request. NeuTTS phonemizes the reference transcript and the requested text independently. Qwen3-TTS uses the audio alone. The runtime releases the speaker after synthesis.
+
+The WAV, the historical JSON reference and its generator are provided under the project's [MIT license](../../LICENSE), preserving its copyright and permission notice. Model weights, the encoder and the GPL-enabled native phonemizer retain their separate license scopes. See [provenance](pocket-synthetic-en-v1.provenance.json) and [distribution requirements](../../DISTRIBUTION.md).
+
+The steps below reproduce the historical JSON with 166 reference codes. The current app reads the WAV directly.
+
+### Exact inputs
 
 - Source WAV: 158,748 bytes, mono PCM16, 24 kHz, 79,352 samples; SHA-256 `7a6668e6184eba856b5f324f5388cdf03e9fd76cd9d7b06b27948da98ea8aa70`.
 - Encoder: [distill_neucodec_encoder.onnx](https://huggingface.co/KevinAHM/distill-neucodec-onnx/resolve/2cd5cf022b7a1e689e561f0492787768cfe8395d/onnx/distill_neucodec_encoder.onnx), 276,970,840 bytes; SHA-256 `04af54f6af51a7573a8bbcfd691b4f2c68b6dbd03aef72b983cbb4e5140c3a23`.
@@ -12,7 +29,7 @@ The source WAV and generated JSON are provided under the project's [MIT license]
 
 Both encoder files must retain those names in the same directory. The generator makes no network requests and verifies their exact sizes and hashes. Download them separately from the pinned revision above. They are not included in this repository.
 
-## Reproduction
+### Reproduction
 
 Run from the repository root with Windows x86-64 **CPython 3.12.10**. Create a separate environment and install the six exact packages from `scripts/neu-synthetic-reference-requirements-windows-cp312.txt` using pip's hash enforcement. That file audits Windows CPython 3.12 wheels only; other platforms require their own wheel/hash audit. It does not authorize floating versions or replacement model files.
 

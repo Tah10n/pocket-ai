@@ -1,6 +1,6 @@
 const { createTtsPublicSnapshotReader, getTtsControlTap, runTtsPublicControls } = require('../../scripts/lib/tts-public-controls');
 const { parseUiSnapshot, findResourceIdInSnapshot, findResourceIdClearOfOverlays,
-  scrollTtsPublicControlsIntoView } = require('../../scripts/android-scenarios');
+  readTtsPublicSnapshot, scrollTtsPublicControlsIntoView } = require('../../scripts/android-scenarios');
 
 function createNativeUi({ nonIdle = false, initialPhase = 'playing', initialPosition = 0.4,
   pauseFails = false, progressFails = false, resumeFails = false, stopFails = false, screenshotFails = false,
@@ -18,12 +18,13 @@ function createNativeUi({ nonIdle = false, initialPhase = 'playing', initialPosi
     }
   };
   const controls = () => {
-    const first = phase === 'playing' ? 'tts-pause' : 'tts-play';
-    const width = russianWidths && first === 'tts-play' ? 260 : 100;
+    const first = phase === 'playing' ? 'tts-pause' : phase === 'stopped' ? 'tts-replay' : 'tts-play';
+    const width = russianWidths && first !== 'tts-pause' ? 260 : 100;
     const node = (left, right) => ({ enabled: true, clickable: true,
       bounds: { left, top: 600, right, bottom: 660 } });
+    if (phase === 'stopped' || phase === 'ready') return { [first]: node(20, 20 + width) };
     return { [first]: node(20, 20 + width), 'tts-replay': node(28 + width, 178 + width),
-      'tts-stop': node(186 + width, 286 + width) };
+      'tts-stop': { enabled: true, clickable: true, bounds: { left: 20, right: 1060, top: 1020, bottom: 1080 } } };
   };
   const readSnapshot = jest.fn(async () => {
     events.push(['snapshot', phase]);
@@ -41,7 +42,7 @@ function createNativeUi({ nonIdle = false, initialPhase = 'playing', initialPosi
     events.push(['tap', sourceId, rendered, { ...point }]);
     if (rendered !== sourceId) throw new Error('Cached point missed the actual native control.');
     if (sourceId === 'tts-pause') { if (!pauseFails) phase = 'paused'; }
-    else if (sourceId === 'tts-stop') { if (!stopFails) phase = 'stopped'; }
+    else if (sourceId === 'tts-stop') { if (!stopFails) { phase = 'stopped'; position = 0; } }
     else {
       if (sourceId === 'tts-replay') position = 0;
       phase = 'playing';
@@ -60,6 +61,15 @@ function createNativeUi({ nonIdle = false, initialPhase = 'playing', initialPosi
 }
 
 describe('ordinary TTS native control observation', () => {
+  it.each(['paused', 'stopped'])('uses already visible %s controls without unnecessary hierarchy reads', async initialPhase => {
+    const { options } = createNativeUi({ initialPhase });
+    const bringControlsIntoView = jest.fn();
+    const read = createTtsPublicSnapshotReader({ readSnapshot: options.readSnapshot, bringControlsIntoView });
+    expect((await read()).state.phase).toBe(initialPhase);
+    expect(bringControlsIntoView).not.toHaveBeenCalled();
+    expect(options.readSnapshot).toHaveBeenCalledTimes(1);
+  });
+
   it('waits for EOF when playing controls are offscreen, scrolls only static states, and then uses fresh visible bounds', async () => {
     let visible = false;
     const ui = createNativeUi({ mutateSnapshot: snapshot => {
@@ -95,8 +105,9 @@ describe('ordinary TTS native control observation', () => {
   });
 
   it.each(['paused', 'stopped'])('discards pre-scroll coordinates and reads fresh native controls for %s', async phase => {
-    const initial = { state: { phase, sampleCount: 192000 }, controls: { 'tts-play': { bounds: { top: 2200 } } } };
-    const fresh = { state: { phase, sampleCount: 192000 }, controls: { 'tts-play': { bounds: { top: 600 } } } };
+    const id = phase === 'paused' ? 'tts-play' : 'tts-replay';
+    const initial = { state: { phase, sampleCount: 192000 }, controls: { [id]: { bounds: { top: 2200 } } } };
+    const fresh = { state: { phase, sampleCount: 192000 }, controls: { [id]: { bounds: { top: 600 } } } };
     const readSnapshot = jest.fn().mockResolvedValueOnce(initial).mockResolvedValueOnce(fresh);
     const bringControlsIntoView = jest.fn();
     const read = createTtsPublicSnapshotReader({ readSnapshot, bringControlsIntoView });
@@ -192,18 +203,26 @@ describe('ordinary TTS native control observation', () => {
   });
 
   it.each([
-    snapshot => { snapshot.controls['tts-play'].enabled = false; },
-    snapshot => { snapshot.controls['tts-play'].clickable = false; },
-    snapshot => { snapshot.controls['tts-play'].bounds.right = 20; },
-    snapshot => { snapshot.controls['tts-play'].bounds.top = -1; },
-    snapshot => { snapshot.controls['tts-play'].bounds.bottom = 1930; },
-    snapshot => { snapshot.controls['tts-play'].bounds.left = Number.NaN; },
+    snapshot => { snapshot.controls['tts-replay'].enabled = false; },
+    snapshot => { snapshot.controls['tts-replay'].clickable = false; },
+    snapshot => { snapshot.controls['tts-replay'].bounds.right = 20; },
+    snapshot => { snapshot.controls['tts-replay'].bounds.top = -1; },
+    snapshot => { snapshot.controls['tts-replay'].bounds.bottom = 1930; },
+    snapshot => { snapshot.controls['tts-replay'].bounds.left = Number.NaN; },
     snapshot => { snapshot.viewport = null; },
     snapshot => { delete snapshot.controls['tts-replay']; },
   ])('rejects unavailable, malformed, or off-screen cached controls before native taps: %#', async mutate => {
     const ui = createNativeUi({ initialPhase: 'stopped', mutateSnapshot: snapshot => { mutate(snapshot); return snapshot; } });
     await expect(runTtsPublicControls(ui.options)).rejects.toThrow(/cached bounds/);
     expect(ui.options.tap).not.toHaveBeenCalled();
+  });
+
+  it('does not count natural EOF as an observed manual Stop', async () => {
+    const ui = createNativeUi({ mutateSnapshot: snapshot => {
+      if (snapshot.state.phase === 'stopped') snapshot.state.position = snapshot.state.duration;
+      return snapshot;
+    } });
+    await expect(runTtsPublicControls(ui.options)).rejects.toThrow(/did not settle/);
   });
 
   it('rejects replaced clip metadata after Pause rather than accepting progress from another clip', async () => {
@@ -242,24 +261,54 @@ describe('ordinary TTS native control observation', () => {
   });
 });
 
-function modalSnapshot(state, { visible = true, sheet = '[0,450][1080,1100]',
+function modalSnapshot(state, { visible = true, sheet = '[0,450][1080,1100]', footer = '[20,1020][1060,1080]',
   scroll = '[0,500][1080,1000]', extraScroll = '', controlTop = 600 } = {}) {
   const marker = JSON.stringify(state).replace(/"/gu, '&quot;');
   const top = visible ? controlTop : 2600;
-  const firstControl = state.phase === 'playing' ? 'tts-pause' : 'tts-play';
+  const firstControl = state.phase === 'playing' ? 'tts-pause' : state.phase === 'stopped' ? 'tts-replay' : 'tts-play';
+  const active = state.phase === 'playing' || state.phase === 'paused';
   return parseUiSnapshot(`<hierarchy><node bounds="[0,0][1080,2400]" />
     <node resource-id="tts-preview-sheet" bounds="${sheet}" />
     <node resource-id="chat-qa-tts-playback-state" content-desc="${marker}" bounds="[0,451][1,452]" />
     <node class="android.widget.ScrollView" bounds="${scroll}" />${extraScroll}
     <node resource-id="${firstControl}" bounds="[20,${top}][120,${top + 60}]" clickable="true" />
-    <node resource-id="tts-replay" bounds="[128,${top}][278,${top + 60}]" clickable="true" />
-    <node resource-id="tts-stop" bounds="[286,${top}][386,${top + 60}]" clickable="true" />
+    ${active ? `<node resource-id="tts-replay" bounds="[128,${top}][278,${top + 60}]" clickable="true" />
+    <node resource-id="tts-stop" bounds="${footer}" clickable="true" />` : ''}
   </hierarchy>`);
 }
 
 const staticClip = { phase: 'stopped', position: 8, duration: 8, sampleRate: 24000, sampleCount: 192000 };
 
 describe('public TTS observer with actual Modal scroll integration', () => {
+  it('uses the tagged body when Android reports a generic view and ignores buttons behind the footer', () => {
+    const tagged = top => parseUiSnapshot(modalSnapshot(staticClip, { controlTop: top }).xml.replace(
+      'class="android.widget.ScrollView"', 'resource-id="tts-preview-scroll" class="android.view.ViewGroup"',
+    ));
+    expect(readTtsPublicSnapshot(tagged(600)).controls['tts-replay']).toBeTruthy();
+    expect(readTtsPublicSnapshot(tagged(970)).controls['tts-replay']).toBeUndefined();
+  });
+
+  it.each([['ready', 'tts-play'], ['stopped', 'tts-replay']])('observes the single %s control without a review-only preview or Stop', async (phase, id) => {
+    const snapshot = modalSnapshot({ ...staticClip, phase });
+    expect(Object.keys(readTtsPublicSnapshot(snapshot).controls)).toEqual([id]);
+    const swipe = jest.fn();
+    await expect(scrollTtsPublicControlsIntoView({ serial: 'device' }, {
+      adbPath: 'unused', createSnapshot: () => snapshot, swipe,
+    })).resolves.toBe(snapshot);
+    expect(swipe).not.toHaveBeenCalled();
+  });
+
+  it.each(['[20,600][1060,660]', '[20,1020][1060,1140]', '[0,0][0,0]'])(
+    'rejects an obscured or missing paused footer %s without swiping', async footer => {
+      const snapshot = modalSnapshot({ ...staticClip, phase: 'paused' }, { footer });
+      const swipe = jest.fn();
+      await expect(scrollTtsPublicControlsIntoView({ serial: 'device' }, {
+        adbPath: 'unused', createSnapshot: () => snapshot, swipe,
+      })).rejects.toThrow(/cached bounds/);
+      expect(swipe).not.toHaveBeenCalled();
+    },
+  );
+
   it('recovers missed EOF through observed Modal gestures, then verifies native Pause/Play/Stop/Replay using fresh controls', async () => {
     let visible = false;
     const ui = createNativeUi({ mutateSnapshot: snapshot => {
@@ -285,12 +334,7 @@ describe('public TTS observer with actual Modal scroll integration', () => {
       ui.events.push(['modal-swipe', ui.phase()]);
       visible = true;
     });
-    const readSnapshot = async () => {
-      const snapshot = await createSnapshot();
-      const state = JSON.parse(findResourceIdInSnapshot(snapshot, 'chat-qa-tts-playback-state').contentDesc);
-      return { state, viewport: snapshot.viewportBounds, controls: Object.fromEntries(
-        ['tts-play', 'tts-pause', 'tts-replay', 'tts-stop'].map(id => [id, findResourceIdInSnapshot(snapshot, id)])) };
-    };
+    const readSnapshot = async () => readTtsPublicSnapshot(await createSnapshot());
     ui.options.readSnapshot = createTtsPublicSnapshotReader({ readSnapshot,
       bringControlsIntoView: () => scrollTtsPublicControlsIntoView({ serial: 'observed-device' }, {
         adbPath: 'unused-adb', createSnapshot, swipe, now: ui.options.now,
@@ -308,8 +352,9 @@ describe('public TTS observer with actual Modal scroll integration', () => {
   });
 
   it('accepts controls wholly inside the observed Modal viewport without applying the screen bottom-tab overlay', async () => {
-    const snapshot = modalSnapshot(staticClip, { sheet: '[0,1800][1080,2400]',
-      scroll: '[0,1900][1080,2340]', controlTop: 2240 });
+    const snapshot = modalSnapshot({ ...staticClip, phase: 'paused' }, { sheet: '[0,1800][1080,2400]',
+      scroll: '[0,1900][1080,2320]', footer: '[20,2330][1060,2390]', controlTop: 2240 });
+    expect(findResourceIdInSnapshot(snapshot, 'tts-stop')).toBeTruthy();
     expect(findResourceIdClearOfOverlays(snapshot, 'tts-stop')).toBeNull();
     const createSnapshot = jest.fn(() => snapshot);
     const swipe = jest.fn();

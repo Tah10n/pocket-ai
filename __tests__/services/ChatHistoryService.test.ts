@@ -1,6 +1,10 @@
 import { clearChatHistory } from '../../src/services/ChatHistoryService';
 
 const mockStop = jest.fn();
+const mockClearSession = jest.fn();
+jest.mock('../../src/services/LLMEngineService', () => ({
+  llmEngineService: { clearLiveChatSession: () => mockClearSession() },
+}));
 const mockClearThreads = jest.fn();
 const mockClearDocuments = jest.fn();
 const mockClearIndexes = jest.fn();
@@ -41,6 +45,7 @@ describe('ChatHistoryService drain boundary', () => {
     expect(mockClearIndexes).not.toHaveBeenCalled();
     drain.resolve('timed_out');
     await expect(clearing).rejects.toMatchObject({ code: 'chat_history_busy' });
+    expect(mockClearSession).not.toHaveBeenCalled();
     expect(mockThreads).toHaveProperty('thread');
     expect(mockClearThreads).not.toHaveBeenCalled();
     expect(mockClearDocuments).not.toHaveBeenCalled();
@@ -48,6 +53,24 @@ describe('ChatHistoryService drain boundary', () => {
     expect(mockDismiss).not.toHaveBeenCalled();
     expect(mockMark).toHaveBeenCalledWith('chat.history.clear', expect.objectContaining({ clearHistoryOutcome: 'failure' }));
   });
+  it('waits for the owner to clear the live sequence before erasing history', async () => {
+    const clear = deferred<void>();
+    mockClearSession.mockReturnValueOnce(clear.promise);
+    const clearing = clearChatHistory();
+    await Promise.resolve();
+    expect(mockClearSession).toHaveBeenCalledTimes(1);
+    expect(mockClearThreads).not.toHaveBeenCalled();
+    clear.resolve(undefined);
+    await expect(clearing).resolves.toBe(3);
+  });
+
+  it('preserves history when the native cache is still in use', async () => {
+    mockClearSession.mockRejectedValueOnce(new Error('busy'));
+    await expect(clearChatHistory()).rejects.toThrow('busy');
+    expect(mockClearThreads).not.toHaveBeenCalled();
+    expect(mockClearDocuments).not.toHaveBeenCalled();
+  });
+
   it('allows an explicit retry after the work really drains', async () => {
     mockStop.mockResolvedValueOnce('timed_out').mockResolvedValueOnce('drained');
     await expect(clearChatHistory()).rejects.toMatchObject({ code: 'chat_history_busy' });

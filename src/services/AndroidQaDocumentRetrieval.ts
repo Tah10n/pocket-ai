@@ -1,4 +1,5 @@
 import * as FileSystem from 'expo-file-system/legacy';
+import llamaPackageJson from 'llama.rn/package.json';
 import fixture from '../../docs/validation/llama-rn-stage5/retrieval-fixtures.json';
 import loraFixture from '../../docs/validation/llama-rn-stage3/lora-fixture.json';
 import { useChatStore, flushPendingChatPersistenceWrites } from '../store/chatStore';
@@ -100,7 +101,7 @@ type Checkpoint = { version: 1; stage: 'indexed' | 'deleted'; threadId: string; 
 const CHECKPOINT_KEY = 'android-qa-document-retrieval-v1';
 const TITLE = 'Android document retrieval QA';
 const initial = (): AndroidQaDocumentRetrievalEvidence => ({ schemaVersion: 1, fixtureId: fixture.fixtureId,
-  runtimeVersion: fixture.runtimeVersion, backend: 'cpu', embeddingSha256: fixture.models[0].sha256,
+  runtimeVersion: llamaPackageJson.version, backend: 'cpu', embeddingSha256: fixture.models[0].sha256,
   rerankerSha256: fixture.models[1].sha256, status: 'idle', phase: 'idle', requiresForceStop: false, steps: [], cases: [] });
 let evidence = initial(); let active: Promise<void> | null = null;
 const listeners = new Set<() => void>();

@@ -227,6 +227,8 @@ export interface ModelArtifactMetadata {
 export interface ModelMetadata {
   roleEvidence?: ModelRoleEvidence[];
   roleValidation?: ModelRoleValidation[];
+  /** File-scoped text generation restriction. Runtime observations stay in the local registry. */
+  decisionOnly?: { source: 'gguf' | 'runtime'; fileIdentity: string; runtimeVersion: string };
   id: string;
   name: string;
   author: string;
@@ -383,6 +385,7 @@ export interface EngineDiagnostics {
     nProbs: number;
     prefill: boolean;
     hasPrefillText: boolean;
+    reusedPromptTokens?: number;
     probabilities?: { retainedTokens: number; truncated: boolean };
     timings?: Omit<InferenceCompletionTelemetry, 'mtp'>;
   };
@@ -433,6 +436,10 @@ export interface EngineDiagnostics {
 }
 
 export interface EngineState {
+  /** A refused load leaves the engine idle. The draft can still retry its own model. */
+  blockedLoadModelId?: string;
+  /** Original chat owner during autotune. Null means no owner, undefined means no reservation. */
+  autotuneOwnerModelId?: string | null;
   auxiliaryOperation?: boolean;
   auxiliaryRestoreError?: string;
   status: EngineStatus;

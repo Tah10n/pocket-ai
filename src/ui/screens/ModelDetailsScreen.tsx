@@ -60,7 +60,7 @@ import { ModelResourcesSection } from '@/components/model-details/ModelResources
 
 export function ModelDetailsScreen() {
   const router = useRouter();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const params = useLocalSearchParams<{ modelId?: string; variantId?: string; catalog?: string }>();
   const modelId = typeof params.modelId === 'string' ? params.modelId : '';
   const variantId = typeof params.variantId === 'string' ? params.variantId : undefined;
@@ -171,6 +171,7 @@ export function ModelDetailsScreen() {
     fileSize,
     detailsDisplaySize,
     t('models.sizeUnknown'),
+    i18n?.language,
   );
   const variantSelectorValue = detailsQuantizationLabel
     ? `${detailsQuantizationLabel} - ${fileLabel}`
@@ -441,6 +442,7 @@ export function ModelDetailsScreen() {
                           {speculativeDraftArtifact.remoteFileName} · {formatModelFileSize(
                             speculativeDraftArtifact.sizeBytes,
                             t('models.sizeUnknown'),
+                            i18n?.language,
                           )}
                         </Text>
                       ) : null}

@@ -1,3 +1,4 @@
+const { VERSION } = require('../../patches/llama-rn-0.13.0');
 const fixture = require('../../docs/validation/llama-rn-stage5/retrieval-fixtures.json');
 const STEP_IDS = ['four_indexes', 'fifth_new_chat', 'fifth_existing_chat', 'stop', 'after_stop', 'cold_retention', 'next_query', 'cleanup'];
 const NUMBERS = ['documentEmbeddings', 'queryEmbeddings', 'rerankCalls', 'nativeStarted', 'nativeSettled', 'restored',
@@ -40,7 +41,7 @@ function sanitizeTurnProgress(input) {
 function sanitizeDocumentIndexPublicationEvidence(input) {
   return { schemaVersion: input?.schemaVersion === 1 ? 1 : null,
     fixtureId: input?.fixtureId === fixture.fixtureId ? fixture.fixtureId : null,
-    runtimeVersion: input?.runtimeVersion === fixture.runtimeVersion ? fixture.runtimeVersion : null,
+    runtimeVersion: input?.runtimeVersion === VERSION ? VERSION : null,
     backend: input?.backend === 'cpu' ? 'cpu' : null,
     status: ['idle', 'running', 'ready_for_cold_reopen', 'passed', 'failed'].includes(input?.status) ? input.status : 'unknown',
     phase: [...STEP_IDS, 'idle', 'preconditions', 'complete'].includes(input?.phase) ? input.phase : 'unknown',
@@ -61,7 +62,7 @@ function validateDocumentIndexPublicationEvidence(input, options = {}) {
   const evidence = sanitizeDocumentIndexPublicationEvidence(input);
   const check = (value, message) => { if (!value) throw new Error(message); };
   const required = options.readyForColdReopen ? STEP_IDS.slice(0, 5) : STEP_IDS;
-  check(evidence.schemaVersion === 1 && evidence.fixtureId === fixture.fixtureId && evidence.runtimeVersion === fixture.runtimeVersion
+  check(evidence.schemaVersion === 1 && evidence.fixtureId === fixture.fixtureId && evidence.runtimeVersion === VERSION
     && evidence.backend === 'cpu' && !evidence.failureCode && evidence.requiresForceStop === false
     && evidence.status === (options.readyForColdReopen ? 'ready_for_cold_reopen' : 'passed')
     && evidence.phase === (options.readyForColdReopen ? 'cold_retention' : 'complete'), 'Publication QA has incomplete identity or terminal status.');

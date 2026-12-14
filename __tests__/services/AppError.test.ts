@@ -14,6 +14,19 @@ import {
 } from '../../src/services/AppError';
 
 describe('AppError', () => {
+  it.each(['en', 'ru'] as const)('preserves document format errors separately from changed attachments in %s', async language => {
+    const translator = createInstance();
+    await translator.init({ lng: language, resources: { en: { translation: en }, ru: { translation: ru } }, initAsync: false });
+    const t = translator.t.bind(translator);
+    const { errors } = { en, ru }[language].common;
+    const error = new AppError('chat_attachment_document_corrupt', 'PRIVATE_PARSER_ERROR');
+    const message = getErrorMessage(error, t);
+    expect(message).toBe(errors.chatAttachmentDocumentCorrupt);
+    expect(message).not.toBe(errors.chatAttachmentCorrupt);
+    expect(getErrorMessage(new AppError('chat_attachment_corrupt'), t)).toBe(errors.chatAttachmentCorrupt);
+    expect(getPrivacySafeErrorLogDetails(error)).toEqual({ errorName: 'AppError', errorCode: error.code });
+  });
+
   it.each(['en', 'ru'] as const)('distinguishes decoder memory refusal from model load failure in %s', async language => {
     const translator = createInstance();
     await translator.init({ lng: language, resources: { en: { translation: en }, ru: { translation: ru } }, initAsync: false });

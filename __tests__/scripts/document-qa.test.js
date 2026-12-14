@@ -30,6 +30,7 @@ const {
   readAndroidProcessRssBytes,
   resolveDocumentQaDeleteConfirmation,
   resolveDocumentQaDeleteTarget,
+  resolveDocumentQaErrorConfirmation,
   resolveDocumentQaPickerSearchToken,
   restoreDocumentQaAppForCleanup,
   selectScenarios,
@@ -446,6 +447,47 @@ describe('document Android scenario packs', () => {
     expect(commands.slice(-3)).toEqual([
       ['shell', 'rm', '-f', first], ['shell', 'rm', '-f', second], ['shell', 'rmdir', folder],
     ]);
+  });
+
+  describe('document error alerts', () => {
+    const en = require('../../src/i18n/locales/en.json');
+    const ru = require('../../src/i18n/locales/ru.json');
+    const dialog = (locale, reason, button = 'OK') => {
+      const body = locale.chat.attachments.documentPartialFailure + '&#10;&#10;sample.docx: ' + reason;
+      return '<node bounds="[0,0][1080,2400]" />'
+        + '<node package="com.github.tah10n.pocketai" resource-id="android:id/message" text="' + body
+        + '" bounds="[45,400][625,670]" />'
+        + '<node package="com.github.tah10n.pocketai" resource-id="android:id/button1" text="' + button
+        + '" clickable="true" enabled="true" bounds="[478,700][600,810]" />';
+    };
+
+    it.each([
+      ['corrupt_document', 'chatAttachmentDocumentCorrupt'],
+      ['encrypted_document', 'chatAttachmentDocumentEncrypted'],
+      ['resource_limit', 'chatAttachmentDocumentResourceLimit'],
+    ])('matches the current English and Russian alerts for %s', (code, key) => {
+      for (const locale of [en, ru]) {
+        const snapshot = parseUiSnapshot(dialog(locale, locale.common.errors[key]));
+        expect(resolveDocumentQaErrorConfirmation(snapshot, code)?.text).toBe('OK');
+        expect(resolveDocumentQaErrorConfirmation(snapshot, 'unknown')).toBeNull();
+      }
+    });
+
+    it('rejects stale errors, mixed translations, chat text and unrelated buttons', () => {
+      const reason = ru.common.errors.chatAttachmentDocumentCorrupt;
+      for (const xml of [
+        dialog(ru, ru.common.errors.chatAttachmentCorrupt),
+        dialog(ru, ru.common.errors.chatAttachmentDocumentEncrypted),
+        dialog(en, reason),
+        dialog(ru, reason).replace('android:id/message', 'chat-message'),
+        dialog(ru, reason).replace('com.github.tah10n.pocketai', 'other.package'),
+        dialog(ru, reason).replace('enabled="true"', 'enabled="false"'),
+        dialog(ru, reason).replace('[478,700][600,810]', '[478,2500][600,2610]'),
+        dialog(ru, reason, 'Удалить'),
+      ]) {
+        expect(resolveDocumentQaErrorConfirmation(parseUiSnapshot(xml), 'corrupt_document')).toBeNull();
+      }
+    });
   });
 
   describe('cleanup of a document test chat', () => {

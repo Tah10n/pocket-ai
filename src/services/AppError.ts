@@ -56,6 +56,7 @@ export type AppErrorCode =
   | 'chat_attachment_not_ready'
   | 'chat_attachment_unsupported_type'
   | 'chat_attachment_corrupt'
+  | 'chat_attachment_document_corrupt'
   | 'chat_attachment_parse_failed'
   | 'chat_attachment_too_large_for_context'
   | 'chat_attachment_document_encrypted'
@@ -115,6 +116,7 @@ const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
   chat_attachment_not_ready: 'common.errors.chatAttachmentNotReady',
   chat_attachment_unsupported_type: 'common.errors.chatAttachmentUnsupportedType',
   chat_attachment_corrupt: 'common.errors.chatAttachmentCorrupt',
+  chat_attachment_document_corrupt: 'common.errors.chatAttachmentDocumentCorrupt',
   chat_attachment_parse_failed: 'common.errors.chatAttachmentParseFailed',
   chat_attachment_too_large_for_context: 'common.errors.chatAttachmentTooLargeForContext',
   chat_attachment_document_encrypted: 'common.errors.chatAttachmentDocumentEncrypted',
@@ -223,6 +225,7 @@ const SAFE_APP_ERROR_CODES: ReadonlySet<string> = new Set<AppErrorCode>([
   'chat_attachment_not_ready',
   'chat_attachment_unsupported_type',
   'chat_attachment_corrupt',
+  'chat_attachment_document_corrupt',
   'chat_attachment_parse_failed',
   'chat_attachment_too_large_for_context',
   'chat_attachment_document_encrypted',

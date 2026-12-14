@@ -316,6 +316,7 @@
       "chatAttachmentNotReady": "Дождитесь подготовки или удалите вложения с ошибкой перед отправкой.",
       "chatAttachmentUnsupportedType": "Этот формат файла не поддерживается.",
       "chatAttachmentCorrupt": "Файл изменён или повреждён. Прикрепите его заново.",
+      "chatAttachmentDocumentCorrupt": "Документ повреждён или его содержимое не соответствует расширению. Проверьте формат или выберите другую копию.",
       "chatAttachmentParseFailed": "Не удалось обработать документ на этом устройстве.",
       "chatAttachmentTooLargeForContext": "Документ слишком большой для доступного контекста чата.",
       "chatAttachmentDocumentEncrypted": "Документы, защищённые паролем, нельзя обработать.",

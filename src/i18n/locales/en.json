@@ -316,6 +316,7 @@
       "chatAttachmentNotReady": "Finish preparing or remove failed attachments before sending.",
       "chatAttachmentUnsupportedType": "This file format is not supported.",
       "chatAttachmentCorrupt": "This file has changed or is damaged. Attach it again.",
+      "chatAttachmentDocumentCorrupt": "This document is damaged or does not match its file type. Check the format or choose another copy.",
       "chatAttachmentParseFailed": "The document could not be processed on this device.",
       "chatAttachmentTooLargeForContext": "The document is too large for the available chat context.",
       "chatAttachmentDocumentEncrypted": "Password-protected documents cannot be processed.",

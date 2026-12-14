@@ -270,19 +270,10 @@ const DOCUMENT_PICKER_SEARCH_LABELS = ["Search", "Поиск"];
 const DOCUMENT_PICKER_CONFIRM_LABELS = ["Open", "Открыть", "Select", "Выбрать"];
 const DOCUMENT_PICKER_SHOW_ROOTS_LABELS = ["Show roots", "Показать корни"];
 const DOCUMENT_PICKER_DOWNLOAD_LABELS = ["Download", "Downloads", "Загрузки"];
-const DOCUMENT_ERROR_LABELS_BY_CODE = {
-  corrupt_document: [
-    "This document is damaged or does not match its file type.",
-    "Документ повреждён или не соответствует своему типу файла.",
-  ],
-  encrypted_document: [
-    "Password-protected documents cannot be processed.",
-    "Документы, защищённые паролем, нельзя обработать.",
-  ],
-  resource_limit: [
-    "The document is too complex to process safely on this device.",
-    "Документ слишком сложный для безопасной обработки на этом устройстве.",
-  ],
+const DOCUMENT_ERROR_KEYS = {
+  corrupt_document: "chatAttachmentDocumentCorrupt",
+  encrypted_document: "chatAttachmentDocumentEncrypted",
+  resource_limit: "chatAttachmentDocumentResourceLimit",
 };
 const MODELS_FILTER_TOGGLE_RESOURCE_ID = "models-filter-toggle";
 const MODELS_FILTER_PANEL_RESOURCE_ID = "models-filter-panel";
@@ -5129,23 +5120,25 @@ async function runDocumentErrorIteration(ctx, session, { promptSentinel }) {
     throw new Error("Document error scenario must route exactly one expected error code.");
   }
   const expectedErrorCode = expectedCodes[0];
-  const expectedLabels = DOCUMENT_ERROR_LABELS_BY_CODE[expectedErrorCode];
-  if (!expectedLabels) {
+  if (!Object.hasOwn(DOCUMENT_ERROR_KEYS, expectedErrorCode)) {
     throw new Error("Document error scenario has no privacy-safe UI assertion.");
   }
+  const adbPath = resolveAdbPath();
   const measured = await measureAndroidDocumentOperation(ctx, async () => {
     await sendDocumentPromptImmediately(ctx, promptSentinel, session.promptControls);
-    await waitForAnyNode(resolveAdbPath(), ctx.serial, expectedLabels, {
-      timeoutMs: 30_000,
-      createSnapshot: createDocumentUiSnapshot,
-      visibleOnly: true,
-      matchMode: "fragment",
-    });
+    const { match } = await waitForSnapshotMatch(
+      adbPath, ctx.serial, { timeoutMs: 30_000, createSnapshot: createDocumentUiSnapshot },
+      (snapshot) => resolveDocumentQaErrorConfirmation(snapshot, expectedErrorCode)
+    );
+    if (!match) throw new Error("The expected document failure dialog did not appear.");
     return expectedErrorCode;
   });
-  await dismissDocumentErrorDialogIfPresent(ctx);
+  const confirm = resolveDocumentQaErrorConfirmation(
+    createDocumentUiSnapshot(adbPath, ctx.serial), expectedErrorCode
+  );
+  tapRequiredNode(adbPath, ctx.serial, confirm, "document error confirmation");
   await waitForResourceId(
-    resolveAdbPath(),
+    adbPath,
     ctx.serial,
     `chat-qa-document-draft-count-${session.fixtures.length}`,
     { timeoutMs: 10_000, visibleOnly: true }
@@ -5330,17 +5323,24 @@ function findSettledDocumentCancellationSendAction(snapshot) {
   return sendRestored && inputRestored?.enabled && !busy ? sendRestored : null;
 }
 
-async function dismissDocumentErrorDialogIfPresent(ctx) {
-  const adbPath = resolveAdbPath();
-  const button = findResourceIdInSnapshot(
-    createUiSnapshot(adbPath, ctx.serial),
-    ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID,
-    { visibleOnly: true }
-  );
-  if (button) {
-    tapRequiredNode(adbPath, ctx.serial, button, "document error confirmation");
-    await delay(250);
+function resolveDocumentQaErrorConfirmation(snapshot, code) {
+  if (!Object.hasOwn(DOCUMENT_ERROR_KEYS, code)) return null;
+  const visible = { visibleOnly: true };
+  const message = findResourceIdInSnapshot(snapshot, "android:id/message", visible);
+  const confirm = findResourceIdInSnapshot(snapshot, ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID, visible);
+  if (message?.packageName !== appPackageName || confirm?.packageName !== appPackageName
+    || !confirm.enabled || !confirm.clickable || !["ok", "ок"].includes(normalizeUiLabel(confirm.text))) {
+    return null;
   }
+  // Each error fixture sends one document. Match both parts of its alert in the same
+  // language, without accepting a phrase from the chat or recording the filename.
+  const body = normalizeUiLabel(message.text);
+  const matches = ANDROID_UI_LOCALES.some((locale) => {
+    const heading = normalizeUiLabel(locale.chat.attachments.documentPartialFailure);
+    const reason = normalizeUiLabel(locale.common.errors[DOCUMENT_ERROR_KEYS[code]]);
+    return heading && reason && body.startsWith(heading + " ") && body.endsWith(": " + reason);
+  });
+  return matches ? confirm : null;
 }
 
 async function resolveModelSelectorTapPoint(ctx) {
@@ -12220,6 +12220,7 @@ module.exports = {
   resolveBranchRegenerationReplacement,
   resolveDocumentQaDeleteConfirmation,
   resolveDocumentQaDeleteTarget,
+  resolveDocumentQaErrorConfirmation,
   resolveDocumentQaPickerSearchToken,
   resolveReasoningAuthoritativeClearConfiguration,
   disableReasoningForAuthoritativeClear,

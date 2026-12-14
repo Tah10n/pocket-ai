@@ -227,7 +227,7 @@ function assertProcessableDocumentAttachment(
 function assertTextLooksReadable(text: string, attachment: ChatDocumentAttachment): void {
   if (text.includes('\u0000')) {
     throw createAttachmentProcessingError(
-      'chat_attachment_corrupt',
+      'chat_attachment_document_corrupt',
       'Document attachment could not be read as text.',
       {
         attachment,
@@ -242,7 +242,7 @@ function assertTextLooksReadable(text: string, attachment: ChatDocumentAttachmen
   const controlCount = disallowedControls?.length ?? 0;
   if (controlCount > 0 && controlCount / Math.max(1, text.length) > 0.01) {
     throw createAttachmentProcessingError(
-      'chat_attachment_corrupt',
+      'chat_attachment_document_corrupt',
       'Document attachment could not be read as text.',
       {
         attachment,
@@ -336,7 +336,7 @@ function createPdfProcessingError(
     case 'invalid_pdf':
     default:
       return createAttachmentProcessingError(
-        'chat_attachment_corrupt',
+        'chat_attachment_document_corrupt',
         'PDF attachment could not be parsed.',
         {
           attachment,
@@ -541,7 +541,7 @@ function mapPocketAnydocError(
 ): AppError {
   const codeByNativeCode: Partial<Record<PocketAnydocError['code'], AppErrorCode>> = {
     cancelled: 'chat_attachment_processing_cancelled',
-    corrupt_document: 'chat_attachment_corrupt',
+    corrupt_document: 'chat_attachment_document_corrupt',
     document_too_large: 'chat_attachment_document_too_large',
     encrypted_document: 'chat_attachment_document_encrypted',
     invalid_native_response: 'chat_attachment_native_failed',

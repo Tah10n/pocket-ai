@@ -596,6 +596,30 @@ describe('ChatAttachmentProcessorRegistry', () => {
     expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled();
   });
 
+  it('distinguishes a malformed office document from a changed file', async () => {
+    const nativeModule = createPocketAnydocNativeModule({
+      prepareDocument: jest.fn(async () => ({
+        ok: false,
+        error: { code: 'corrupt_document', message: 'Private parser output', retryable: false },
+      })),
+    });
+    __setPocketAnydocNativeModuleForTests(nativeModule);
+
+    const error = await expectProcessorError(
+      chatAttachmentProcessorRegistry.processDocumentTextAttachment(createDocumentAttachment({
+        localUri: 'file:///test-dir/chat-attachments/truncated.docx',
+        fileName: 'truncated.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      })),
+    );
+
+    expect(error.code).toBe('chat_attachment_document_corrupt');
+    expect(error.details).toMatchObject({ reason: 'corrupt_document' });
+    expect(error.message).not.toContain('Private parser output');
+    expect(nativeModule.selectContext).not.toHaveBeenCalled();
+    expect(FileSystem.readAsStringAsync).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['document_too_large', 'max_format_source_bytes', 'chat_attachment_document_too_large'],
     ['resource_limit', 'max_work_units', 'chat_attachment_document_resource_limit'],
@@ -1202,7 +1226,7 @@ describe('ChatAttachmentProcessorRegistry', () => {
       chatAttachmentProcessorRegistry.processDocumentTextAttachment(createDocumentAttachment()),
     );
 
-    expect(error.code).toBe('chat_attachment_corrupt');
+    expect(error.code).toBe('chat_attachment_document_corrupt');
     expect(error.details).toEqual(expect.objectContaining({
       reason: 'nul_byte',
     }));

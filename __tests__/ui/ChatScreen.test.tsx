@@ -122,6 +122,7 @@ beforeAll(() => {
 });
 
 const mockRegenerateFromUserMessage = jest.fn();
+const mockSupportsChatComparison = jest.fn(() => true);
 const mockAppendUserMessage = jest.fn();
 const mockDeleteMessage = jest.fn();
 const mockStop = jest.fn();
@@ -259,6 +260,7 @@ jest.mock('../../src/services/AndroidQaLocalTools', () => {
 
 jest.mock('../../src/services/LLMEngineService', () => ({
   llmEngineService: {
+    supportsChatComparison: () => mockSupportsChatComparison(),
     ensurePersistedCapabilitySnapshot: (model: any) => {
       if (!model) {
         return null;
@@ -1016,6 +1018,7 @@ describe('ChatScreen', () => {
     reactI18nextMock.__resetTranslations();
     Object.defineProperty(Platform, 'OS', { configurable: true, get: () => originalPlatformOS });
     mockRegenerateFromUserMessage.mockClear();
+    mockSupportsChatComparison.mockReset().mockReturnValue(true);
     mockAppendUserMessage.mockReset();
     mockAppendUserMessage.mockResolvedValue(undefined);
     mockDeleteMessage.mockClear();
@@ -1514,6 +1517,31 @@ describe('ChatScreen', () => {
     fireEvent.press(view.getByTestId('chat-header-actions'));
     expect(view.getByTestId('chat-header-actions').props.accessibilityState.expanded).toBe(false);
     expect(view.queryByTestId('chat-tools-expand')).toBeNull();
+  });
+
+  it.each(['menu', 'chat-tools-expand', 'chat-retrieval-expand'])('explains comparison requirements from %s without losing the draft', panel => {
+    mockSupportsChatComparison.mockReturnValue(false);
+    const view = render(React.createElement(ChatScreen));
+    act(() => { lastChatInputBarProps.onDraftChange('Pending question'); });
+    expect(mockSupportsChatComparison).not.toHaveBeenCalled();
+    fireEvent.press(view.getByTestId('chat-header-actions'));
+    if (panel !== 'menu') fireEvent.press(view.getByTestId(panel));
+    fireEvent.press(view.getByTestId('chat-compare-two-answers'));
+    expect(view.getByText('comparison.compatibility')).toBeTruthy();
+    expect(lastChatInputBarProps.draft).toBe('Pending question');
+    fireEvent.press(view.getByTestId('chat-compare-two-answers'));
+    expect(view.queryByText('comparison.compatibility')).toBeNull();
+    expect(alertSpy).not.toHaveBeenCalled();
+  });
+
+  it('prioritizes an empty chat over comparison profile requirements', () => {
+    useChatStore.setState({ activeThreadId: null });
+    mockSupportsChatComparison.mockReturnValue(false);
+    const view = render(React.createElement(ChatScreen));
+    fireEvent.press(view.getByTestId('chat-header-actions'));
+    fireEvent.press(view.getByTestId('chat-compare-two-answers'));
+    expect(view.getByText('comparison.noTurn')).toBeTruthy();
+    expect(mockSupportsChatComparison).not.toHaveBeenCalled();
   });
 
   it('offers document search directly while a file is attached and keeps the draft intact', () => {
@@ -6446,6 +6474,15 @@ describe('ChatScreen', () => {
     expect(lastChatHeaderProps.canOpenModelSelector).toBe(false);
   });
 
+  it('leaves the composer free after stopping an unchanged retry before the first token', async () => {
+    mockRegenerateFromUserMessage.mockResolvedValueOnce(false);
+    const view = render(React.createElement(ChatScreen));
+    fireEvent.press(view.getByTestId('regenerate-message-message-1'));
+    await act(async () => { await lastChatInputBarProps.onSendMessage('Saved user prompt'); });
+    expect(view.queryByText('chat.editEarlierMessage')).toBeNull();
+    expect(lastChatInputBarProps.draft).toBe('');
+  });
+
   it('preserves the edit when Stop cancels preparation before replacement', async () => {
     mockRegenerateFromUserMessage.mockResolvedValueOnce(false);
     const view = render(React.createElement(ChatScreen));
@@ -6453,6 +6490,29 @@ describe('ChatScreen', () => {
     await act(async () => { await lastChatInputBarProps.onSendMessage('Keep this edit'); });
     expect(view.getByText('chat.editEarlierMessage')).toBeTruthy();
     expect(lastChatInputBarProps.draft).toBe('Keep this edit');
+  });
+
+  it.each(['stop', 'error'])('keeps a new chat draft when an earlier edit ends with %s', async outcome => {
+    const gate = createDeferred<void>();
+    mockRegenerateFromUserMessage.mockImplementationOnce(async () => {
+      await gate.promise;
+      if (outcome === 'error') throw new Error('Preparation failed');
+      return false;
+    });
+    const view = render(React.createElement(ChatScreen));
+    fireEvent.press(view.getByTestId('regenerate-message-message-1'));
+    let pending!: Promise<void>;
+    await act(async () => { pending = lastChatInputBarProps.onSendMessage('Old edit'); });
+    await act(async () => { useChatStore.setState({ activeThreadId: null }); });
+    view.rerender(React.createElement(ChatScreen));
+    await act(async () => {
+      lastChatInputBarProps.onDraftChange('New chat');
+      gate.resolve();
+      if (outcome === 'error') await expect(pending).rejects.toMatchObject({ chatInputDraftConsumed: true });
+      else await pending;
+    });
+    expect(view.queryByText('chat.editEarlierMessage')).toBeNull();
+    expect(lastChatInputBarProps.draft).toBe('New chat');
   });
 
   it('only restores a cancelled follow-up in the original conversation', async () => {

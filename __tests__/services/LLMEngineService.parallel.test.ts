@@ -135,6 +135,25 @@ afterEach(async () => {
   jest.restoreAllMocks(); jest.useRealTimers();
 });
 
+it.each(['gpu', 'architecture', 'context', 'parallel', 'missing profile'])(
+  'reports incompatible %s before releasing the original chat model', async reason => {
+    expect(llmEngineService.supportsChatComparison()).toBe(true);
+    if (reason === 'gpu') service.activeNativeInitParams = { ...nativeProfile, n_gpu_layers: 1 };
+    if (reason === 'parallel') service.activeNativeInitParams = { ...nativeProfile, n_parallel: 2 };
+    if (reason === 'context') service.activeContextSize = 65536;
+    if (reason === 'missing profile') service.activeNativeInitParams = null;
+    if (reason === 'architecture') {
+      const original = context();
+      service.setContext({ ...original, model: { ...original.model,
+        metadata: { ...metadata, 'general.architecture': 'qwen35' } } } as unknown as LlamaContext);
+    }
+    expect(llmEngineService.supportsChatComparison()).toBe(false);
+    await expect(compare()).rejects.toMatchObject({ code: 'action_failed' });
+    expect(events).toEqual([]);
+    expect(getFreshMemorySnapshot).not.toHaveBeenCalled();
+  },
+);
+
 it('prepares both requests before decoding, isolates out-of-order results, and restores exact A+LoRA', async () => {
   const token = jest.fn();
   const result = compare({ onToken: token });

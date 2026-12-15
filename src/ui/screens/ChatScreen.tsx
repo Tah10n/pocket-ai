@@ -1182,7 +1182,7 @@ const ChatScreenContent = () => {
     const [actionPanel, setActionPanel] = useState<ChatActionPanel>(null);
     const comparisonController = useChatComparison();
     const closeComparison = comparisonController.close;
-    const comparisonReason = useMemo(() => comparisonUnavailableReason(activeThread), [activeThread]);
+    const comparisonThreadReason = useMemo(() => comparisonUnavailableReason(activeThread), [activeThread]);
     const isGenerationBusy = isGenerating || isStoppingGeneration || isPreparingDocuments || isPreparingRetrieval
         || comparisonController.isBusy;
     usePreventRemove(isPreparingDocuments || isPreparingRetrieval, () => undefined);
@@ -1491,6 +1491,9 @@ const ChatScreenContent = () => {
         && isEngineReady
         && engineState.activeModelId === currentChatActiveModelId
         && (!activeThread || isThreadLoraProfileReady(activeThread, llmEngineService.getEffectiveLoadParameters?.()));
+    const comparisonReason = comparisonThreadReason
+        ?? (actionPanel !== null && isCurrentChatModelReady
+            && !llmEngineService.supportsChatComparison() ? 'compatibility' : null);
     // Search and speech may temporarily borrow the chat model's memory. Keep
     // its identity visible without asking the user to restore it during the handoff.
     const isModelTemporarilyDetached = isAutotuning || Boolean(engineState.auxiliaryOperation
@@ -2985,22 +2988,25 @@ const ChatScreenContent = () => {
                 setPendingRegenerateMessage(null);
                 setComposerDraft('');
 
+                const restoreEdit = () => {
+                    const current = useChatStore.getState().getActiveThread();
+                    if (current?.id !== activeThreadId || !current?.messages.some(message => (
+                        message.id === targetMessage.messageId && message.content === targetMessage.originalContent
+                    ))) return false;
+                    setPendingRegenerateMessage(targetMessage);
+                    setComposerDraft(content);
+                    return true;
+                };
                 try {
                     const accepted = hasRetainedAttachments
                         ? await regenerateFromUserMessage(targetMessage.messageId, content, { multimodalReadiness })
                         : await regenerateFromUserMessage(targetMessage.messageId, content);
-                    if (accepted === false) {
-                        const current = useChatStore.getState().getActiveThread();
-                        if (current?.id === activeThreadId && current.messages.some(message => (
-                            message.id === targetMessage.messageId && message.content === targetMessage.originalContent
-                        ))) {
-                            setPendingRegenerateMessage(targetMessage);
-                            setComposerDraft(content);
-                        }
+                    // Stop restores the original turn. Only an unsaved change needs the editor again.
+                    if (accepted === false && content.trim() !== targetMessage.originalContent.trim()) {
+                        restoreEdit();
                     }
                 } catch (error) {
-                    setPendingRegenerateMessage(targetMessage);
-                    setComposerDraft(content);
+                    if (!restoreEdit()) throw markChatInputDraftConsumedError(error);
                     throw error;
                 }
 

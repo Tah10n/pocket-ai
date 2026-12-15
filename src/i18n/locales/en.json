@@ -2,7 +2,7 @@
   "comparison": {
     "title": "Compare two answers", "description": "Your choice replaces the last reply in this chat.",
     "details": "Comparison settings", "limits": "Both answers use the same model and conversation. Each allows up to 256 answer tokens and 128 reasoning tokens.",
-    "compatibility": "Requires a supported CPU Llama, Qwen2 or Qwen3 text model, enough memory, and speculative decoding off. Tools, retrieval, images/audio and speech use normal chat.",
+    "compatibility": "To compare answers, use a Llama, Qwen2 or Qwen3 text model on CPU without a projector, MTP or a draft model.",
     "noTurn": "Send a text question first, then compare two answers to it.",
     "textOnly": "Comparison needs a text-only conversation with tools and hybrid retrieval off. Normal chat still supports these features.",
     "variant": "Answer {{number}}", "parameters": "Temperature {{temperature}} · seed {{seed}}",

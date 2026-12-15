@@ -60,11 +60,15 @@ export function admitComparisonMemory({ params, metadata, modelBytes, loraBytes,
     requiredBytes, availableBytes, calibration: 'uncalibrated' };
 }
 
+export function supportsComparisonProfile(params: ContextParams, perRequestContextTokens: number): boolean {
+  return Number.isSafeInteger(perRequestContextTokens) && perRequestContextTokens >= 256
+    && perRequestContextTokens <= 32768 && (params.n_parallel ?? 1) === 1
+    && (params.n_gpu_layers ?? 0) === 0 && !params.embedding && !params.model_draft && !params.speculative;
+}
+
 /** n_ctx is a total allocation in this runtime; preserve the displayed per-request budget. */
 export function buildComparisonNativeProfile(params: ContextParams, perRequestContextTokens: number): ContextParams {
-  if (!Number.isSafeInteger(perRequestContextTokens) || perRequestContextTokens < 256
-    || perRequestContextTokens > 32768 || (params.n_parallel ?? 1) !== 1
-    || (params.n_gpu_layers ?? 0) !== 0 || params.embedding || params.model_draft || params.speculative) {
+  if (!supportsComparisonProfile(params, perRequestContextTokens)) {
     throw new AppError('action_failed', 'Two-answer comparison requires a supported CPU text profile.');
   }
   return { ...params, n_ctx: perRequestContextTokens * 2, n_parallel: 2,

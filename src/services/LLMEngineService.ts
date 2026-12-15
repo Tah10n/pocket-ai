@@ -14,7 +14,7 @@ import { hardwareListenerService } from './HardwareListenerService';
 import { exactPromptTokenCache } from './ExactPromptTokenCache';
 import { getCompanionBindingIdentity } from '../utils/modelArtifacts';
 import { PreparedLlamaRequestCache } from './PreparedLlamaRequest';
-import { admitComparisonMemory, buildComparisonNativeProfile, type ComparisonMemoryProfile } from './LLMEngineService.parallel';
+import { admitComparisonMemory, buildComparisonNativeProfile, supportsComparisonProfile, type ComparisonMemoryProfile } from './LLMEngineService.parallel';
 import { getAdapterGguf } from '../utils/ggufSelection';
 import { getDecisionOnlyGguf, getNativeDecisionOnlyMarker } from '../utils/modelRoles';
 import { bindThinkingCapability, isSameModelFile } from '../utils/modelThinkingProbe';
@@ -4268,6 +4268,17 @@ class LLMEngineService {
     }
   }
 
+  /** Profile compatibility only. Request validation and fresh memory admission still run at start. */
+  public supportsChatComparison(): boolean {
+    const metadata = this.context?.model?.metadata;
+    if (!metadata || typeof metadata !== 'object' || !('general.architecture' in metadata)) return false;
+    return this.activeNativeInitParams !== null && !!this.effectiveLoadParameters
+      && !!this.loadedArtifactIdentity?.sizeBytes
+      && ['llama', 'qwen2', 'qwen3'].includes(String(metadata['general.architecture']))
+      && !this.activeMultimodalContext && !this.activeSpeculativeDecoding
+      && supportsComparisonProfile(this.activeNativeInitParams, this.activeContextSize);
+  }
+
   /** An explicit transient same-model allocation; the existing auxiliary owner restores A exactly. */
   public async compareChatCompletions(options: CompareChatCompletionsOptions): Promise<readonly [ComparisonCompletionOutcome, ComparisonCompletionOutcome]> {
     if (!this.comparisonOperation) {
@@ -4282,10 +4293,8 @@ class LLMEngineService {
     const profile = this.getEffectiveLoadParameters();
     const artifact = this.loadedArtifactIdentity;
     const metadata: Record<string, unknown> = Object.fromEntries(Object.entries(originalContext.model?.metadata ?? {}));
-    const architecture = metadata?.['general.architecture'];
     if (this.comparisonOperation || !nativeProfile || !profile || !artifact?.sizeBytes
-      || !metadata || !['llama', 'qwen2', 'qwen3'].includes(String(architecture))
-      || this.activeMultimodalContext || this.activeSpeculativeDecoding
+      || !this.supportsChatComparison()
       || hasToolProtocol(options.messages)
       || options.messages.some(message => (message.attachments?.length ?? 0) > 0
         || (message.mediaPaths?.length ?? 0) > 0 || message.contentParts?.some(part => part.type !== 'text'))) {

@@ -6,6 +6,7 @@ import {
 } from '../../src/services/AudioDecoderAdmission';
 import { getFreshMemorySnapshot, type SystemMemorySnapshot } from '../../src/services/SystemMetricsService';
 import { MAX_CHAT_AUDIO_ATTACHMENT_BYTES } from '../../src/utils/chatAttachments';
+import { readMonoPcmLayout, readMonoPcmRate } from '../../src/utils/managedWav';
 import type { LlmChatMessage, LlmInputAudioContentPart } from '../../src/types/chat';
 
 jest.mock('../../src/services/SystemMetricsService', () => ({ getFreshMemorySnapshot: jest.fn() }));
@@ -69,7 +70,8 @@ describe('short managed PCM input on Android', () => {
   let header: Buffer;
 
   beforeEach(() => {
-    header = Buffer.alloc(44);
+    header = Buffer.alloc(46);
+    header.writeUInt16LE(0x1234, 44); // First PCM sample is not part of the header.
     header.write('RIFF'); header.writeUInt32LE(bytes - 8, 4); header.write('WAVEfmt ', 8);
     header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
     header.writeUInt32LE(16000, 24); header.writeUInt32LE(32000, 28);
@@ -83,9 +85,94 @@ describe('short managed PCM input on Android', () => {
   it.each([uri, 'file:///files/chat-attachments/draft-12-abc123.wav'])(
     'accounts for the actual bounded PCM frames and encoded buffers in %s', async url => {
       await expect(assertAudioDecoderAdmission(messages({ format: 'wav', url }), jest.fn())).resolves.toBeUndefined();
-      expect(read).toHaveBeenCalledWith(url, { encoding: 'base64', position: 0, length: 44 });
+      expect(read).toHaveBeenCalledWith(url, { encoding: 'base64', position: 0, length: 46 });
       expect(memory).toHaveBeenCalledTimes(1);
     });
+  describe('imported PCM with an empty WAVEFORMATEX extension', () => {
+    const imported = 'file:///files/chat-attachments/draft-12-abc123.wav';
+    const clip = messages({ format: 'wav', url: imported });
+    const size = 114_606; // 3.58 s at 16 kHz
+    const bound = 75_586_408;
+    const copied = { ...file, uri: imported, size };
+
+    beforeEach(() => {
+      header.writeUInt32LE(size - 8, 4);
+      header.writeUInt32LE(18, 16);
+      header.writeUInt16LE(0, 36);
+      header.write('data', 38);
+      header.writeUInt32LE(size - 46, 42);
+      info.mockResolvedValue(copied);
+      memory.mockResolvedValue(snapshot({ freeBytes: bound }));
+    });
+
+    it('counts the exact samples and resamples one byte under the limit, including video', async () => {
+      expect(readMonoPcmLayout(header, size, true)).toEqual({ rate: 16_000, samples: 57_280 });
+      expect(readMonoPcmRate(header, size)).toBeNull();
+      const video = 72 * mib;
+      memory.mockResolvedValueOnce(snapshot({ freeBytes: bound + video - 1 }))
+        .mockResolvedValueOnce(snapshot({ freeBytes: bound + video }));
+      await expect(assertAudioDecoderAdmission(clip, jest.fn(), video)).resolves.toBeUndefined();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(info).toHaveBeenCalledTimes(3);
+      await expect(assertAudioDecoderAdmission(clip, jest.fn())).resolves.toBeUndefined();
+      expect(memory).toHaveBeenCalledTimes(3);
+    });
+    it('rejects replacement even when memory would recover on retry', async () => {
+      memory.mockResolvedValueOnce(snapshot({ freeBytes: bound - 1 }));
+      info.mockResolvedValueOnce(copied).mockResolvedValueOnce(copied)
+        .mockResolvedValueOnce({ ...copied, size: size + 2 });
+      await expect(assertAudioDecoderAdmission(clip, jest.fn())).rejects.toMatchObject({ code: 'chat_attachment_corrupt' });
+      expect(memory).toHaveBeenCalledTimes(1);
+    });
+    it('limits the short clip path to 30 seconds, even with the extended header', async () => {
+      const thirty = 46 + 2 * 16_000 * 30;
+      for (const length of [thirty, thirty + 2]) {
+        header.writeUInt32LE(length - 8, 4);
+        header.writeUInt32LE(length - 46, 42);
+        info.mockResolvedValue({ ...copied, size: length });
+        memory.mockResolvedValueOnce(snapshot({ freeBytes: 150 * mib }));
+        if (length === thirty) {
+          await expect(assertAudioDecoderAdmission(clip, jest.fn())).resolves.toBeUndefined();
+        } else {
+          memory.mockResolvedValueOnce(null);
+          await expect(assertAudioDecoderAdmission(clip, jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+        }
+      }
+    });
+    it.each([[4, 1], [16, 17], [16, 19], [20, 3], [36, 1], [37, 1], [38, 0], [42, 2]])(
+      'requires the full budget with an invalid byte at %i (%i)', async (offset, value) => {
+        header[offset] = value;
+        memory.mockResolvedValueOnce(snapshot({ freeBytes: bound })).mockResolvedValueOnce(null);
+        await expect(assertAudioDecoderAdmission(clip, jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+      },
+    );
+    it('rejects trailing chunks, odd sizes and incomplete headers', () => {
+      expect(readMonoPcmLayout(header.subarray(0, 45), size, true)).toBeNull();
+      for (const length of [46, size - 1, size + 8]) {
+        header.writeUInt32LE(length - 8, 4);
+        header.writeUInt32LE(Math.min(length, size) - 46, 42);
+        expect(readMonoPcmLayout(header, length, true)).toBeNull();
+      }
+    });
+    it.each([45, 47, 48])('keeps the full budget when the file probe returns %i bytes', async length => {
+      read.mockResolvedValue(Buffer.concat([header, Buffer.alloc(2)]).subarray(0, length).toString('base64'));
+      memory.mockResolvedValueOnce(snapshot({ freeBytes: bound })).mockResolvedValueOnce(null);
+      await expect(assertAudioDecoderAdmission(clip, jest.fn())).rejects.toMatchObject({ code: 'audio_decoder_memory_insufficient' });
+    });
+    it('does not extend the preparation format or discount process, pressure or repeated input limits', async () => {
+      const insufficient = { code: 'audio_decoder_memory_insufficient' };
+      memory.mockResolvedValueOnce(snapshot({ freeBytes: bound })).mockResolvedValueOnce(null);
+      info.mockResolvedValue({ ...copied, uri });
+      await expect(assertAudioDecoderAdmission(wav, jest.fn())).rejects.toMatchObject(insufficient);
+      info.mockResolvedValue(copied);
+      memory.mockResolvedValueOnce(snapshot({ freeBytes: bound, processAvailableBytes: fileReserve - 1 }))
+        .mockResolvedValueOnce(snapshot({ freeBytes: bound, pressureLevel: 'warning' }));
+      await expect(assertAudioDecoderAdmission(clip, jest.fn())).rejects.toMatchObject(insufficient);
+      await expect(assertAudioDecoderAdmission(clip, jest.fn())).rejects.toMatchObject(insufficient);
+      await expect(assertAudioDecoderAdmission([...clip, ...clip], jest.fn())).rejects.toMatchObject(insufficient);
+    });
+  });
+
   it('keeps clip memory reserved through the managed WAV fast path and Android reclaim retry', async () => {
     const video = 72 * mib;
     memory.mockResolvedValueOnce(snapshot({ freeBytes: video + reserve - 1 }))

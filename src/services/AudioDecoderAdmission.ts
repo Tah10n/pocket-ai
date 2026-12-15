@@ -2,7 +2,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { toByteArray } from 'base64-js';
 import type { LlmChatMessage } from '../types/chat';
 import { MAX_CHAT_AUDIO_ATTACHMENT_BYTES } from '../utils/chatAttachments';
-import { isManagedWav, readMonoPcmRate } from '../utils/managedWav';
+import { isManagedWav, isPreparedAudioUri, readMonoPcmLayout } from '../utils/managedWav';
 import { resolveConservativeAvailableMemoryBudget } from '../memory/budget';
 import { AppError } from './AppError';
 import { getFreshMemorySnapshot } from './SystemMetricsService';
@@ -19,12 +19,13 @@ export const AUDIO_DECODER_RESERVE_PER_INPUT = DECODER_WORKSPACE_BYTES + 6 * MAX
 export const AUDIO_DECODER_FILE_RESERVE_PER_INPUT = DECODER_WORKSPACE_BYTES + 2 * MAX_CHAT_AUDIO_ATTACHMENT_BYTES;
 
 type ManagedWav = { uri: string; size: number; modificationTime: number };
+const WAV_PROBE_BYTES = 46; // PCM header (44) or WAVEFORMATEX with cbSize = 0 (46).
 
 async function getWavReserve(file: ManagedWav, assertCurrent: () => void): Promise<number> {
   // Revalidate the managed copy after any reclaim wait, before sampling memory.
   const { uri, size, modificationTime } = file;
   const header = await FileSystem.readAsStringAsync(uri, {
-    encoding: FileSystem.EncodingType.Base64, position: 0, length: 44,
+    encoding: FileSystem.EncodingType.Base64, position: 0, length: WAV_PROBE_BYTES,
   }).catch(() => null);
   assertCurrent();
   const latest = await FileSystem.getInfoAsync(uri).catch(() => null);
@@ -35,9 +36,10 @@ async function getWavReserve(file: ManagedWav, assertCurrent: () => void): Promi
   if (latest.size !== size || latest.modificationTime !== modificationTime) {
     throw new AppError('chat_attachment_corrupt', 'Audio changed before decoding.');
   }
-  const rate = header?.length === 60 ? readMonoPcmRate(toByteArray(header), size) : null;
-  const samples = (size - 44) / 2;
-  if (!rate || samples > rate * 30) return AUDIO_DECODER_FILE_RESERVE_PER_INPUT;
+  const bytes = header && /^[A-Za-z0-9+/]{62}==$/u.test(header) ? toByteArray(header) : null;
+  const layout = bytes?.length === WAV_PROBE_BYTES ? readMonoPcmLayout(bytes, size, !isPreparedAudioUri(uri)) : null;
+  if (!layout || layout.samples > layout.rate * 30) return AUDIO_DECODER_FILE_RESERVE_PER_INPUT;
+  const { rate, samples } = layout;
   // mtmd-helper allocates only the reported mono frame count. Allow the largest
   // supported projector rate and round up with an extra frame for resampling.
   const frames = Math.ceil(samples * 192_000 / rate) + 1;
@@ -105,7 +107,7 @@ export async function assertAudioDecoderAdmission(
       throw new AppError('audio_decoder_size_limit', 'Audio exceeds the decoder input size limit.');
     }
     if (inputs.length === 1 && input.format === 'wav' && isManagedWav(uri)
-      && info.size > 44 && info.size <= 44 + 2 * 48_000 * 30 && Number.isFinite(info.modificationTime)) {
+      && info.size > 44 && info.size <= WAV_PROBE_BYTES + 2 * 48_000 * 30 && Number.isFinite(info.modificationTime)) {
       wav = { uri, size: info.size, modificationTime: info.modificationTime };
     }
     required += AUDIO_DECODER_FILE_RESERVE_PER_INPUT;

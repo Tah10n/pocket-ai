@@ -47,7 +47,9 @@ export function ModelLoraControls({ model, disabled = false, onBusyChange }: {
     const value = Number(text);
     return text.trim().length > 0 && Number.isFinite(value) && value >= -16 && value <= 16;
   };
-  const validSelection = selection.length <= 8 && selection.every(id => ready(id) && validScale(id));
+  // Only the explicit Remove all action may send an empty profile to the engine.
+  const validSelection = selection.length > 0 && selection.length <= 8
+    && selection.every(id => ready(id) && validScale(id));
   const apply = async (remove: boolean) => {
     if (!canOperate || (!remove && !validSelection)) return;
     const controller = new AbortController();

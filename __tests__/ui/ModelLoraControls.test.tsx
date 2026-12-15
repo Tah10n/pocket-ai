@@ -93,6 +93,20 @@ describe('ModelLoraControls', () => {
     expect(view.getByTestId('lora-applied-first')).toBeTruthy();
     expect(view.queryByTestId('lora-applied-second')).toBeNull();
   });
+  it('never treats an empty draft as a request to remove the loaded adapters', () => {
+    mockProfile = { ...defaultProfile(), loraAdapters: [profileAdapter('first')] };
+    const view = render(<ModelLoraControls model={model} onBusyChange={jest.fn()} />);
+    const apply = view.getByTestId('lora-apply');
+    expect(apply).toBeDisabled();
+    fireEvent.press(view.getByTestId('lora-select-second'));
+    expect(apply).toBeEnabled();
+    fireEvent.press(view.getByTestId('lora-clear-selection'));
+    expect(apply).toBeDisabled();
+    fireEvent.press(apply);
+    expect(applyMock).not.toHaveBeenCalled();
+    expect(view.getByTestId('lora-applied-first')).toBeTruthy();
+    expect(view.getByTestId('lora-remove-all')).toBeEnabled();
+  });
   it('removes all through the same confirmed production operation', async () => {
     mockProfile = { ...defaultProfile(), loraAdapters: [profileAdapter('first')] };
     applyMock.mockImplementationOnce(async () => { mockProfile = defaultProfile(); return []; });
@@ -100,6 +114,8 @@ describe('ModelLoraControls', () => {
     fireEvent.press(view.getByTestId('lora-remove-all'));
     await waitFor(() => expect(view.getByTestId('lora-native-empty')).toBeTruthy());
     expect(applyMock).toHaveBeenCalledWith('model-a', [], expect.any(AbortSignal));
+    expect(view.getByTestId('lora-apply')).toBeDisabled();
+    expect(view.getByTestId('lora-remove-all')).toBeDisabled();
   });
   it('keeps the operation busy after cancel until the native-backed promise settles', async () => {
     const pending = deferred<LoraProfileAdapter[]>();

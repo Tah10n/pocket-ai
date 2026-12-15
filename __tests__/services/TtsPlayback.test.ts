@@ -219,6 +219,63 @@ describe('TtsPlaybackController', () => {
     expect(controller.getState().phase).toBe('stopped');
   });
 
+  it.each(['play', 'replay'] as const)('ignores pre-pause snapshots while a new %s seeks, without confirming the new start', async command => {
+    await controller.setClip(wav(), metadata, () => true);
+    await controller.play();
+    player.emit({ playing: true, currentTime: 0.4 });
+    const deliver = player.addListener.mock.calls[0][1];
+    const previous = { ...player.currentStatus };
+    await controller.pause();
+    const seek = deferred<void>();
+    player.seekTo.mockImplementationOnce(() => seek.promise);
+    const request = controller[command]();
+    deliver(previous);
+    await flush();
+    expect(player.seekTo).toHaveBeenLastCalledWith(command === 'play' ? 0.4 : 0);
+    deliver({ ...previous, currentTime: 0.37 });
+    deliver({ ...previous, playing: false, didJustFinish: true, currentTime: 1 });
+    await flush();
+    expect(controller.getState()).toMatchObject({ phase: 'paused', position: 0.4 });
+    expect(player.release).not.toHaveBeenCalled();
+    expect(player.play).toHaveBeenCalledTimes(1);
+    seek.resolve();
+    await request;
+    expect(player.play).toHaveBeenCalledTimes(2);
+    expect(controller.getState().phase).toBe('playing');
+  });
+
+  it.each(['stop', 'clear'] as const)('keeps %s authoritative over a playing snapshot from the retiring player', async command => {
+    await controller.setClip(wav(), metadata, () => true);
+    await controller.play();
+    const request = controller[command]();
+    player.emit({ playing: true, currentTime: 0.4 });
+    await request;
+    await flush();
+    expect(controller.getState()).toMatchObject({ phase: 'stopped', position: 0, duration: command === 'stop' ? 1 : 0 });
+    expect(player.release).toHaveBeenCalledTimes(1);
+    expect(mockFiles.size).toBe(command === 'stop' ? 1 : 0);
+  });
+
+  it.each([
+    [{ mediaServicesDidReset: true }, 'stopped'],
+    [{ playbackState: 'failed' }, 'error'],
+  ] as const)('honors a real reset or failure while seeking (%s)', async (patch, phase) => {
+    await controller.setClip(wav(), metadata, () => true);
+    await controller.play();
+    await controller.pause();
+    const seek = deferred<void>();
+    player.seekTo.mockImplementationOnce(() => seek.promise);
+    const play = controller.play();
+    await flush();
+    player.emit(patch);
+    seek.resolve();
+    await play;
+    await flush();
+    expect(player.play).toHaveBeenCalledTimes(1);
+    expect(player.release).toHaveBeenCalledTimes(1);
+    expect(controller.getState().phase).toBe(phase);
+  });
+
   it('drains a pending seek before cleanup and never calls Play after Stop', async () => {
     await controller.setClip(wav(), metadata, () => true);
     const seek = deferred<void>(); player.seekTo.mockImplementationOnce(() => seek.promise);
@@ -265,6 +322,50 @@ describe('TtsPlaybackController', () => {
     await controller.replay();
     expect(next.play).toHaveBeenCalledTimes(1);
     expect(mockWrite).toHaveBeenCalledTimes(1);
+    await controller.clear();
+    expect(next.release).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['pending', 'settled'] as const)('keeps an explicit %s pause when an earlier playing status arrives late', async timing => {
+    await controller.setClip(wav(), metadata, () => true);
+    await controller.play();
+    player.emit({ playing: true, currentTime: 0.4 });
+    const deliver = player.addListener.mock.calls[0][1];
+    const oldStatus = { ...player.currentStatus, currentTime: 0.37 };
+    const pause = controller.pause();
+    if (timing === 'settled') await pause;
+    deliver(oldStatus);
+    await pause;
+    await flush();
+    expect(player.release).toHaveBeenCalledTimes(1);
+    expect(player.playing).toBe(false);
+    expect(controller.getState()).toMatchObject({ phase: 'paused', position: 0.4 });
+    expect(mockCreateAudioPlayer).toHaveBeenCalledTimes(1);
+    const next = makePlayer();
+    mockCreateAudioPlayer.mockImplementationOnce(() => next as unknown as AudioPlayer);
+    await controller.play();
+    expect(next.seekTo).toHaveBeenCalledWith(0.4);
+    expect(next.play).toHaveBeenCalledTimes(1);
+    expect(mockWrite).toHaveBeenCalledTimes(1);
+    deliver(oldStatus);
+    expect(controller.getState().phase).toBe('playing');
+  });
+
+  it('does not turn a reset or a failed release into a resumable pause', async () => {
+    await controller.setClip(wav(), metadata, () => true);
+    await controller.play();
+    await controller.pause();
+    player.emit({ playing: true, mediaServicesDidReset: true });
+    await flush();
+    expect(controller.getState().phase).toBe('stopped');
+    const next = makePlayer();
+    mockCreateAudioPlayer.mockImplementationOnce(() => next as unknown as AudioPlayer);
+    await controller.replay();
+    await controller.pause();
+    next.disposeAsync.mockRejectedValueOnce(new Error('native failure'));
+    next.emit({ playing: true });
+    await flush();
+    expect(controller.getState()).toMatchObject({ phase: 'error', errorCode: 'release_failed' });
     await controller.clear();
     expect(next.release).toHaveBeenCalledTimes(1);
   });

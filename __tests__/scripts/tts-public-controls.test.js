@@ -178,6 +178,19 @@ describe('ordinary TTS native control observation', () => {
     );
   });
 
+  it.each([[0, 'zero'], [0.42, 'middle'], [8, 'end']])('classifies an unexpected stop at %s without logging clip data', async (position, label) => {
+    const ui = createNativeUi({ mutateSnapshot: snapshot => {
+      if (snapshot.state.phase === 'paused') {
+        snapshot.state.phase = 'stopped';
+        snapshot.state.position = position;
+      }
+      return snapshot;
+    } });
+    await expect(runTtsPublicControls(ui.options)).rejects.toThrow(
+      'step=initial_pause, phase=stopped, failedReads=0, position=' + label,
+    );
+  });
+
   it('reports unreadable snapshots without leaking arbitrary marker or driver text', async () => {
     const ui = createNativeUi();
     ui.options.initialTimeoutMs = 500;

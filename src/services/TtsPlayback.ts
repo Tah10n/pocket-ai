@@ -90,7 +90,7 @@ export class TtsPlaybackController {
   private listeners = new Set<(state: TtsPlaybackState) => void>();
   private queue: Promise<unknown> = Promise.resolve();
   private generation = 0;
-  private desiredPlaying = false;
+  private desiredPhase: 'seeking' | 'playing' | 'paused' | 'stopped' = 'stopped';
   private file: File | null = null;
   private ownsFile = true;
   private readonly sessionOwner = Symbol('audio-preview');
@@ -116,9 +116,9 @@ export class TtsPlaybackController {
       try { listener(state); } catch { /* A view observer cannot break resource cleanup. */ }
     }
   }
-  private invalidate(): number {
+  private invalidate(phase: 'seeking' | 'paused' | 'stopped' = 'stopped'): number {
     this.generation += 1;
-    this.desiredPlaying = false;
+    this.desiredPhase = phase;
     this.cancelLoading();
     this.pendingStart?.finish();
     return this.generation;
@@ -283,14 +283,27 @@ export class TtsPlaybackController {
     // or Play cannot confirm or interrupt the latest admission.
     if (status.playbackRequestId !== owned.requestId) return;
     const position = Number.isFinite(status.currentTime) ? Math.max(0, Math.min(status.currentTime, this.state.duration)) : this.state.position;
-    if (status.mediaServicesDidReset || !this.current(this.generation)
-      || (status.playing && !this.desiredPlaying)
-      || (!status.playing && this.desiredPlaying && owned.observedPlaying && !status.didJustFinish)) {
+    if (status.mediaServicesDidReset || !this.current(this.generation)) {
+      this.interrupted(owned, undefined, position);
+      return;
+    }
+    // The previous request still owns the native ID until playAsync. During
+    // seek, accept load, reset and error signals only, never old playback state.
+    if (this.desiredPhase === 'seeking') return;
+    if (status.playing && this.desiredPhase === 'paused' && !status.didJustFinish) {
+      // A queued playing snapshot can arrive across Pause. Treat it as a
+      // possible native resume and release the player, but keep the user's
+      // last confirmed position for the next explicit Play.
+      this.interrupted(owned, undefined, this.state.position, 'paused');
+      return;
+    }
+    if ((status.playing && this.desiredPhase !== 'playing')
+      || (!status.playing && this.desiredPhase === 'playing' && owned.observedPlaying && !status.didJustFinish)) {
       this.interrupted(owned, undefined, position);
       return;
     }
     if (status.didJustFinish) {
-      this.desiredPlaying = false;
+      this.desiredPhase = 'stopped';
       owned.observedPlaying = false;
       this.publish({ phase: 'stopped', position: this.state.duration, duration: this.state.duration });
     } else if (status.playing) {
@@ -299,7 +312,8 @@ export class TtsPlaybackController {
       if (this.pendingStart?.owned === owned && this.pendingStart.accepted) this.pendingStart.finish();
     } else if (this.state.phase === 'paused') this.publish({ ...this.state, position });
   }
-  private interrupted(owned: OwnedPlayer, errorCode?: TtsErrorCode, position = this.state.position): void {
+  private interrupted(owned: OwnedPlayer, errorCode?: TtsErrorCode, position = this.state.position,
+    settledPhase: 'stopped' | 'paused' = 'stopped'): void {
     if (this.owned !== owned || owned.disposing) return;
     owned.disposing = true;
     const generation = this.invalidate();
@@ -309,14 +323,14 @@ export class TtsPlaybackController {
       try {
         await this.disposePlayer();
         if (generation === this.generation) this.publish({ ...this.state, position,
-          phase: errorCode ? 'error' : 'stopped', ...(errorCode ? { errorCode } : { errorCode: undefined }) });
+          phase: errorCode ? 'error' : settledPhase, ...(errorCode ? { errorCode } : { errorCode: undefined }) });
       } catch (error) { this.report(error, generation); }
     });
   }
 
   private start(replay: boolean): Promise<void> {
     const playStartedAt = ttsNow();
-    const generation = this.invalidate();
+    const generation = this.invalidate('seeking');
     // Seek status callbacks retain the old playing bit on both platforms. Pause
     // first so Replay cannot be mistaken for an unexpected native resume.
     if (this.owned) {
@@ -335,7 +349,7 @@ export class TtsPlaybackController {
         if (!this.current(generation)) return;
         const owned = this.owned;
         if (!owned) return;
-        this.desiredPlaying = true;
+        this.desiredPhase = 'playing';
         owned.paused = false;
         owned.observedPlaying = false;
         owned.requestId = generation;
@@ -346,7 +360,7 @@ export class TtsPlaybackController {
             if (this.pendingStart !== pending) return;
             this.pendingStart = null;
             clearTimeout(timer);
-            if (!error && pending.accepted && owned.observedPlaying && this.current(generation) && this.desiredPlaying) {
+            if (!error && pending.accepted && owned.observedPlaying && this.current(generation) && this.desiredPhase === 'playing') {
               this.publish({ ...this.state, playToPlayingMs: boundedTtsLatencyMs(ttsNow() - playStartedAt) });
             }
             if (error) reject(error); else resolve();
@@ -365,7 +379,7 @@ export class TtsPlaybackController {
           });
         });
       } catch (error) {
-        this.desiredPlaying = false;
+        this.desiredPhase = 'stopped';
         this.pendingStart?.finish();
         try { await this.disposePlayer(); } catch (cleanup) { throw this.report(cleanup, generation); }
         throw this.report(error, generation);
@@ -383,7 +397,7 @@ export class TtsPlaybackController {
   play(): Promise<void> { return this.start(false); }
   replay(): Promise<void> { return this.start(true); }
   pause(): Promise<void> {
-    const generation = this.invalidate();
+    const generation = this.invalidate('paused');
     return this.enqueue(async () => {
       try {
         if (this.owned) { this.owned.player.pause(); this.owned.paused = true; }
@@ -391,10 +405,17 @@ export class TtsPlaybackController {
       } catch (error) { throw this.report(error, generation); }
     });
   }
+  private retirePlayer(): void {
+    const owned = this.owned;
+    if (!owned || owned.disposing) return;
+    // Ignore callbacks before the first pause, including during a queued seek.
+    // Disposal and any release failure still settle on the serial queue.
+    owned.disposing = true;
+    try { owned.player.pause(); owned.paused = true; } catch { /* Retry under the queue. */ }
+  }
   stop(): Promise<void> {
     const generation = this.invalidate();
-    // Prevent another native focus callback from resuming this player while a seek drains.
-    if (this.owned) { try { this.owned.player.pause(); this.owned.paused = true; } catch { /* Retry under the queue. */ } }
+    this.retirePlayer();
     return this.enqueue(async () => {
       try {
         await this.disposePlayer();
@@ -404,7 +425,7 @@ export class TtsPlaybackController {
   }
   clear(): Promise<void> {
     const generation = this.invalidate();
-    if (this.owned) { try { this.owned.player.pause(); this.owned.paused = true; } catch { /* Retry under the queue. */ } }
+    this.retirePlayer();
     return this.enqueue(async () => {
       try {
         await this.clearOwned();

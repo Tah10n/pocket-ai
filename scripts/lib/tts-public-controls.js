@@ -56,6 +56,7 @@ async function runTtsPublicControls({ readSnapshot, tap, captureScreenshot, dela
   const wait = async (predicate, timeoutMs, step) => {
     const deadline = now() + timeoutMs;
     let lastPhase = 'unknown';
+    let stoppedAt = '';
     let failedReads = 0;
     do {
       let snapshot;
@@ -65,11 +66,17 @@ async function runTtsPublicControls({ readSnapshot, tap, captureScreenshot, dela
         failedReads += 1;
       }
       if (snapshot?.state?.errorCode) throw new Error('Public TTS controls reported an error.');
-      if (getTtsControlIds(snapshot?.state?.phase).length) lastPhase = snapshot.state.phase;
+      if (getTtsControlIds(snapshot?.state?.phase).length) {
+        const { phase, position, duration } = snapshot.state;
+        lastPhase = phase;
+        stoppedAt = phase === 'stopped' && Number.isFinite(position) && Number.isFinite(duration)
+          && duration > 0 && position >= 0 && position <= duration
+          ? ', position=' + (position === 0 ? 'zero' : position === duration ? 'end' : 'middle') : '';
+      }
       if (snapshot && predicate(snapshot)) return snapshot;
       await delay(250);
     } while (now() < deadline);
-    throw new Error(`Public TTS player did not settle (step=${step}, phase=${lastPhase}, failedReads=${failedReads}).`);
+    throw new Error(`Public TTS player did not settle (step=${step}, phase=${lastPhase}, failedReads=${failedReads}${stoppedAt}).`);
   };
   const initial = await wait(snapshot => {
     const s = snapshot.state;

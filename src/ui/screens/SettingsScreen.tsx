@@ -332,7 +332,13 @@ const SettingsScreenContent = () => {
     const modelUsage = isEngineReady && engineState.activeModelId
         ? llmEngineService.getActiveModelUsage(engineState.activeModelId)
         : null;
-    const modelRamBytes = modelUsage?.ramIncreaseBytes ?? modelUsage?.estimatedRamBytes;
+    const modelRamBytes = modelUsage?.estimatedRamBytes ?? modelUsage?.ramIncreaseBytes;
+    const growthLabel = modelUsage?.ramIncreasePhase === 'firstToken'
+        ? 'settings.modelMemoryFirstReply'
+        : 'settings.modelMemoryIncrease';
+    const modelRamLabel = modelUsage?.estimatedRamBytes || !modelUsage?.ramIncreaseBytes
+        ? 'settings.modelMemoryEstimate'
+        : growthLabel;
     // Keep the loaded file visible until storage has measured this model.
     // A snapshot from a previous load must not add the wrong companion files.
     const storedModel = modelUsage?.fileBytes && appStorageMetrics?.activeModelId === engineState.activeModelId
@@ -443,7 +449,7 @@ const SettingsScreenContent = () => {
                                             {modelUsage ? (
                                                 <ResourceValue
                                                     testID="settings-model-memory"
-                                                    label={t(modelUsage.ramIncreaseBytes ? 'settings.modelMemoryIncrease' : 'settings.modelMemoryEstimate')}
+                                                    label={t(modelRamLabel)}
                                                     value={modelRamBytes ? `≈ ${formatSystemCapacity(modelRamBytes)}` : '—'}
                                                 />
                                             ) : (
@@ -515,6 +521,14 @@ const SettingsScreenContent = () => {
                                                 testID="settings-memory-app-fill"
                                             />
                                         )}
+                                        {modelUsage?.estimatedRamBytes && modelUsage.ramIncreaseBytes ? (
+                                            <Box testID="settings-app-memory-growth" className="flex-row flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                                                <Text colorRole="secondary" className="text-xs leading-4">{t(growthLabel)}</Text>
+                                                <Text colorRole="secondary" className="text-xs font-semibold leading-4">
+                                                    +{formatSystemCapacity(modelUsage.ramIncreaseBytes)}
+                                                </Text>
+                                            </Box>
+                                        ) : null}
                                     </ScreenStack>
 
                                     {canForceUnloadModel ? (

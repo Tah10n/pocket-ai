@@ -77,10 +77,17 @@ Pocket AI displays storage, memory, and model sizes using decimal units (base-10
 Use `DECIMAL_GIGABYTE` from [`src/utils/modelSize.ts`](../src/utils/modelSize.ts) for UI-facing conversions, and keep labels consistent (`GB`, not `GiB`).
 
 Keep **Memory and storage** first in Settings. Opening or reselecting this tab should make
-the active model's figures visible without scrolling. Show the increase in app memory during
-loading separately from total app memory and the size of downloaded files. After a model
-switch, memory can decrease. If there is no measured increase, label the estimate for the
-active configuration clearly and show a dash when no matching estimate is available.
+the active model's figures visible without scrolling. Lead with an estimate for the
+loaded profile, including weights, context, runtime buffers and known companion files.
+Keep the estimate distinct from live app memory, the change in app memory since before
+loading, and the size of downloaded files. Hot adapter changes update the estimate only
+after confirmation and invalidate measurements from the previous configuration.
+
+Label the change in app memory by the sample used. A reading as the first reply starts
+can include pages that became resident only during inference. Prefer comparable resident
+memory readings and keep the load reading if a newer comparable sample is unavailable.
+When the measured change is zero or negative, omit the increase. If no matching estimate
+is available, show the labeled increase or a dash if both are unavailable.
 
 ## NativeWind and interop notes
 
@@ -97,6 +104,7 @@ Use [`@/components/ui/ScreenShell`](../src/components/ui/ScreenShell.tsx) for in
 
 - `ScreenHeaderShell` handles top safe-area spacing, header chrome, border treatment, and width alignment.
 - For full-screen forms such as Model Details, use `<ScreenRoot avoidKeyboard>` with a flexible scroll view. Keep the header inside the keyboard boundary so it measures the entire root. Skip this option when a screen already handles keyboard insets, such as Chat.
+- Use `KeyboardAwareModal` for editors in dialogs. Each Android dialog owns its keyboard insets. If the first subscription did not report a value before the dialog opened, reconnect when the dialog is shown. Keep the focused input mounted and ignore events from the old subscription.
 - `ScreenContent` keeps the content column aligned with the same width contract as the header.
 - `ScreenStack`, `ScreenCard`, and `ScreenPressableCard` provide the default vertical rhythm and card treatment for routed screens.
 - `ScreenSectionLabel` should be the default section-eyebrow treatment instead of route-local uppercase text styles.

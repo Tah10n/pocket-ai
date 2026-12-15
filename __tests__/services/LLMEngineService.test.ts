@@ -1993,7 +1993,7 @@ describe('LLMEngineService', () => {
     expect(llmEngineService.getState().status).toBe(EngineStatus.READY);
     // With no RSS samples the planned projector must not count as loaded.
     expect(llmEngineService.getActiveModelUsage('test/model')).toEqual({
-      ramIncreaseBytes: null, estimatedRamBytes: null, fileBytes: 1024,
+      ramIncreaseBytes: null, ramIncreasePhase: null, estimatedRamBytes: null, fileBytes: 1024,
     });
     expect(registry.updateModel).toHaveBeenCalledWith(expect.objectContaining({
       multimodalReadiness: expect.objectContaining({
@@ -10385,15 +10385,19 @@ describe('LLMEngineService', () => {
       .mockResolvedValueOnce(afterOldLoadSnapshot);
 
     await expect(llmEngineService.load('test/old-model', { forceReload: true })).resolves.toBeUndefined();
-    expect(llmEngineService.getActiveModelUsage('test/old-model')).toEqual({
-      ramIncreaseBytes: 2_000_000_000, estimatedRamBytes: null, fileBytes: oldModelSizeBytes,
+    const initialUsage = llmEngineService.getActiveModelUsage('test/old-model');
+    expect(initialUsage).toMatchObject({
+      ramIncreaseBytes: 2_000_000_000, ramIncreasePhase: 'load', fileBytes: oldModelSizeBytes,
     });
+    expect(initialUsage?.estimatedRamBytes).toBeGreaterThan(oldModelSizeBytes);
+    expect(initialUsage?.estimatedRamBytes).not.toBe(initialUsage?.ramIncreaseBytes);
     expect(llmEngineService.getActiveModelUsage('test/new-model')).toBeNull();
     await expect(llmEngineService.load('test/new-model')).resolves.toBeUndefined();
     expect(llmEngineService.getActiveModelUsage('test/old-model')).toBeNull();
     const nextUsage = llmEngineService.getActiveModelUsage('test/new-model');
     expect(nextUsage?.fileBytes).toBe(newModelSizeBytes);
     expect(nextUsage?.ramIncreaseBytes).toBeNull();
+    expect(nextUsage?.ramIncreasePhase).toBeNull();
     expect(nextUsage?.estimatedRamBytes).toBeGreaterThan(newModelSizeBytes);
 
     expect(llamaRn.releaseAllLlama).toHaveBeenCalledTimes(1);

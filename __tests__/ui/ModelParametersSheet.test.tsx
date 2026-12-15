@@ -336,6 +336,30 @@ describe('ModelParametersSheet', () => {
     expect(hasAncestorWithTestId(description, 'model-parameters-load-section')).toBe(true);
   });
 
+  it.each([
+    ['en', english, 'Tokens evaluated: 91 · generated: 1', 'Tokens reused from the previous turn: 1',
+      'Tokens with saved probabilities: 1.'],
+    ['ru', russian, 'Токенов обработано — 91 · создано — 1', 'Токенов из предыдущего запроса — 1',
+      'Токенов с сохранёнными вероятностями — 1.'],
+  ] as const)('labels a single generated token and reused prefix in %s', (language, locale, total, reused, saved) => {
+    reactI18nextMock.__setMockLanguage(language);
+    for (const key of ['tokens', 'reusedPrompt', 'retained'] as const) {
+      reactI18nextMock.__setTranslationOverride(`generationDiagnostics.${key}`, locale.generationDiagnostics[key], language);
+    }
+    const screen = renderSheet({
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [],
+        generation: {
+          outputMode: 'text', templateSource: 'model', formatter: 'jinja', nProbs: 1,
+          prefill: false, hasPrefillText: false, probabilities: { retainedTokens: 1, truncated: false },
+          reusedPromptTokens: 1, timings: { tokensEvaluated: 91, tokensPredicted: 1 },
+        },
+      },
+    });
+    expect(screen.getByTestId('generation-runtime-tokens')).toHaveTextContent(total);
+    expect(screen.getByTestId('generation-runtime-reused')).toHaveTextContent(reused);
+    expect(screen.getByTestId('generation-runtime-retained')).toHaveTextContent(saved);
+  });
+
   it('shows the last runtime generation independently of newly selected controls', () => {
     reactI18nextMock.__setTranslationOverride('generationDiagnostics.format', '{{mode}} / {{source}} / {{formatter}}');
     reactI18nextMock.__setTranslationOverride('generationDiagnostics.probabilities', 'Candidates {{count}}');
@@ -493,7 +517,7 @@ describe('ModelParametersSheet', () => {
       },
     });
     expect(screen.getByText('0,7')).toBeTruthy();
-    expect(screen.getByTestId('generation-runtime-prompt-speed')).toHaveTextContent('Обработка промпта: 21,50 токенов/с');
+    expect(screen.getByTestId('generation-runtime-prompt-speed')).toHaveTextContent('Обработка запроса — 21,50 ток/с');
     expect(screen.getByTestId('mtp-runtime-native-speed')).toHaveTextContent('Нативная скорость генерации: 6,50 ток/с');
     expect(screen.getByTestId('mtp-runtime-memory-delta')).toHaveTextContent('Изменение ОЗУ при запуске модели — 64,5 МиБ');
     expect(screen.getByText(/8,0 МиБ/)).toBeTruthy();

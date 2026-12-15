@@ -342,6 +342,7 @@ part of the production app surface.
 - Open model details from a catalog card and confirm description, tags, popularity metrics, and the `Open on HF` action render without breaking list navigation.
 - On an ordinary chat model, open **LoRA adapters and model files**. Check the direct link, file size and checksum errors. Confirm that closing and reopening the panel preserves a draft and changing variants clears it.
 - Position the SHA-256 field for a model file near the bottom of the screen and focus it. Verify that the entire field moves above the keyboard. Press Back and check that the form stays open. On Android, run the [model files keyboard scenario](./android-build.md#current-head-release-apk-qa).
+- With advanced model settings enabled, open response format in a new chat and edit a multi-line JSON schema. Check that the full field fits above the keyboard in portrait on a phone with enough space. Dismiss the keyboard, reopen it, then close and reopen the dialog and repeat. Confirm that the draft and focus survive keyboard changes.
 - Verify the pause and cancel actions during an adapter download. Start filling in the next file and make sure the form stays open when the first download finishes.
 - Open the variant picker from model details and confirm the selected variant matches the catalog card, including file name, size, and RAM-fit status.
 - Change the Hugging Face token state, then reopen a gated or private model from the catalog and confirm the card plus detail screen agree on `Locked`, `Access denied`, or authorized access instead of showing stale access labels.
@@ -439,7 +440,7 @@ part of the production app surface.
 - Switch theme between `light`, `system`, and `dark`.
 - Switch language between English and Russian.
 - With a model running, open `Settings` and check that memory and storage come first. Scroll down and tap the tab again to return to the readings.
-- Verify that Android's available RAM and the live `App` reading refresh on screen. When comparable samples exist, the estimated increase during model loading appears separately from the active model’s files on disk. Unload or switch models and check that both model readings clear or update.
+- Verify that Android's available RAM and the live `App` reading refresh on screen. With the same loaded profile, check that the estimated model RAM stays visible before and after the first reply. Any measured increase in app RAM should identify the sample used (load or first reply). Switch models and check the estimate and downloaded files against the new model. Unload it and check that the model readings clear.
 - Open the storage manager from the storage card. Check decimal units in English and Russian, including with large text. An unavailable free-space reading should display a dash. A full disk should show zero free space.
 - Compare a fully downloaded model on Home, in Settings and in Storage Manager. A model with a downloaded projector should include both files. A voice with a decoder should match the total in Read aloud. Count a shared file once in the app total. When only the decoder is missing, the download button should show the remaining bytes.
 - Open `Privacy` from `Settings`. Check that offline chat, attachments and voices, network activity, local storage and data controls are clear in both languages.

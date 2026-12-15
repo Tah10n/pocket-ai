@@ -25,6 +25,9 @@ type EngineTestAccess = {
   effectiveLoadParameters: ModelLoadParameters | null;
   requestedLoadParameters: ModelLoadParameters | null;
   activeLoraAdapters: { path: string; scaled: number }[];
+  activeMemoryEstimate: {
+    modelId: string; projectorId: string | null; projectorBytes: number; bytesWithoutLora: number; loraBytes: number;
+  } | null;
   uncertainLoraPaths: Set<string>;
   loadedArtifactIdentity: { resolvedPath: string } | null;
   orphanedContextReleasePromise: Promise<void> | null;
@@ -108,6 +111,23 @@ it('applies, reads back, changes scale and removes while invalidating prompt ide
   expect(loaded).toEqual([]);
   expect(llmEngineService.getEffectiveLoadParameters()?.loraAdapters).toEqual([]);
   expect(llmEngineService.getState().status).toBe(EngineStatus.READY);
+});
+
+it('updates only the confirmed adapter allocation in the display estimate and drops it with the context', async () => {
+  const baseBytes = 1_000_000_000;
+  service.activeMemoryEstimate = {
+    modelId: model.id, projectorId: null, projectorBytes: 0, bytesWithoutLora: baseBytes, loraBytes: 0,
+  };
+  const usage = () => llmEngineService.getActiveModelUsage(model.id);
+  expect(usage()?.estimatedRamBytes).toBe(baseBytes);
+  await llmEngineService.applyLoraConfiguration(model.id, selected);
+  expect(usage()).toMatchObject({ estimatedRamBytes: baseBytes + 1024, ramIncreaseBytes: null });
+  await llmEngineService.applyLoraConfiguration(model.id, [{ ...selected[0], scale: 0 }]);
+  expect(usage()?.estimatedRamBytes).toBe(baseBytes + 1024);
+  await llmEngineService.applyLoraConfiguration(model.id, []);
+  expect(usage()?.estimatedRamBytes).toBe(baseBytes);
+  service.setContext({ ...context } as LlamaContext);
+  expect(usage()?.estimatedRamBytes).toBeNull();
 });
 
 it('protects the original applied file even after registry selection changes but permits independent deletion', async () => {

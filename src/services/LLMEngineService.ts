@@ -334,11 +334,19 @@ type CompletionStopWordsResolution = {
   fallbackStopCount: number;
 };
 
+// Display only. A verified adapter change replaces just the LoRA allocation.
+// It invalidates calibration and process measurements for the old profile.
+type ActiveMemoryEstimate = {
+  modelId: string;
+  projectorId: string | null;
+  projectorBytes: number;
+  bytesWithoutLora: number;
+  loraBytes: number;
+};
+
 type CalibrationSession = {
   modelId: string;
   calibrationKey: string;
-  predictedProjectorId: string | null;
-  activeDraftMemoryBytes: number;
   predictedFit: MemoryFitResult | null;
   observedRawBudgetBytes: number | null;
   beforeLoadSnapshot: SystemMemorySnapshot | null;
@@ -1595,6 +1603,7 @@ class LLMEngineService {
   private completionRunner = new ActiveCompletionRunner<LlamaCompletionResult>();
   private isUnloading = false;
   private activeCalibrationSession: CalibrationSession | null = null;
+  private activeMemoryEstimate: ActiveMemoryEstimate | null = null;
   private loadedArtifactIdentity: LoadedModelArtifactIdentity | null = null;
   private activeMultimodalContext: ActiveMultimodalContext | null = null;
   private configuredSpeculativeDecoding: ModelSpeculativeDecodingConfig | null = null;
@@ -1729,6 +1738,7 @@ class LLMEngineService {
 
   private setContext(context: LlamaContext | null): void {
     if (this.context !== context) {
+      this.activeMemoryEstimate = null;
       this.activeMultimodalContext = null;
       this.activeSpeculativeDecoding = null;
       this.activeSpeculativeDraftPath = null;
@@ -5182,6 +5192,9 @@ class LLMEngineService {
         const loraAdapters = resolved.profile.map(adapter => ({ ...adapter }));
         this.requestedLoadParameters = { ...(this.requestedLoadParameters ?? previousProfile), loraAdapters };
         this.effectiveLoadParameters = { ...previousProfile, loraAdapters };
+        if (this.activeMemoryEstimate?.modelId === modelId) {
+          this.activeMemoryEstimate.loraBytes = resolved.sizeBytes;
+        }
         // Old observations do not prove the allocation or behavior of this set.
         this.activeCalibrationSession = null;
         this.speculativeMemorySession = null;
@@ -6017,21 +6030,24 @@ class LLMEngineService {
     const calibration = this.activeCalibrationSession;
     const session = calibration ?? this.speculativeMemorySession;
     // Mapped weights may first become resident on the first decode.
-    const ramIncreaseBytes = session?.modelId === modelId
+    const increase = session?.modelId === modelId
       ? getModelLoadRamIncrease(session.beforeLoadSnapshot, session.afterModelInitSnapshot, session.afterFirstTokenSnapshot)
       : null;
-    // RSS can decrease when replacing a larger model. Keep the estimate for this
-    // load profile distinct from a measured increase and exclude the safety margin.
-    // The plan may still include an optional projector or draft that failed
-    // to initialize. Its memory is not part of the active text-only context.
+    // Process growth can be much smaller than the model even when positive.
+    // Keep the estimate separate and require the actual projector to match.
     const projector = this.activeMultimodalContext;
-    const estimatedRamBytes = ramIncreaseBytes === null && calibration?.modelId === modelId
-      && calibration.predictedProjectorId === (projector?.projectorId ?? null)
-      && calibration.predictedFit?.breakdown.multimodalBytes ===
-        (projector?.projectorSizeBytes ?? 0) + calibration.activeDraftMemoryBytes
-      ? this.toPositiveByteCount(estimateResidentBytes(calibration.predictedFit.breakdown))
+    const estimate = this.activeMemoryEstimate;
+    const estimatedRamBytes = estimate?.modelId === modelId
+      && estimate.projectorId === (projector?.projectorId ?? null)
+      && estimate.projectorBytes === (projector?.projectorSizeBytes ?? 0)
+      ? this.toPositiveByteCount(estimate.bytesWithoutLora + estimate.loraBytes)
       : null;
-    return { ramIncreaseBytes, estimatedRamBytes, fileBytes: this.loadedArtifactIdentity?.sizeBytes ?? null };
+    return {
+      ramIncreaseBytes: increase?.bytes ?? null,
+      ramIncreasePhase: increase?.phase ?? null,
+      estimatedRamBytes,
+      fileBytes: this.loadedArtifactIdentity?.sizeBytes ?? null,
+    };
   }
 
   /**
@@ -7556,6 +7572,7 @@ class LLMEngineService {
       this.lastModelLoadErrorScope = null;
       this.isUnloading = false;
       this.activeCalibrationSession = null;
+      this.activeMemoryEstimate = null;
       this.loadedArtifactIdentity = null;
       this.safeModeLoadLimits = null;
       this.resetRuntimeTelemetry();
@@ -7729,6 +7746,7 @@ class LLMEngineService {
       let speculativeDraftCacheTypeK = advancedLoadParams.specDraftCacheTypeK ?? 'f16';
       let speculativeDraftCacheTypeV = advancedLoadParams.specDraftCacheTypeV ?? 'f16';
       let speculativeDraftExtraMemoryBytes = 0;
+      let speculativeDraftMarginBytes = 0;
       const configuredDraftArtifact = cachedModel && speculativeDecodingForLoad?.mode === 'draft_model'
         ? getConfiguredMtpDraftArtifact(cachedModel)
         : undefined;
@@ -7769,6 +7787,7 @@ class LLMEngineService {
               }, totalMemoryBytes: resolvedTotalMemoryBytes });
               speculativeDraftExtraMemoryBytes = draftFit.breakdown.kvCacheBytes + draftFit.breakdown.computeBytes
                 + draftFit.breakdown.overheadBytes + draftFit.breakdown.safetyMarginBytes;
+              speculativeDraftMarginBytes = draftFit.breakdown.safetyMarginBytes;
               if (speculativeDraftExtraMemoryBytes <= 0) throw new Error('Draft allocation is unknown');
             }
             speculativeDraftSizeBytes = typeof resolvedDraft.fileInfo.size === 'number'
@@ -9803,12 +9822,24 @@ class LLMEngineService {
       }
 
       if (calibrationKeyForLoad && predictedFitForLoad) {
+        const draftActive = this.activeSpeculativeDecoding?.mode === 'draft_model';
+        const draftBytes = draftActive ? (speculativeDraftSizeBytes ?? 0) + speculativeDraftExtraMemoryBytes : 0;
+        const { breakdown } = predictedFitForLoad;
+        const bytesWithoutLora = estimateResidentBytes(breakdown) - loraSizeBytes
+          - (draftActive ? speculativeDraftMarginBytes : 0);
+        this.activeMemoryEstimate = bytesWithoutLora > 0
+          && breakdown.multimodalBytes === (loadTimeProjectorSizeBytes ?? 0) + draftBytes
+          ? {
+              modelId,
+              projectorId: loadTimeProjectorMemory?.projectorId ?? null,
+              projectorBytes: loadTimeProjectorSizeBytes ?? 0,
+              bytesWithoutLora,
+              loraBytes: loraSizeBytes,
+            }
+          : null;
         this.activeCalibrationSession = {
           modelId,
           calibrationKey: calibrationKeyForLoad,
-          predictedProjectorId: loadTimeProjectorMemory?.projectorId ?? null,
-          activeDraftMemoryBytes: this.activeSpeculativeDecoding?.mode === 'draft_model'
-            ? (speculativeDraftSizeBytes ?? 0) + speculativeDraftExtraMemoryBytes : 0,
           predictedFit: predictedFitForLoad,
           observedRawBudgetBytes,
           beforeLoadSnapshot: systemMemorySnapshot,

@@ -10,7 +10,7 @@ export function getModelLoadRamIncrease(
   before: LoadRamSample | null,
   afterInit: LoadRamSample | null,
   afterFirstToken?: LoadRamSample | null,
-): number | null {
+): { bytes: number; phase: 'load' | 'firstToken' } | null {
   if (!before) return null;
   const latest = afterFirstToken && (!afterInit || afterFirstToken.timestampMs > afterInit.timestampMs)
     ? afterFirstToken : null;
@@ -21,7 +21,9 @@ export function getModelLoadRamIncrease(
     for (const after of [latest, afterInit]) {
       if (!after || !(after.timestampMs > before.timestampMs)) continue;
       const end = after[key];
-      if (valid(end)) return end > start ? end - start : null;
+      if (valid(end)) {
+        return end > start ? { bytes: end - start, phase: after === latest ? 'firstToken' : 'load' } : null;
+      }
     }
   }
   return null;

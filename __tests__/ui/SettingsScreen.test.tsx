@@ -1,7 +1,7 @@
 import React from 'react';
 import { Alert, StyleSheet } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { act, fireEvent, render, renderHook } from '@testing-library/react-native';
+import { act, fireEvent, render, renderHook, within } from '@testing-library/react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useChatModelSwitchGuard } from '../../src/hooks/useChatModelSwitchGuard';
 import { SettingsScreen } from '../../src/ui/screens/SettingsScreen';
@@ -298,6 +298,41 @@ describe('SettingsScreen', () => {
     expect(view.getByText('560 MB')).toBeTruthy();
     fireEvent.press(view.getByTestId('settings-open-storage'));
     expect(mockPush).toHaveBeenCalledWith('/storage');
+  });
+
+  it('labels the first decode sample separately from load and storage', async () => {
+    mockEngineState = { activeModelId: 'author/model' };
+    mockEngineIsReady = true;
+    (llmEngineService.getActiveModelUsage as jest.Mock).mockReturnValue({
+      ramIncreaseBytes: 1_500_000_000, ramIncreasePhase: 'firstToken', fileBytes: 755_000_000,
+    });
+    const view = await renderScreen();
+    const memory = within(view.getByTestId('settings-model-memory'));
+    expect(memory.getByText('settings.modelMemoryFirstReply')).toBeTruthy();
+    expect(memory.getByText('≈ 1.5 GB')).toBeTruthy();
+    expect(view.queryByText('settings.modelMemoryIncrease')).toBeNull();
+    expect(view.queryByText('settings.modelMemoryEstimate')).toBeNull();
+    expect(within(view.getByTestId('settings-model-file')).getByText('755 MB')).toBeTruthy();
+    expect(view.queryByTestId('settings-app-memory-growth')).toBeNull();
+  });
+
+  it.each([
+    ['load', 271, 'settings.modelMemoryIncrease'],
+    ['firstToken', 551, 'settings.modelMemoryFirstReply'],
+  ] as const)('keeps the model estimate visible separately from process growth at %s', async (phase, mb, label) => {
+    mockEngineState = { activeModelId: 'author/model' };
+    mockEngineIsReady = true;
+    (llmEngineService.getActiveModelUsage as jest.Mock).mockReturnValue({
+      estimatedRamBytes: 1_200_000_000, ramIncreaseBytes: mb * 1_000_000, ramIncreasePhase: phase, fileBytes: 755_000_000,
+    });
+    const view = await renderScreen();
+    const memory = within(view.getByTestId('settings-model-memory'));
+    expect(memory.getByText('settings.modelMemoryEstimate')).toBeTruthy();
+    expect(memory.getByText('≈ 1.2 GB')).toBeTruthy();
+    const growth = within(view.getByTestId('settings-app-memory-growth'));
+    expect(growth.getByText(label)).toBeTruthy();
+    expect(growth.getByText(`+${mb} MB`)).toBeTruthy();
+    expect(view.getByText('2.0 GB')).toBeTruthy();
   });
 
   it.each([

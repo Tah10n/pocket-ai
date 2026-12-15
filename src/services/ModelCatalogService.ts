@@ -4563,6 +4563,8 @@ export class ModelCatalogService {
         || typeof remoteModel.localPath === 'string'
         || typeof remoteModel.downloadedAt === 'number'
         || typeof remoteModel.downloadIntegrity === 'object'
+        || remoteModel.thinkingCapability !== undefined
+        || remoteModel.thinkingProbeBlocked !== undefined
         || remoteModel.downloadProgress > 0
         || typeof remoteModel.resumeData === 'string'
         || typeof remoteModel.downloadErrorAt === 'number'
@@ -4799,6 +4801,8 @@ export class ModelCatalogService {
       // Native receipts belong to the current registry record, never a catalog
       // snapshot. The normalizer below retains only the final exact file identity.
       roleValidation: localModel.roleValidation,
+      thinkingCapability: shouldResetLocalDownloadState ? undefined : localModel.thinkingCapability,
+      thinkingProbeBlocked: shouldResetLocalDownloadState ? undefined : localModel.thinkingProbeBlocked,
       decisionOnly: remoteModel.decisionOnly?.source === 'gguf' ? remoteModel.decisionOnly : localModel.decisionOnly,
       size: resolvedSize,
       hfRevision: remoteModel.hfRevision ?? localModel.hfRevision,

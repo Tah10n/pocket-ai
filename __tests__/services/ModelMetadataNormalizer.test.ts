@@ -2,6 +2,7 @@ import { normalizePersistedModelMetadata } from '../../src/services/ModelMetadat
 import { LifecycleStatus, ModelAccessState } from '../../src/types/models';
 import { buildMainModelArtifactId } from '../../src/utils/modelArtifacts';
 import { resolveEffectiveActiveVariantNativeSupport } from '../../src/utils/modelCapabilities';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 import {
   buildLegacyProjectorArtifactId,
   buildProjectorArtifactId,
@@ -1875,6 +1876,24 @@ describe('ModelMetadataNormalizer', () => {
 
     expect(normalized.multimodalReadiness?.support).toEqual(['vision']);
     expect(normalized.multimodalReadiness?.requestedSupport).toEqual(['vision', 'audio']);
+  });
+
+  it('only restores a thinking probe for the same installed GGUF and runtime', () => {
+    const model = normalizePersistedModelMetadata({
+      id: 'org/model', localPath: 'test.gguf', size: 1024,
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, sha256: VALID_SHA256,
+    });
+    const result = { detectedAt: 123, supportsThinking: false, canDisableThinking: true };
+    const verified = bindThinkingCapability(model, result);
+    const stored = { ...model, thinkingCapability: verified };
+    expect(normalizePersistedModelMetadata(stored).thinkingCapability).toEqual(verified);
+    for (const changed of [
+      { thinkingCapability: result }, { thinkingCapability: { ...verified, runtimeVersion: 'old' } },
+      { localPath: undefined }, { sha256: OTHER_VALID_SHA256 }, { size: 2048 }, { hfRevision: 'different' },
+      { resolvedFileName: 'new.gguf' }, { downloadIntegrity: { kind: 'sha256' as const, sizeBytes: 1024, checkedAt: 1, sha256: OTHER_VALID_SHA256 } },
+    ]) {
+      expect(normalizePersistedModelMetadata({ ...stored, ...changed }).thinkingCapability).toBeUndefined();
+    }
   });
 
   it('normalizes the persisted fail-closed thinking-probe marker', () => {

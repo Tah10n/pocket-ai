@@ -9,12 +9,8 @@ import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../typ
 import { getModelDiscovery } from '../../utils/modelDiscovery';
 import { getModelDisplayTitle } from '../../utils/modelLabel';
 import type { ProjectorArtifact } from '../../types/multimodal';
-import {
-  getModelAudioCapabilityBadgePresentation,
-  getModelVisionCapabilityBadgePresentation,
-} from '../../utils/modelCapabilities';
+import { getModelCapabilityBadges } from '../../utils/modelCapabilities';
 import { getVariantMemoryBadgePresentation } from '../../utils/modelMemoryBadgePresentation';
-import { resolveModelReasoningCapability } from '../../utils/modelReasoningCapabilities';
 import {
   formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
@@ -93,12 +89,11 @@ const ModelCardComponent = ({
       }
     : model;
   const { chat: showChatCapabilities, roles } = getModelDiscovery(capabilityBadgeModel);
-  const visionBadge = getModelVisionCapabilityBadgePresentation(capabilityBadgeModel);
-  const audioBadge = getModelAudioCapabilityBadgePresentation(capabilityBadgeModel);
-  const supportsReasoning = showChatCapabilities && resolveModelReasoningCapability(
+  const capabilityBadges = getModelCapabilityBadges(
     capabilityBadgeModel,
+    showChatCapabilities,
     activeVariant?.fileName,
-  ).supportsReasoning;
+  );
   const installed = isActive || model.lifecycleStatus === LifecycleStatus.ACTIVE
     || model.lifecycleStatus === LifecycleStatus.DOWNLOADED;
   const remoteAccess = installed ? undefined : model.accessState;
@@ -130,8 +125,8 @@ const ModelCardComponent = ({
       {memoryLabel}
     </ScreenBadge>
   ) : null;
-  const hasBadges = isActive || roles.size > 0 || Boolean(accessBadge || visionBadge || audioBadge)
-    || supportsReasoning || showSizeStatus || (!quantizationAndSize && showMemory);
+  const hasBadges = isActive || roles.size > 0 || accessBadge !== null || capabilityBadges.length > 0
+    || showSizeStatus || (!quantizationAndSize && showMemory);
 
   return (
     <ScreenCard
@@ -193,36 +188,17 @@ const ModelCardComponent = ({
               {accessBadge.text}
             </ScreenBadge>
           ) : null}
-          {visionBadge ? (
+          {capabilityBadges.map(badge => (
             <ScreenBadge
-              tone={visionBadge.tone}
+              key={badge.labelKey}
+              tone={badge.tone}
               {...cardBadgeProps}
-              iconName={visionBadge.iconName}
-              accessibilityLabel={t(showChatCapabilities ? 'models.vision.capabilityLabel' : visionBadge.labelKey)}
+              iconName={badge.iconName}
+              accessibilityLabel={t(badge.accessibilityKey)}
             >
-              {t(visionBadge.labelKey)}
+              {t(badge.labelKey)}
             </ScreenBadge>
-          ) : null}
-          {audioBadge ? (
-            <ScreenBadge
-              tone={audioBadge.tone}
-              {...cardBadgeProps}
-              iconName={audioBadge.iconName}
-              accessibilityLabel={t(showChatCapabilities ? 'models.audio.capabilityLabel' : audioBadge.labelKey)}
-            >
-              {t(audioBadge.labelKey)}
-            </ScreenBadge>
-          ) : null}
-          {supportsReasoning ? (
-            <ScreenBadge
-              tone="accent"
-              {...cardBadgeProps}
-              iconName="psychology"
-              accessibilityLabel={t('models.reasoning.capabilityLabel')}
-            >
-              {t('models.reasoning.badge')}
-            </ScreenBadge>
-          ) : null}
+          ))}
           {!quantizationAndSize ? memoryIndicator : null}
           {showSizeStatus ? (
             <ScreenBadge

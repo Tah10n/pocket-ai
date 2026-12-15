@@ -34,6 +34,7 @@ import { EngineStatus, LifecycleStatus, type ModelMetadata, type ModelMetadataTr
 import { clampContextWindowTokens, resolveContextWindowCeiling } from '@/utils/contextWindow';
 import { resolveModelCapabilitySnapshot } from '@/utils/modelCapabilities';
 import { getExtendedLoadProfileIdentity, hasPersistedLoadProfileChanges } from '@/utils/modelLoadProfile';
+import { getInstalledThinkingCapability } from '@/utils/modelThinkingProbe';
 import { handleModelLoadMemoryPolicyError } from '@/utils/modelLoadMemoryPolicyPrompt';
 import {
   clampReasoningEffort,
@@ -124,10 +125,6 @@ function resolveHeuristicModel(
           ...(model.gguf ?? {}),
         }
     : undefined;
-  const resolvedThinkingCapability = preferPersisted
-    ? persistedModel.thinkingCapability ?? model.thinkingCapability
-    : model.thinkingCapability ?? persistedModel.thinkingCapability;
-
   return {
     ...model,
     size: preferPersisted ? persistedModel.size ?? model.size : model.size ?? persistedModel.size,
@@ -135,7 +132,7 @@ function resolveHeuristicModel(
     sha256: preferPersisted ? persistedModel.sha256 ?? model.sha256 : model.sha256 ?? persistedModel.sha256,
     metadataTrust: resolvedMetadataTrust,
     gguf: resolvedGguf,
-    thinkingCapability: resolvedThinkingCapability,
+    thinkingCapability: getInstalledThinkingCapability(model, persistedModel),
     maxContextTokens: resolvedMaxContextTokens,
     hasVerifiedContextWindow: resolvedHasVerifiedContextWindow,
     capabilitySnapshot: preferPersisted
@@ -660,6 +657,7 @@ export function useModelParametersSheetController({
         : Promise.resolve(refreshTargetModel),
     ])
       .then(([totalMemoryBytes, resolvedModel]) => {
+        if (isCancelled) return;
         const resolvedGpuLayersCeiling = llmEngineService.ensurePersistedCapabilitySnapshot(resolvedModel)?.gpuLayersCeiling
           ?? stableGpuLayersCeiling;
 

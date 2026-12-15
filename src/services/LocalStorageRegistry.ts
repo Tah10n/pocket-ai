@@ -764,6 +764,7 @@ function resetProjectorDownloadStates(model: ModelMetadata): boolean {
 function resetLocalDownloadState(model: ModelMetadata): void {
   clearVerifiedLocalDerivedMetadata(model);
 
+  model.thinkingCapability = undefined;
   model.lifecycleStatus = LifecycleStatus.AVAILABLE;
   model.localPath = undefined;
   model.downloadedAt = undefined;

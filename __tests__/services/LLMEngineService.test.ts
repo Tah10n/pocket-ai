@@ -25,7 +25,8 @@ import type { LlmChatMessage } from '../../src/types/chat';
 import { AUDIO_DECODER_FILE_RESERVE_PER_INPUT } from '../../src/services/AudioDecoderAdmission';
 import { MAX_CHAT_AUDIO_ATTACHMENT_BYTES } from '../../src/utils/chatAttachments';
 import { exactPromptTokenCache } from '../../src/services/ExactPromptTokenCache';
-import { EngineStatus, LifecycleStatus } from '../../src/types/models';
+import { EngineStatus, LifecycleStatus, type ModelMetadata } from '../../src/types/models';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 import type { ProjectorArtifact } from '../../src/types/multimodal';
 import { UNKNOWN_PROJECTOR_MEMORY_FIT_FALLBACK_BYTES } from '../../src/utils/memoryFit';
 
@@ -5802,6 +5803,54 @@ describe('LLMEngineService', () => {
     );
   });
 
+  it('persists layer limits without rolling back a newer probe or replacing another GGUF', () => {
+    const original = { id: 'test/model', localPath: 'a.gguf', size: 1024, sha256: 'a'.repeat(64) } as ModelMetadata;
+    const probed = bindThinkingCapability(original, { detectedAt: 3, supportsThinking: true, canDisableThinking: true });
+    const current = { ...original, thinkingCapability: probed, name: 'Newer model data' };
+    (registry.getModel as jest.Mock).mockReturnValue(current);
+    llmEngineService.ensurePersistedCapabilitySnapshot(original);
+    expect(registry.updateModel).toHaveBeenCalledWith(expect.objectContaining({
+      ...current, capabilitySnapshot: expect.anything(),
+    }));
+    const measured = { gguf: { totalBytes: 1024 }, metadataTrust: 'verified_local' as const, size: 1024 };
+    llmEngineService.ensurePersistedCapabilitySnapshot(original, measured);
+    expect(registry.updateModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      ...current, ...measured, capabilitySnapshot: expect.anything(),
+    }));
+    (registry.updateModel as jest.Mock).mockClear();
+    (registry.getModel as jest.Mock).mockReturnValue({ ...current, sha256: 'b'.repeat(64) });
+    llmEngineService.ensurePersistedCapabilitySnapshot(original);
+    expect(registry.updateModel).not.toHaveBeenCalled();
+  });
+
+  it('ignores late probe results if another GGUF replaces the file under the same model ID', async () => {
+    const previousEnv = process.env.NODE_ENV;
+    (process.env as any).NODE_ENV = 'development';
+    const initial = { id: 'test/model', lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'model.gguf', size: 1024 };
+    (registry.getModel as jest.Mock).mockReturnValue(initial);
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    try {
+      getFormattedChatMock().mockImplementation(async (_messages, _tools, options) => {
+        await pending;
+        return options?.enable_thinking
+          ? { prompt: 'Prompt <think>', thinking_start_tag: '<think>', thinking_end_tag: '</think>' }
+          : { prompt: 'Prompt', thinking_forced_open: false };
+      });
+      await llmEngineService.load(initial.id, { forceReload: true });
+      await waitForMockCall(getFormattedChatMock());
+      expect(llmEngineService.hasActiveContextOperation()).toBe(true);
+      (registry.getModel as jest.Mock).mockReturnValue({ ...initial, localPath: 'other.gguf' });
+      finish();
+      await waitForCondition(() => !llmEngineService.hasActiveContextOperation(), 'late probe drain');
+      expect(getFormattedChatMock()).toHaveBeenCalledTimes(2);
+      expect(registry.updateModel).not.toHaveBeenCalledWith(expect.objectContaining({ thinkingCapability: expect.anything() }));
+    } finally {
+      finish();
+      (process.env as any).NODE_ENV = previousEnv;
+    }
+  });
+
   it('persists thinking capability snapshot during load when probe succeeds', async () => {
     const previousEnv = process.env.NODE_ENV;
     (process.env as any).NODE_ENV = 'development';
@@ -5866,6 +5915,8 @@ describe('LLMEngineService', () => {
           canDisableThinking: false,
           thinkingStartTag: '<|channel>thought',
           thinkingEndTag: '<channel|>',
+          fileIdentity: expect.any(String),
+          runtimeVersion: expect.any(String),
         }),
       }));
     } finally {

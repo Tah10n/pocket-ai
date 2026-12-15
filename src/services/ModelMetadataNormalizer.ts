@@ -59,6 +59,7 @@ import { normalizeMultimodalReadinessState as normalizeReadinessSupport } from '
 import { resolveActiveModelVariant } from '../utils/activeModelVariant';
 import { normalizeModelSpeculativeDecodingConfig } from '../utils/modelSpeculativeDecoding';
 import { filterModelRoleEvidenceForFile, getModelFileIdentity, hasStaleModelGgufRoleEvidence, resolveDecisionOnlyMarker, inferModelRoleEvidence, mergeModelRoleEvidence, normalizeModelRoleEvidence, normalizeModelRoleValidation, withoutModelGgufRoleMetadata } from '../utils/modelRoles';
+import { isCurrentThinkingCapability } from '../utils/modelThinkingProbe';
 import {
   canonicalizeProjectorCandidateAliases,
   getProjectorExactScopeKey,
@@ -499,12 +500,16 @@ function normalizeGgufMetadata(value: unknown): ModelGgufMetadata | undefined {
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-function normalizeThinkingCapabilitySnapshot(value: unknown): ModelThinkingCapabilitySnapshot | undefined {
+function normalizeThinkingCapabilitySnapshot(
+  value: unknown,
+  file: Parameters<typeof isCurrentThinkingCapability>[0],
+): ModelThinkingCapabilitySnapshot | undefined {
   if (!value || typeof value !== 'object') {
     return undefined;
   }
 
   const record = value as Record<string, unknown>;
+  if (!isCurrentThinkingCapability(file, record)) return undefined;
   const detectedAt = typeof record.detectedAt === 'number' && Number.isFinite(record.detectedAt)
     ? Math.max(0, Math.round(record.detectedAt))
     : null;
@@ -529,6 +534,8 @@ function normalizeThinkingCapabilitySnapshot(value: unknown): ModelThinkingCapab
   }
 
   return {
+    fileIdentity: record.fileIdentity,
+    runtimeVersion: record.runtimeVersion,
     detectedAt,
     supportsThinking,
     canDisableThinking,
@@ -753,9 +760,6 @@ export function normalizePersistedModelMetadata(
   const normalizedModelSpeculativeDecoding = normalizeModelSpeculativeDecodingConfig(
     (model as PersistedModelMetadata & { speculativeDecoding?: unknown }).speculativeDecoding,
   );
-  const thinkingCapability = normalizeThinkingCapabilitySnapshot(
-    (model as PersistedModelMetadata & { thinkingCapability?: unknown }).thinkingCapability,
-  );
   const thinkingProbeBlocked = normalizeThinkingProbeBlockedMarker(
     (model as PersistedModelMetadata & { thinkingProbeBlocked?: unknown }).thinkingProbeBlocked,
   );
@@ -884,6 +888,9 @@ export function normalizePersistedModelMetadata(
     id: model.id, downloadUrl, hfRevision: normalizedRevision,
     resolvedFileName: normalizedResolvedFileName, sha256: normalizedSha256, size,
   };
+  const thinkingCapability = hasMismatchedSha256Integrity
+    ? undefined
+    : normalizeThinkingCapabilitySnapshot(model.thinkingCapability, { ...roleFile, localPath });
   const hasStaleGgufRoleMetadata = hasStaleModelGgufRoleEvidence(model.roleEvidence, roleFile)
     || (model.decisionOnly?.source === 'gguf' && model.decisionOnly.fileIdentity !== getModelFileIdentity(roleFile));
   const gguf = shouldClearVerifiedLocalTrust ? undefined

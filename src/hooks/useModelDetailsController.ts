@@ -805,6 +805,8 @@ export function useModelDetailsController(modelId: string, initialVariantId?: st
         lifecycleStatus: LifecycleStatus.AVAILABLE,
         downloadProgress: 0,
         localPath: undefined,
+        thinkingCapability: undefined,
+        thinkingProbeBlocked: undefined,
         downloadedAt: undefined,
         downloadIntegrity: undefined,
         resumeData: undefined,

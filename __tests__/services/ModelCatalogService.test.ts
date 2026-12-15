@@ -21,6 +21,7 @@ import { ModelCatalogCacheStore } from '../../src/services/ModelCatalogCacheStor
 import { createStorage } from '../../src/services/storage';
 import { performanceMonitor } from '../../src/services/PerformanceMonitor';
 import { getModelFileIdentity } from '../../src/utils/modelRoles';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 
 jest.mock('../../src/services/HardwareListenerService', () => ({
   hardwareListenerService: {
@@ -434,6 +435,38 @@ describe('ModelCatalogService', () => {
       // Reopening details must neither drop a valid receipt nor resurrect an old one.
       expect((await service.getModelDetails(id)).roleValidation).toEqual(expectedReceipt);
       expect(persisted.roleValidation).toEqual(expectedReceipt);
+    } finally {
+      service.dispose();
+      mockedRegistry.updateModel.mockReset();
+    }
+  });
+
+  it.each(['unchanged', 'revision', 'sha256'])('keeps a live probe completed during a details request only for the same GGUF (%s)', async change => {
+    const id = 'org/probe';
+    const file = 'model.Q4_K_M.gguf';
+    const local = {
+      ...makeLocalModel(id), resolvedFileName: file, hfRevision: 'rev1', size: 145_000_000,
+      downloadUrl: `https://huggingface.co/${id}/resolve/rev1/${file}`, sha256: TREE_SHA256,
+    };
+    let persisted: ModelMetadata = local;
+    const result = bindThinkingCapability(local, { detectedAt: 2, supportsThinking: false, canDisableThinking: true });
+    mockedRegistry.getModel.mockImplementation(modelId => id === modelId ? persisted : undefined);
+    mockedRegistry.updateModel.mockImplementation(updated => { persisted = updated; });
+    const service = new ModelCatalogService();
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/README.md')) return { ok: false, status: 404, text: async () => '' };
+      persisted = { ...local, thinkingCapability: result };
+      return { ok: true, json: async () => ({ id, sha: change === 'revision' ? 'rev2' : 'rev1',
+        siblings: [{ rfilename: file, size: local.size, lfs: { sha256: change === 'sha256' ? OTHER_TREE_SHA256 : TREE_SHA256 } }] }) };
+    }) as jest.Mock;
+    try {
+      const detail = await service.getModelDetails(id);
+      const expected = change === 'unchanged' ? result : undefined;
+      expect(mockedRegistry.updateModel).toHaveBeenCalled();
+      expect(detail.sha256).toBe(change === 'sha256' ? OTHER_TREE_SHA256 : TREE_SHA256);
+      expect(detail.thinkingCapability).toEqual(expected);
+      expect(persisted.thinkingCapability).toEqual(expected);
+      expect(service.getCachedModel(id)?.thinkingCapability).toEqual(expected);
     } finally {
       service.dispose();
       mockedRegistry.updateModel.mockReset();

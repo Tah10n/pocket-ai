@@ -33,10 +33,7 @@ import { Text } from '@/components/ui/text';
 import { ValueSelectorRow } from '@/components/ui/ValueSelectorRow';
 import { useModelDetailsController } from '@/hooks/useModelDetailsController';
 import { EngineStatus, LifecycleStatus, ModelAccessState } from '@/types/models';
-import {
-  getModelAudioCapabilityBadgePresentation,
-  getModelVisionCapabilityBadgePresentation,
-} from '@/utils/modelCapabilities';
+import { getModelCapabilityBadges } from '@/utils/modelCapabilities';
 import { getVariantMemoryBadgePresentation } from '@/utils/modelMemoryBadgePresentation';
 import { isChatCatalogModel } from '@/utils/modelDiscovery';
 import { getModelDisplayTitle } from '@/utils/modelLabel';
@@ -196,8 +193,9 @@ export function ModelDetailsScreen() {
     ? `${detailsQuantizationLabel} - ${fileLabel}`
     : null;
   const shouldShowStandaloneDetailsMemoryBadge = !variantSelectorValue && shouldShowDetailsMemoryBadge;
-  const detailsVisionBadge = detailsPresentationModel ? getModelVisionCapabilityBadgePresentation(detailsPresentationModel) : null;
-  const detailsAudioBadge = detailsPresentationModel ? getModelAudioCapabilityBadgePresentation(detailsPresentationModel) : null;
+  const capabilityBadges = detailsPresentationModel
+    ? getModelCapabilityBadges(detailsPresentationModel, canChat, activeVariant?.fileName)
+    : [];
   const detailsProjectorLifecycle = detailsPresentationModel && canChat
     ? selectModelProjectorLifecycleState(detailsPresentationModel)
     : null;
@@ -317,16 +315,19 @@ export function ModelDetailsScreen() {
                           {accessBadge.label}
                         </ScreenBadge>
                       )}
-                      {detailsVisionBadge ? (
-                        <ScreenBadge tone={detailsVisionBadge.tone} size="micro" iconName={detailsVisionBadge.iconName}>
-                          {t(detailsVisionBadge.labelKey)}
+                      {capabilityBadges.map(badge => (
+                        <ScreenBadge
+                          key={badge.labelKey}
+                          tone={badge.tone}
+                          size="micro"
+                          className="max-w-full"
+                          textClassName="min-w-0 shrink"
+                          iconName={badge.iconName}
+                          accessibilityLabel={t(badge.accessibilityKey)}
+                        >
+                          {t(badge.labelKey)}
                         </ScreenBadge>
-                      ) : null}
-                      {detailsAudioBadge ? (
-                        <ScreenBadge tone={detailsAudioBadge.tone} size="micro" iconName={detailsAudioBadge.iconName}>
-                          {t(detailsAudioBadge.labelKey)}
-                        </ScreenBadge>
-                      ) : null}
+                      ))}
                       {shouldShowStandaloneDetailsMemoryBadge && detailsMemoryBadge ? (
                         <ScreenBadge tone={detailsMemoryBadge.tone} size="micro" iconName={detailsMemoryBadge.iconName}>
                           {t(detailsMemoryBadge.labelKey)}

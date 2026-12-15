@@ -316,6 +316,7 @@ export function applyModelVariantSelectionIfAvailable(
       downloadedAt: undefined,
       downloadIntegrity: undefined,
       roleValidation: undefined,
+      thinkingProbeBlocked: undefined,
       resumeData: undefined,
       downloadErrorAt: undefined,
       downloadErrorCode: undefined,
@@ -444,6 +445,7 @@ export function applyModelVariantSelection(model: ModelMetadata, variantId: stri
     ...(isDifferentFile ? {
       roleValidation: undefined,
       allowUnknownSizeDownload: false,
+      thinkingProbeBlocked: undefined,
       localPath: undefined,
       downloadedAt: undefined,
       downloadIntegrity: undefined,

@@ -17,6 +17,7 @@ import { PreparedLlamaRequestCache } from './PreparedLlamaRequest';
 import { admitComparisonMemory, buildComparisonNativeProfile, type ComparisonMemoryProfile } from './LLMEngineService.parallel';
 import { getAdapterGguf } from '../utils/ggufSelection';
 import { getDecisionOnlyGguf, getNativeDecisionOnlyMarker } from '../utils/modelRoles';
+import { bindThinkingCapability, isSameModelFile } from '../utils/modelThinkingProbe';
 import { ChatPromptSession, getReusedPromptTokens } from './ChatPromptSession';
 import { startParallelCompletion, enableParallelContext, disableParallelContext,
   cancelParallelCompletions, hasPendingParallelRequests, getParallelContextStatus,
@@ -5573,7 +5574,8 @@ class LLMEngineService {
   }
 
   private launchThinkingCapabilityProbe(modelId: string): void {
-    if (this.shouldSkipThinkingCapabilityProbe(registry.getModel(modelId), modelId)) {
+    const probeModel = registry.getModel(modelId);
+    if (!probeModel || this.shouldSkipThinkingCapabilityProbe(probeModel, modelId)) {
       return;
     }
 
@@ -5602,10 +5604,12 @@ class LLMEngineService {
 
       if (thinkingCapability && isProbeStillCurrent()) {
         const model = registry.getModel(modelId);
-        if (model && isProbeStillCurrent() && !areThinkingCapabilitySnapshotsEqual(model.thinkingCapability, thinkingCapability)) {
+        if (model && isProbeStillCurrent() && isSameModelFile(model, probeModel)
+          && model.downloadedAt === probeModel.downloadedAt
+          && !areThinkingCapabilitySnapshotsEqual(model.thinkingCapability, thinkingCapability)) {
           registry.updateModel({
             ...model,
-            thinkingCapability,
+            thinkingCapability: bindThinkingCapability(model, thinkingCapability),
           });
         }
       }
@@ -6099,7 +6103,10 @@ class LLMEngineService {
     return this.safeModeLoadLimits ? { ...this.safeModeLoadLimits } : null;
   }
 
-  public ensurePersistedCapabilitySnapshot(model: ModelMetadata | undefined): {
+  public ensurePersistedCapabilitySnapshot(
+    model: ModelMetadata | undefined,
+    measured?: Pick<ModelMetadata, 'gguf' | 'metadataTrust' | 'size'>,
+  ): {
     modelLayerCount: number | null;
     gpuLayersCeiling: number;
   } | null {
@@ -6107,12 +6114,18 @@ class LLMEngineService {
       return null;
     }
 
-    const resolvedCapability = resolveModelCapabilitySnapshot(model);
-    if (!resolvedCapability.isCurrentPersisted && registry.getModel(model.id)) {
-      registry.updateModel({
-        ...model,
-        capabilitySnapshot: resolvedCapability.snapshot,
-      });
+    const resolvedCapability = resolveModelCapabilitySnapshot(measured ? { ...model, ...measured } : model);
+    if (!resolvedCapability.isCurrentPersisted) {
+      // The sheet may have opened before a download or a native probe finished.
+      // Never write its older model object back over the live registry entry.
+      const current = registry.getModel(model.id);
+      if (current && isSameModelFile(model, current) && current.downloadedAt === model.downloadedAt) {
+        const updated = measured ? { ...current, ...measured } : current;
+        const latest = resolveModelCapabilitySnapshot(updated);
+        if (!latest.isCurrentPersisted) {
+          registry.updateModel({ ...updated, capabilitySnapshot: latest.snapshot });
+        }
+      }
     }
 
     return {
@@ -7540,9 +7553,9 @@ class LLMEngineService {
 
       const loadParams = resolvedLoadParams ?? getModelLoadParametersForModel(modelId);
       const advancedLoadParams = sanitizeAdvancedLoadParameters(loadParams);
-      const modelForLora = registry.getModel(modelId);
-      const resolvedLora = modelForLora
-        ? await resolveLoraProfileForLoad(modelForLora, advancedLoadParams.loraAdapters)
+      const modelAtLoadStart = registry.getModel(modelId);
+      const resolvedLora = modelAtLoadStart
+        ? await resolveLoraProfileForLoad(modelAtLoadStart, advancedLoadParams.loraAdapters)
         : { adapters: [], sizeBytes: 0, profile: [] };
       if (advancedLoadParams.loraAdapters !== undefined) advancedLoadParams.loraAdapters = resolvedLora.profile;
       let allocationIdentity = getOptionalAdvancedLoadProfileIdentity(advancedLoadParams);
@@ -7615,9 +7628,9 @@ class LLMEngineService {
         // attach a negative capability to a replacement file or an unverified download.
         try {
           const current = registry.getModel(modelId);
-          const decisionOnly = modelForLora && getNativeDecisionOnlyMarker(modelForLora);
-          if (decisionOnly && current?.localPath === localPath && modelForLora?.localPath === localPath
-            && current.size === fileInfo.size && current.downloadedAt === modelForLora.downloadedAt
+          const decisionOnly = modelAtLoadStart && getNativeDecisionOnlyMarker(modelAtLoadStart);
+          if (decisionOnly && current?.localPath === localPath && modelAtLoadStart?.localPath === localPath
+            && current.size === fileInfo.size && current.downloadedAt === modelAtLoadStart.downloadedAt
             && getNativeDecisionOnlyMarker(current)?.fileIdentity === decisionOnly.fileIdentity) {
             registry.updateModel({ ...current, decisionOnly });
           }
@@ -7850,8 +7863,7 @@ class LLMEngineService {
         ? Math.round(fileInfo.size)
         : null;
       const stableCapability = cachedModel
-        ? this.ensurePersistedCapabilitySnapshot({
-          ...cachedModel,
+        ? this.ensurePersistedCapabilitySnapshot(cachedModel, {
           gguf: ggufMetadata as ModelMetadata['gguf'],
           metadataTrust: modelInfo !== null ? 'verified_local' : cachedModel.metadataTrust,
           size: verifiedFileSizeBytes ?? cachedModel.size,
@@ -9944,23 +9956,25 @@ class LLMEngineService {
       if (!this.auxiliaryOperation && !this.autotuneReserved) updateSettings({ activeModelId: modelId });
 
       const modelForThinkingProbe = registry.getModel(modelId);
-      if (retryBlockedCapabilityProbes && modelForThinkingProbe?.thinkingCapability === undefined) {
-        // All awaited load work and ownership barriers have succeeded. This is
-        // the first safe point to consume explicit retry consent.
-        this.resetThinkingCapabilityProbeBlock(modelId);
-      }
-      const shouldProbeThinkingCapability = !this.shouldSkipThinkingCapabilityProbe(
-        retryBlockedCapabilityProbes && modelForThinkingProbe
-          ? { ...modelForThinkingProbe, thinkingProbeBlocked: undefined }
-          : modelForThinkingProbe,
-        modelId,
-      ) && (modelForThinkingProbe ? modelForThinkingProbe.thinkingCapability === undefined : true);
-
-      // Queue the passive probe only after the completion-priority projector
-      // operation so it cannot overtake the initial native owner.
-      const shouldLaunchThinkingProbe = process.env.NODE_ENV !== 'test';
-      if (shouldProbeThinkingCapability && shouldLaunchThinkingProbe) {
-        this.launchThinkingCapabilityProbe(modelId);
+      // File inspection may have filled in the missing size. A different
+      // download under this model ID must not consume the retry or the result.
+      if (modelAtLoadStart?.localPath === localPath && modelForThinkingProbe
+        && modelAtLoadStart.downloadedAt === modelForThinkingProbe.downloadedAt
+        && (isSameModelFile(modelAtLoadStart, modelForThinkingProbe)
+          || (verifiedFileSizeBytes !== null
+            && isSameModelFile({ ...modelAtLoadStart, size: verifiedFileSizeBytes }, modelForThinkingProbe)))) {
+        const retry = retryBlockedCapabilityProbes && modelForThinkingProbe.thinkingCapability === undefined;
+        if (retry) {
+          this.resetThinkingCapabilityProbeBlock(modelId);
+        }
+        const blocked = this.shouldSkipThinkingCapabilityProbe(
+          retry ? { ...modelForThinkingProbe, thinkingProbeBlocked: undefined } : modelForThinkingProbe,
+          modelId,
+        );
+        // The passive probe cannot overtake the completion-priority projector operation.
+        if (!blocked && !modelForThinkingProbe.thinkingCapability && process.env.NODE_ENV !== 'test') {
+          this.launchThinkingCapabilityProbe(modelId);
+        }
       }
       initTotalOutcome = 'success';
     } catch (error) {

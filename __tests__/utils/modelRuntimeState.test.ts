@@ -2,6 +2,7 @@ import { sanitizeCatalogModelRuntimeState } from '../../src/services/ModelCatalo
 import { normalizePersistedModelMetadata } from '../../src/services/ModelMetadataNormalizer';
 import { bindManagedCompanion, getCompanionBindingIdentity, getSelectedManagedCompanions } from '../../src/utils/modelArtifacts';
 import { mergeModelWithRuntimeState } from '../../src/utils/modelRuntimeState';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 import { getModelFileIdentity } from '../../src/utils/modelRoles';
 import {
   LifecycleStatus,
@@ -67,6 +68,26 @@ function makeMtpDraft(overrides: Partial<ModelArtifactMetadata> = {}): ModelArti
 }
 
 describe('modelRuntimeState', () => {
+  it('takes both positive and negative thinking probes only from the matching live file', () => {
+    const file = makeModel({ lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'model.gguf', size: 1024 });
+    const stale = { ...file, thinkingCapability: bindThinkingCapability(file, {
+      detectedAt: 1, supportsThinking: true, canDisableThinking: true,
+    }) };
+    const latest = { ...file, thinkingCapability: bindThinkingCapability(file, {
+      detectedAt: 2, supportsThinking: false, canDisableThinking: true,
+    }) };
+    expect(mergeModelWithRuntimeState(file, { localModel: stale }).thinkingCapability).toEqual(stale.thinkingCapability);
+    expect(mergeModelWithRuntimeState(stale, { localModel: latest, queuedItem: stale }).thinkingCapability)
+      .toEqual(latest.thinkingCapability);
+    expect(mergeModelWithRuntimeState(stale, { localModel: file }).thinkingCapability).toBeUndefined();
+    expect(mergeModelWithRuntimeState(stale, {}).thinkingCapability).toBeUndefined();
+    expect(mergeModelWithRuntimeState(stale, { queuedItem: stale }).thinkingCapability).toBeUndefined();
+    expect(mergeModelWithRuntimeState({ ...file, sha256: REMOTE_SHA256 }, {
+      localModel: { ...latest, sha256: LOCAL_SHA256 },
+    }).thinkingCapability).toBeUndefined();
+    expect(sanitizeCatalogModelRuntimeState(stale).thinkingCapability).toBeUndefined();
+  });
+
   it('preserves the bound source of an installed synthetic QA model through details hydration', () => {
     const base = normalizePersistedModelMetadata(makeModel({
       id: 'pocket-ai/android-qa-smollm2-135m-instruct-q8',

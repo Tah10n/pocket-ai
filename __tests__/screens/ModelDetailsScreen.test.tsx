@@ -6,6 +6,7 @@ import { ModelDetailsScreen } from '../../src/ui/screens/ModelDetailsScreen';
 import { useDownloadStore } from '../../src/store/downloadStore';
 import { EngineStatus, LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../src/types/models';
 import { buildModelCapabilitySnapshot } from '../../src/utils/modelCapabilities';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 import { buildProjectorArtifactId } from '../../src/utils/modelProjectors';
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -181,10 +182,10 @@ jest.mock('../../src/components/ui/ScreenShell', () => ({
     const { Pressable } = jest.requireActual('react-native');
     return mockReact.createElement(Pressable, { onPress, ...props }, children);
   },
-  ScreenBadge: ({ children }: any) => {
+  ScreenBadge: ({ children, accessibilityLabel }: any) => {
     const mockReact = jest.requireActual('react');
     const { View, Text } = jest.requireActual('react-native');
-    return mockReact.createElement(View, null, mockReact.createElement(Text, null, children));
+    return mockReact.createElement(View, null, mockReact.createElement(Text, { accessibilityLabel }, children));
   },
   ScreenChip: ({ label, children }: any) => {
     const mockReact = jest.requireActual('react');
@@ -533,6 +534,10 @@ describe('ModelDetailsScreen', () => {
       fitsInRam: true, memoryFitDecision: 'fits_high_confidence', gguf: quantized ? { sizeLabel: 'Q8_0' } : undefined,
       lifecycleStatus: LifecycleStatus.DOWNLOADED, tags: [], architectures: [], modelType: undefined,
       roleEvidence: [{ role: 'embedding', source: 'pipeline_tag', confidence: 'declared' }] };
+    mockRegistryGetModel.mockReturnValue({
+      ...specialized,
+      thinkingCapability: bindThinkingCapability(specialized, { detectedAt: 1, supportsThinking: true, canDisableThinking: true }),
+    });
     const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
     modelCatalogService.getCachedModel.mockReturnValue(specialized);
     modelCatalogService.getModelDetails.mockResolvedValue(specialized);
@@ -540,6 +545,7 @@ describe('ModelDetailsScreen', () => {
     await act(async () => { await Promise.resolve(); });
     expect(screen.getByText('resources.select')).toBeTruthy();
     expect(screen.getByTestId('resource-check-embedding')).toBeTruthy();
+    expect(screen.queryByText('models.reasoning.badge')).toBeNull();
     expect(screen.queryByText('models.load')).toBeNull();
     expect(screen.queryByTestId('settings-org/model')).toBeNull();
     expect(screen.queryByText('models.ramFitYes')).toBeNull();
@@ -1365,6 +1371,62 @@ describe('ModelDetailsScreen', () => {
     expect(screen.getByText('17.93 GB including companion files')).toBeTruthy();
     expect(screen.getByTestId('model-details-variant-selector-org/model').props.accessibilityLabel)
       .toContain('Q4_K_M - 16.56 GB. 17.93 GB including companion files');
+  });
+
+  it.each([undefined, false, true])('matches the catalog reasoning badge for the selected file (probe %s)', async supportsThinking => {
+    const fileName = 'Qwen3-Q4_K_M.gguf';
+    const model = createModel({
+      downloadUrl: `https://huggingface.co/org/model/resolve/main/${fileName}`,
+      activeVariantId: fileName,
+      resolvedFileName: fileName,
+      variants: [{ variantId: fileName, fileName, quantizationLabel: 'Q4_K_M', size: 1024 }],
+    });
+    if (supportsThinking !== undefined) {
+      mockRegistryGetModel.mockReturnValue({
+        ...model, localPath: 'installed.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED,
+        thinkingCapability: bindThinkingCapability(model, { detectedAt: 1, supportsThinking, canDisableThinking: true }),
+      });
+    }
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(model);
+    modelCatalogService.getModelDetails.mockResolvedValue(model);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+    if (supportsThinking === false) {
+      expect(screen.queryByText('models.reasoning.badge')).toBeNull();
+    } else {
+      expect(screen.getByText('models.reasoning.badge').props.accessibilityLabel)
+        .toBe('models.reasoning.capabilityLabel');
+    }
+  });
+
+  it('updates open details when the loaded file is probed and drops the result on removal', async () => {
+    const { registry } = jest.requireMock('../../src/services/LocalStorageRegistry');
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    const local = createModel({ localPath: 'installed.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED });
+    const result = bindThinkingCapability(local, { detectedAt: 17, supportsThinking: true, canDisableThinking: true });
+    modelCatalogService.getCachedModel.mockReturnValue(mockDetailModel);
+    modelCatalogService.getModelDetails.mockResolvedValue(mockDetailModel);
+    mockRegistryGetModel.mockReturnValue(local);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText('models.reasoning.badge')).toBeNull();
+    const notify = registry.subscribeModels.mock.calls.at(-1)[0];
+    try {
+      mockRegistryGetModel.mockReturnValue({ ...local, thinkingCapability: result });
+      registry.getModelsRevision.mockReturnValue(1);
+      await act(async () => { notify(); });
+      expect(screen.getByText('models.reasoning.badge')).toBeTruthy();
+      mockRegistryGetModel.mockReturnValue(undefined);
+      registry.getModelsRevision.mockReturnValue(2);
+      await act(async () => { notify(); });
+      expect(screen.queryByText('models.reasoning.badge')).toBeNull();
+    } finally {
+      screen.unmount();
+      registry.getModelsRevision.mockReturnValue(0);
+    }
   });
 
   it('renders an audio badge for native-audio model details', async () => {

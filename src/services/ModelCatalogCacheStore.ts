@@ -1361,8 +1361,8 @@ export function sanitizeCatalogModelRuntimeState(
   return normalizePersistedModelMetadata({
     ...model,
     localPath: undefined,
-    // Capability-probe recovery is private runtime state. Never let its local
-    // artifact identity cross into anonymous catalog/search persistence.
+    // Probe results and recovery markers belong only to the installed file.
+    thinkingCapability: undefined,
     thinkingProbeBlocked: undefined,
     downloadedAt: undefined,
     roleValidation: undefined,

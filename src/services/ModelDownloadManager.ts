@@ -35,6 +35,7 @@ import { notificationService, type DownloadErrorReason } from './NotificationSer
 import { PrivateStorageUnavailableError, getPrivateStorageHealthSnapshot, isPrivateStorageWritable } from './storage';
 import { GgufValidationError, validateGgufFileHeader } from '../utils/ggufValidation';
 import { normalizeSha256Digest } from '../utils/sha256';
+import { getInstalledThinkingCapability, isSameModelFile } from '../utils/modelThinkingProbe';
 import { normalizeDownloadResumeData } from '../utils/downloadResumeData';
 import { getCompanionSourceIdentity, getManagedCompanionArtifacts, isManagedCompanionArtifact, getCompanionBindingIdentity,
   deriveArtifactsFromLegacyModel,
@@ -898,6 +899,8 @@ export class ModelDownloadManager {
       // A mutable source can return different bytes of the same size without a
       // published digest. Only reuse retains a previous native operation check.
       roleValidation: preserveExistingVerifiedLocalMetadata ? model.roleValidation : undefined,
+      thinkingCapability: undefined,
+      thinkingProbeBlocked: undefined,
       gguf: shouldCarryForwardGgufMetadata && hasPositiveDownloadedSize
         ? {
           ...(ggufMetadata ?? {}),
@@ -1016,6 +1019,17 @@ export class ModelDownloadManager {
       downloadErrorCode: undefined,
       downloadErrorMessage: undefined,
     };
+  }
+
+  private publishDownloadedModel(model: ModelMetadata, reusedBase: boolean): void {
+    const current = reusedBase ? registry.getModel(model.id) : undefined;
+    registry.updateModel({
+      ...model,
+      downloadedAt: current && isSameModelFile(model, current) ? current.downloadedAt : model.downloadedAt,
+      thinkingCapability: getInstalledThinkingCapability(model, current),
+      // The engine checks recovery markers against the actual file at load.
+      thinkingProbeBlocked: current?.localPath === model.localPath ? current?.thinkingProbeBlocked : undefined,
+    });
   }
 
   private withSynchronizedArtifacts(model: ModelMetadata): ModelMetadata {
@@ -1650,7 +1664,7 @@ export class ModelDownloadManager {
             && (failedProjectorId !== undefined || failedSpeculativeDraftId !== undefined);
 
           if (companionFailedWithReusableBase && reusableModelFile) {
-            registry.updateModel(this.withSynchronizedArtifacts(
+            this.publishDownloadedModel(this.withSynchronizedArtifacts(
               this.buildInstalledModelAfterCompanionFailure({
                 model: currentModel,
                 companionFailureUpdates: {
@@ -1659,7 +1673,7 @@ export class ModelDownloadManager {
                 },
                 reusableModelFile,
               }),
-            ));
+            ), true);
             removeFromQueue(model.id);
           } else {
             updateModelInQueue(model.id, {
@@ -2126,7 +2140,7 @@ export class ModelDownloadManager {
       });
 
       assertPrivateStorageWritableForDownloadMutation();
-      registry.updateModel(completedModel);
+      this.publishDownloadedModel(completedModel, reusableModelFile !== null);
       assertPrivateStorageWritableForDownloadMutation();
       removeFromQueue(model.id);
       if (projectorResult || speculativeDraftResult) {
@@ -2197,11 +2211,11 @@ export class ModelDownloadManager {
         );
 
         if (projectorStageFailedAfterBaseVerified && baseModelMemoryFit) {
-          registry.updateModel(this.withSynchronizedArtifacts(this.buildTextReadyModelAfterProjectorFailure({
+          this.publishDownloadedModel(this.withSynchronizedArtifacts(this.buildTextReadyModelAfterProjectorFailure({
             model: currentModel,
             projectorFailureUpdates,
             memoryFit: baseModelMemoryFit,
-          })));
+          })), reusableModelFile !== null);
           removeFromQueue(model.id);
         } else {
           updateModelInQueue(model.id, {

@@ -1,6 +1,7 @@
 import { LifecycleStatus, type ModelMetadata } from '../types/models';
 import { resolveVerifiedLocalShaCompatibility } from '../services/ModelIntegrityMetadata';
 import { applyModelVariantSelectionIfAvailable } from './modelVariants';
+import { getInstalledThinkingCapability } from './modelThinkingProbe';
 import { clearProjectorScopedMemoryFit, shouldClearProjectorScopedMemoryFit } from './projectorMemoryFitInvalidation';
 import { mergeProjectorCandidatesWithRuntimeStateAndIdMap } from './projectorRuntimeState';
 import {
@@ -525,6 +526,7 @@ function mergeModelWithRuntimeStateUncached(
   // Checks are committed to the registry. Its absence of a receipt is also
   // authoritative: stale route/queue snapshots must not revalidate fresh bytes.
   mergedModel.roleValidation = normalizeModelRoleValidation(localModel?.roleValidation, mergedModel);
+  mergedModel.thinkingCapability = getInstalledThinkingCapability(mergedModel, localModel);
   const localDeclaration = getDecisionOnlyGguf(localModel?.gguf);
   if (localDeclaration && localModel && getModelFileIdentity(localModel) === getModelFileIdentity(mergedModel)) {
     mergedModel.gguf = { ...mergedModel.gguf, ...localDeclaration };
@@ -549,9 +551,9 @@ export function mergeModelWithRuntimeState(
       : model.lifecycleStatus === LifecycleStatus.ACTIVE
         ? LifecycleStatus.DOWNLOADED
         : model.lifecycleStatus;
-    const result = lifecycleStatus === model.lifecycleStatus
+    const result = lifecycleStatus === model.lifecycleStatus && !model.thinkingCapability
       ? model
-      : { ...model, lifecycleStatus };
+      : { ...model, lifecycleStatus, thinkingCapability: undefined };
     return cacheRuntimeMerge(model, options, result);
   }
 

@@ -39,6 +39,7 @@ import {
 } from '../../src/utils/modelProjectors';
 import { llmEngineService } from '../../src/services/LLMEngineService';
 import { getModelFileIdentity } from '../../src/utils/modelRoles';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 
 let logSpy: jest.SpyInstance;
 let errorSpy: jest.SpyInstance;
@@ -110,6 +111,7 @@ jest.mock('expo-file-system/legacy', () => ({
 
 jest.mock('../../src/services/LocalStorageRegistry', () => ({
   registry: {
+    getModel: jest.fn(),
     getModels: jest.fn().mockReturnValue([]),
     updateModel: jest.fn(),
     validateRegistry: jest.fn().mockResolvedValue(undefined),
@@ -248,6 +250,7 @@ describe('ModelDownloadManager Basic', () => {
     });
     (huggingFaceTokenService.getToken as jest.Mock).mockResolvedValue(null);
     (mockedRegistry.getModels as jest.Mock).mockReturnValue([]);
+    mockedRegistry.getModel.mockReset();
     (RNFS.hash as jest.Mock).mockResolvedValue(VALID_SHA256);
     (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size: 1000 });
     (FileSystem.readAsStringAsync as jest.Mock).mockResolvedValue(mockValidGgufHeaderBase64);
@@ -531,6 +534,10 @@ describe('ModelDownloadManager Basic', () => {
   it.each([false, true])('keeps native validation only when base bytes were reused: %s', async (reuse) => {
     const subject: ModelMetadata = { ...mockModel, sha256: undefined, localPath: 'model.gguf',
       downloadProgress: reuse ? 1 : 0, lifecycleStatus: LifecycleStatus.QUEUED };
+    const probed = bindThinkingCapability(subject, { detectedAt: 2, supportsThinking: false, canDisableThinking: true });
+    subject.thinkingCapability = { ...probed, detectedAt: 1, supportsThinking: true };
+    const blocked = { status: 'blocked' as const, failedAt: 1, artifactPath: 'model.gguf' };
+    mockedRegistry.getModel.mockReturnValue({ ...subject, downloadedAt: 42, thinkingCapability: probed, thinkingProbeBlocked: blocked });
     subject.roleValidation = [{ role: 'embedding', operation: 'load', runtimeVersion: '0.13.0-rc.3',
       status: 'passed', checkedAt: 100, fileIdentity: getModelFileIdentity(subject) }];
     (FileSystem.createDownloadResumable as jest.Mock).mockReturnValue({ downloadAsync: jest.fn().mockResolvedValue({ status: 200 }) });
@@ -538,6 +545,10 @@ describe('ModelDownloadManager Basic', () => {
     const completed = (mockedRegistry.updateModel as jest.Mock).mock.calls.at(-1)?.[0] as ModelMetadata;
     expect(completed.lifecycleStatus).toBe(LifecycleStatus.DOWNLOADED);
     expect(completed.roleValidation).toEqual(reuse ? subject.roleValidation : undefined);
+    expect(completed.thinkingCapability).toEqual(reuse ? probed : undefined);
+    expect(completed.thinkingProbeBlocked).toEqual(reuse ? blocked : undefined);
+    if (reuse) expect(completed.downloadedAt).toBe(42);
+    else expect(completed.downloadedAt).toBeGreaterThan(42);
     expect(FileSystem.createDownloadResumable).toHaveBeenCalledTimes(reuse ? 0 : 1);
   });
 

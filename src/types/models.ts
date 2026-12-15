@@ -150,6 +150,9 @@ export interface ModelVariant {
 }
 
 export interface ModelThinkingCapabilitySnapshot {
+  /** Set when persisting the native result. Unscoped legacy results need a new probe. */
+  fileIdentity?: string;
+  runtimeVersion?: string;
   detectedAt: number;
   supportsThinking: boolean;
   canDisableThinking: boolean;

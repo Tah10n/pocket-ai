@@ -1,8 +1,8 @@
-import { AppError, getErrorMessage, isAssistantErrorCode } from '../../services/AppError';
+import { AppError, getErrorMessage, resolveSavedAssistantErrorCode } from '../../services/AppError';
 import React, { useEffect, useRef, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { formatDisplayDecimal } from '../../utils/displayNumbers';
+import { formatDisplayDecimal, getDisplayGenerationSpeed, getDraftAcceptancePercent } from '../../utils/displayNumbers';
 import * as Clipboard from 'expo-clipboard';
 import { Box } from '@/components/ui/box';
 import { Image } from '@/components/ui/image';
@@ -248,14 +248,8 @@ const ChatMessageBubbleComponent = ({
     ? sanitizedExplicitAssistantContent
     : assistantPresentation?.finalContent ?? content;
   const shouldAnimateThought = isAssistantStreaming && hasThought;
-  const displayedTokensPerSecond = typeof inferenceMetrics?.predictedPerSecond === 'number'
-    && Number.isFinite(inferenceMetrics.predictedPerSecond)
-    ? inferenceMetrics.predictedPerSecond
-    : tokensPerSec;
-  const showPerformanceLabel =
-    !isUser &&
-    typeof displayedTokensPerSecond === 'number' &&
-    Number.isFinite(displayedTokensPerSecond);
+  const displayedTokensPerSecond = getDisplayGenerationSpeed(inferenceMetrics, tokensPerSec);
+  const showPerformanceLabel = !isUser && displayedTokensPerSecond !== undefined;
   const mtpTelemetryLabel = (() => {
     const mtp = inferenceMetrics?.mtp;
     if (!mtp) {
@@ -283,13 +277,11 @@ const ChatMessageBubbleComponent = ({
       return t('chat.inferenceMetrics.mtpFallback');
     }
 
-    if (!mtp.attempted) {
+    const acceptancePercent = getDraftAcceptancePercent(mtp);
+    if (acceptancePercent === undefined) {
       return t('chat.inferenceMetrics.mtpNotUsed');
     }
 
-    const acceptancePercent = typeof mtp.acceptanceRate === 'number'
-      ? Math.round(mtp.acceptanceRate * 100)
-      : 0;
     return t('chat.inferenceMetrics.mtpAccepted', {
       accepted: mtp.draftTokensAccepted,
       drafted: mtp.draftTokens,
@@ -346,8 +338,9 @@ const ChatMessageBubbleComponent = ({
     ? t('chat.thinkingDescription')
     : t('chat.thoughtDescription');
   const assistantBodyContent = isUser ? content : finalContent;
-  const displayErrorMessage = isAssistantErrorCode(errorCode)
-    ? getErrorMessage(new AppError(errorCode), t)
+  const savedError = resolveSavedAssistantErrorCode(errorCode, errorMessage);
+  const displayErrorMessage = savedError
+    ? getErrorMessage(new AppError(savedError), t)
     : errorCode === 'structured_output_invalid' ? t('structuredOutput.validationFailed') : errorMessage;
   const hasErrorMessage = !isUser && typeof displayErrorMessage === 'string' && displayErrorMessage.trim().length > 0;
   const jsonStatus = isStreaming ? 'streaming'

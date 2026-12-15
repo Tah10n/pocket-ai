@@ -1793,6 +1793,27 @@ const ChatScreenContent = () => {
         repetitionPenalty: rawParamsSource.repetitionPenalty ?? FALLBACK_REPETITION_PENALTY,
         reasoningEffort: rawParamsSource.reasoningEffort ?? 'auto',
     };
+    const handleUsePlainText = () => {
+        if (!isScreenActiveRef.current || isInputDisabled || sendMessageInFlightRef.current
+            || hasActiveChatGenerationWork() || !paramsSource.output || paramsSource.output.mode === 'text') return;
+        const state = useChatStore.getState();
+        if (state.activeThreadId !== activeThreadId) return;
+        // Limit the shortcut to the current conversation. The preset and the
+        // model's saved schema or grammar are still available for new chats.
+        const output = { mode: 'text' } as const;
+        if (activeThread) {
+            const current = state.threads[activeThread.id];
+            if (current?.paramsSnapshot !== activeThread.paramsSnapshot
+                || getThreadActiveModelId(current) !== configurableModelId) return;
+            try {
+                updateThreadParamsSnapshot(activeThread.id, { ...current.paramsSnapshot, output });
+            } catch (error) {
+                showAlertForError('common.actionFailed', 'ChatScreen.usePlainText', error);
+            }
+        } else if (state.newThreadRevision === newThreadRevision) {
+            setDraftParameters({ owner: draftParametersOwner, params: { ...currentParams, output } });
+        }
+    };
     const thermalWarningMessage = hardwareBannerInputs.thermalState === 'critical'
         ? t('chat.thermalDescriptionCritical')
         : t('chat.thermalDescriptionElevated');
@@ -4088,6 +4109,8 @@ const ChatScreenContent = () => {
                         >
                             <ChatInputBar
                                 draft={composerDraft}
+                                responseFormat={paramsSource.output?.mode}
+                                onUsePlainText={handleUsePlainText}
                                 onDraftChange={setComposerDraft}
                                 allowEmptyMessageSend={canSendRetainedRegenerateAttachments}
                                 onSendMessage={handleSendMessage}
@@ -4138,6 +4161,8 @@ const ChatScreenContent = () => {
                         <View onLayout={handleComposerContainerLayout}>
                             <ChatInputBar
                                 draft={composerDraft}
+                                responseFormat={paramsSource.output?.mode}
+                                onUsePlainText={handleUsePlainText}
                                 onInputFocusChange={setInputFocused}
                                 onDraftChange={setComposerDraft}
                                 allowEmptyMessageSend={canSendRetainedRegenerateAttachments}

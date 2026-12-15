@@ -35,7 +35,9 @@
     "apply": "Apply selection", "removeAll": "Remove all adapters", "cancel": "Cancel change", "applying": "Applying adapter configuration; waiting for native completion…", "applied": "Native configuration confirmed. The profile will be restored on normal reload.", "busy": "The context is busy. Wait for generation or other native work to finish.", "memory": "Not enough verified free memory to apply these adapters.", "failed": "Adapter application failed or was cancelled. Check the confirmed state; reload if recovery is required.", "requiresLoaded": "Load this model and wait for generation, downloads and other context work to finish before applying adapters."
   },
   "structuredOutput": {
-    "valid": "JSON validated",
+    "activeFormat": "Reply format · {{format}}",
+    "clearFormat": "Switch from {{format}} to plain text in this chat",
+    "valid": "Valid JSON format",
     "invalid": "JSON validation failed — original output preserved",
     "incomplete": "Incomplete JSON — stopped or token limit reached",
     "streaming": "JSON in progress — not yet validated",
@@ -813,6 +815,7 @@
       "mtpStatusInitializationFallback": "Initialization fallback: the base model is active",
       "mtpStatusFallback": "Fallback: the base model is active",
       "mtpTelemetryTitle": "MTP runtime telemetry",
+      "mtpLastNotUsed": "The last reply did not use MTP.",
       "mtpStatusValue": "Status: {{status}}",
       "mtpDraftAcceptance": "Accepted drafts: {{accepted}} / {{drafted}} ({{percent}}%)",
       "mtpNativeSpeed": "Native generation speed: {{speed}} tok/s",
@@ -886,8 +889,6 @@
       "backendBenchmarkPendingChangesHint": "Apply or save the current load profile before running autotune.",
       "backendBenchmarkRestoreWarningTitle": "Previous model was not restored",
       "backendBenchmarkRestoreWarningDescription": "Autotune completed, but the previously loaded model could not be restored: {{error}}",
-      "pendingLoadProfileTitle": "Pending load changes",
-      "pendingLoadProfileDescription": "Applies on reload.",
       "savedLoadProfileTitle": "Load profile saved",
       "savedLoadProfileDescription": "These changes apply the next time the model is loaded into memory.",
       "contextWindow": "Context window",

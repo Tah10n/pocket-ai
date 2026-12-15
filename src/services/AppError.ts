@@ -140,6 +140,27 @@ export function isAssistantErrorCode(code: unknown): code is keyof typeof ASSIST
   return typeof code === 'string' && Object.prototype.hasOwnProperty.call(ASSISTANT_ERROR_MESSAGE_KEYS, code);
 }
 
+// Older chats retained a generic code and the exact diagnostic from the
+// decoder. Only translate those fixed messages, leaving other failures intact.
+const legacyDecoderErrors = new Map<string, keyof typeof ASSISTANT_ERROR_MESSAGE_KEYS>([
+  ['There is not enough verified free memory to decode audio safely.', 'audio_decoder_memory_insufficient'],
+  ['Video memory could not be verified.', 'video_decoder_memory_insufficient'],
+  ['Not enough memory to decode the video and accompanying inputs.', 'video_decoder_memory_insufficient'],
+  ['Another video is still processing.', 'video_decoder_busy'],
+  ['The private clip could not be verified.', 'chat_attachment_corrupt'],
+  ['Audio exceeds the decoder input size limit.', 'audio_decoder_size_limit'],
+  ['Audio changed before decoding.', 'chat_attachment_corrupt'],
+  ['Audio file is unavailable.', 'chat_attachment_missing'],
+  ['Audio input is not valid base64.', 'chat_attachment_corrupt'],
+  ['Audio input requires exactly one source.', 'chat_attachment_corrupt'],
+  ['Audio decoder requires a local file.', 'chat_attachment_unsupported_type'],
+]);
+
+export function resolveSavedAssistantErrorCode(code?: string, message?: string) {
+  if (isAssistantErrorCode(code)) return code;
+  return code === 'generation_failed' && message ? legacyDecoderErrors.get(message) : undefined;
+}
+
 const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
   ...GENERAL_ERROR_MESSAGE_KEYS,
   ...ASSISTANT_ERROR_MESSAGE_KEYS,

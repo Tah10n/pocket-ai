@@ -1801,6 +1801,84 @@ describe('ChatScreen', () => {
     }
   });
 
+  it('can use plain text for a draft without modifying a preset or the next new chat', async () => {
+    const output = { mode: 'json_schema' as const, schema: '{"type":"object"}' };
+    const seed = { ...getGenerationParametersForModel('author/model-q4'), temperature: 0.32, output };
+    const preset = jest.spyOn(presetManager, 'getPreset').mockReturnValue({
+      id: 'preset-1', name: 'Custom', systemPrompt: 'System', isBuiltIn: false, generationParameters: seed,
+    });
+    try {
+      useChatStore.setState({ activeThreadId: null });
+      const view = render(React.createElement(ChatScreen));
+      expect(lastChatInputBarProps.responseFormat).toBe('json_schema');
+      act(() => lastChatInputBarProps.onDraftChange('Keep me'));
+      const stale = lastChatInputBarProps.onUsePlainText;
+      act(() => lastChatInputBarProps.onUsePlainText());
+      expect(lastChatInputBarProps.responseFormat).toBe('text');
+      expect(lastChatInputBarProps.draft).toBe('Keep me');
+      expect(seed.output).toEqual({ mode: 'json_schema', schema: '{"type":"object"}' });
+      await act(async () => { await lastChatInputBarProps.onSendMessage('Keep me'); });
+      expect(mockAppendUserMessage).toHaveBeenCalledWith('Keep me', expect.objectContaining({
+        newThreadParameters: expect.objectContaining({
+          paramsSnapshot: expect.objectContaining({ temperature: 0.32, output: { mode: 'text' } }),
+        }),
+      }));
+      act(() => useChatStore.setState({ newThreadRevision: useChatStore.getState().newThreadRevision + 1 }));
+      act(() => stale());
+      expect(lastChatInputBarProps.responseFormat).toBe('json_schema');
+      view.unmount();
+    } finally {
+      preset.mockRestore();
+    }
+  });
+
+  it('clears only the active chat constraint and ignores stale callbacks after a switch', () => {
+    const first = useChatStore.getState().threads['thread-1'];
+    const output = { mode: 'gbnf' as const, grammar: 'root ::= "ok"' };
+    const params = { ...first.paramsSnapshot, output };
+    const second = { ...first, id: 'thread-2', paramsSnapshot: params };
+    const saved = getGenerationParametersForModel(first.modelId);
+    useChatStore.setState({ threads: { 'thread-1': { ...first, paramsSnapshot: params }, 'thread-2': second } });
+    const view = render(React.createElement(ChatScreen));
+    const stale = lastChatInputBarProps.onUsePlainText;
+    expect(lastChatInputBarProps.responseFormat).toBe('gbnf');
+    act(() => useChatStore.setState({ activeThreadId: 'thread-2' }));
+    // The mocked useChatSession reads the store on render without subscribing.
+    view.rerender(React.createElement(ChatScreen));
+    act(() => stale());
+    expect(useChatStore.getState().threads['thread-1'].paramsSnapshot).toEqual(params);
+    expect(lastChatInputBarProps.responseFormat).toBe('gbnf');
+    act(() => lastChatInputBarProps.onUsePlainText());
+    view.rerender(React.createElement(ChatScreen));
+    expect(lastChatInputBarProps.responseFormat).toBe('text');
+    const updated = useChatStore.getState().threads;
+    expect(updated['thread-2'].messages).toBe(first.messages);
+    expect(updated['thread-2'].paramsSnapshot).toMatchObject({ output: { mode: 'text' }, temperature: params.temperature });
+    expect(updated['thread-1'].paramsSnapshot.output).toEqual(output);
+    expect(getGenerationParametersForModel(first.modelId)).toEqual(saved);
+    view.unmount();
+  });
+
+  it('keeps the active constraint and reports a failed plain text change', () => {
+    const { threads, updateThreadParamsSnapshot } = useChatStore.getState();
+    const first = threads['thread-1'];
+    const params = { ...first.paramsSnapshot, output: { mode: 'json_object' as const } };
+    const failSave = jest.fn(() => { throw new Error('private storage unavailable'); });
+    useChatStore.setState({ threads: { 'thread-1': { ...first, paramsSnapshot: params } },
+      updateThreadParamsSnapshot: failSave });
+    try {
+      const view = render(React.createElement(ChatScreen));
+      act(() => lastChatInputBarProps.onUsePlainText());
+      expect(failSave).toHaveBeenCalledTimes(1);
+      expect(alertSpy).toHaveBeenCalledWith('common.actionFailed', expect.any(String));
+      expect(useChatStore.getState().threads['thread-1'].paramsSnapshot).toEqual(params);
+      expect(lastChatInputBarProps.responseFormat).toBe('json_object');
+      view.unmount();
+    } finally {
+      useChatStore.setState({ threads, updateThreadParamsSnapshot });
+    }
+  });
+
   it('edits advanced generation settings without contaminating another chat snapshot or history', async () => {
     const first = useChatStore.getState().threads['thread-1'];
     const second = { ...first, id: 'thread-2', paramsSnapshot: { ...first.paramsSnapshot, temperature: 0.2 } };

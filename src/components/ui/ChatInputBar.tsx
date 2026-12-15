@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Alert, Image, Keyboard, Platform, ScrollView, StyleSheet } from 'react-native';
 import { Box } from '@/components/ui/box';
 import { Text } from '@/components/ui/text';
-import { ScreenIconButton, ScreenIconTile, ScreenInlineInput, ScreenSurface } from './ScreenShell';
+import { ScreenActionPill, ScreenIconButton, ScreenIconTile, ScreenInlineInput, ScreenSurface } from './ScreenShell';
+import { MaterialSymbols } from './MaterialSymbols';
+import type { StructuredOutputOptions } from '../../utils/structuredOutput';
 import { screenChromeTokens } from '../../utils/themeTokens';
 import { useTheme } from '../../providers/ThemeProvider';
 import { useTranslation } from 'react-i18next';
@@ -47,6 +49,8 @@ interface ChatInputBarProps {
     allowEmptyMessageSend?: boolean;
     androidContentBlurTargetRef?: AndroidBlurTargetRef | null;
     modeLabel?: string;
+    responseFormat?: StructuredOutputOptions['mode'];
+    onUsePlainText?: () => void;
     modeDescription?: string;
     onCancelMode?: () => void;
     leadingActions?: React.ReactNode;
@@ -227,6 +231,8 @@ export const ChatInputBar = ({
     allowEmptyMessageSend = false,
     androidContentBlurTargetRef,
     modeLabel,
+    responseFormat,
+    onUsePlainText,
     modeDescription,
     onCancelMode,
     leadingActions,
@@ -1217,6 +1223,28 @@ export const ChatInputBar = ({
         </Box>
     ) : null;
 
+    const formatLabel = responseFormat && responseFormat !== 'text'
+        ? t(`advancedGeneration.choices.${responseFormat}`) : null;
+    const formatControl = formatLabel && onUsePlainText ? (
+        <ScreenActionPill
+            testID="chat-response-format"
+            className="mb-1.5 max-w-full self-start"
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+            accessibilityLabel={t('structuredOutput.clearFormat', { format: formatLabel })}
+            disabled={disabled || isSending || isSubmitting}
+            onPress={() => {
+                if (disabled || isSending || submitLockRef.current) return;
+                markInteractiveWorkStarted();
+                onUsePlainText();
+            }}
+        >
+            <Text colorRole="accent" className="min-w-0 shrink text-sm font-semibold">
+                {t('structuredOutput.activeFormat', { format: formatLabel })}
+            </Text>
+            <MaterialSymbols name="close" size="sm" colorRole="accent" />
+        </ScreenActionPill>
+    ) : null;
+
     if (!isCapsuleComposer) {
         return (
             <Box
@@ -1225,6 +1253,7 @@ export const ChatInputBar = ({
             >
                 {modeBanner}
                 {attachmentsContent}
+                {formatControl}
                 {inputRow}
                 {attachmentMenuSheet}
             </Box>
@@ -1238,6 +1267,7 @@ export const ChatInputBar = ({
         >
             {modeBanner}
             {attachmentsContent}
+            {formatControl}
             <EffectSurface
                 testID="chat-input-bar-capsule"
                 androidBlurTargetRef={androidContentBlurTargetRef}

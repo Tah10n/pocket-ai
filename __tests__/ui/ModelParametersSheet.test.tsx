@@ -385,6 +385,46 @@ describe('ModelParametersSheet', () => {
     expect(unsupported.queryByTestId('mtp-toggle-on')).toBeNull();
   });
 
+  it('prefers measured resident memory over a frozen PSS and skips single-token rates', () => {
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.ttft', 'First token {{milliseconds}} ms');
+    const timings = { tokensPredicted: 1, tokensEvaluated: 33, timeToFirstTokenMs: 850, predictedPerSecond: 894.5 };
+    const screen = renderSheet({
+      mtpSupported: true, mtpArtifactReady: true, mtpEnabled: true, onChangeMtpEnabled: jest.fn(),
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [],
+        generation: { outputMode: 'gbnf', formatter: 'jinja', templateSource: 'model', nProbs: 0,
+          prefill: false, hasPrefillText: false, timings },
+        speculativeDecoding: {
+          configured: true, enabled: true, active: true, mode: 'draft_model', maxDraftTokens: 3,
+          memory: { modelInitPssDeltaBytes: 0, modelInitResidentDeltaBytes: 128 * 1024 * 1024 },
+          lastCompletion: { ...timings, mtp: { requested: true, attempted: true, fallbackUsed: false,
+            draftTokens: 1, draftTokensAccepted: 0 } },
+        },
+      },
+    });
+    expect(screen.getByTestId('mtp-runtime-memory-delta')).toHaveTextContent('Memory 128.0 MiB');
+    expect(screen.queryByTestId('generation-runtime-generation-speed')).toBeNull();
+    expect(screen.queryByTestId('mtp-runtime-native-speed')).toBeNull();
+    expect(screen.getByTestId('generation-runtime-ttft')).toHaveTextContent('First token 850 ms');
+    expect(screen.getByTestId('mtp-runtime-ttft')).toHaveTextContent('TTFT 850 ms');
+  });
+
+  it('distinguishes active MTP from a media reply that did not use it', () => {
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.mtpLastNotUsed', 'No MTP in the last reply');
+    const screen = renderSheet({
+      mtpSupported: true, mtpArtifactReady: true, mtpEnabled: true, onChangeMtpEnabled: jest.fn(),
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [],
+        speculativeDecoding: {
+          configured: true, enabled: true, active: true, mode: 'draft_model', maxDraftTokens: 3,
+          lastCompletion: { tokensEvaluated: 50, tokensPredicted: 12, mtp: {
+            requested: true, attempted: false, fallbackUsed: false, draftTokens: 0, draftTokensAccepted: 0,
+          } },
+        },
+      },
+    });
+    expect(screen.getByTestId('mtp-runtime-status')).toHaveTextContent('Status: Active');
+    expect(screen.getByTestId('mtp-runtime-draft-counters')).toHaveTextContent('No MTP in the last reply');
+  });
+
   it('renders native MTP counters, throughput, TTFT, and measured memory delta', () => {
     const screen = renderSheet({
       mtpSupported: true,

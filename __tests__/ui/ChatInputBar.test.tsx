@@ -89,6 +89,32 @@ describe('ChatInputBar', () => {
     }, {});
   }
 
+  it.each(['json_schema', 'json_object', 'gbnf'] as const)('identifies %s before sending and disables clearing while busy', (mode) => {
+    reactI18nextMock.__setMockLanguage('ru');
+    reactI18nextMock.__setTranslationOverride(`advancedGeneration.choices.${mode}`, ru.advancedGeneration.choices[mode], 'ru');
+    reactI18nextMock.__setTranslationOverride('structuredOutput.activeFormat', 'Формат ответа · {{format}}', 'ru');
+    reactI18nextMock.__setTranslationOverride('structuredOutput.clearFormat', 'Выключить {{format}} в этом чате', 'ru');
+    const format = ru.advancedGeneration.choices[mode];
+    const onUsePlainText = jest.fn();
+    const props = { onSendMessage: jest.fn(), responseFormat: mode, onUsePlainText, draft: 'Keep this draft' };
+    const view = render(<ChatInputBar {...props} />);
+    const button = () => view.getByTestId('chat-response-format');
+    expect(within(button()).getByText(`Формат ответа · ${format}`)).toBeTruthy();
+    expect(button().props.accessibilityLabel).toBe(`Выключить ${format} в этом чате`);
+    fireEvent.press(button());
+    expect(onUsePlainText).toHaveBeenCalledTimes(1);
+    expect(props.onSendMessage).not.toHaveBeenCalled();
+    for (const state of [{ isSending: true }, { disabled: true }]) {
+      view.rerender(<ChatInputBar {...props} {...state} />);
+      fireEvent.press(button());
+      expect(onUsePlainText).toHaveBeenCalledTimes(1);
+    }
+    view.rerender(<ChatInputBar {...props} responseFormat="text" />);
+    expect(view.queryByTestId('chat-response-format')).toBeNull();
+    view.rerender(<ChatInputBar onSendMessage={props.onSendMessage} />);
+    expect(view.queryByTestId('chat-response-format')).toBeNull();
+  });
+
   it('exposes stable native ids for the composer, regeneration mode, send, and stop actions', () => {
     const { getByTestId, rerender } = render(
       <ChatInputBar

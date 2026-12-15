@@ -644,6 +644,15 @@ describe('ChatMessageBubble', () => {
     expect(view.getByTestId('performance-label-speed')).toHaveTextContent('6,5 ток/с');
   });
 
+  it.each([0, 1])('keeps latency but omits misleading rates for %i generated tokens', (tokensPredicted) => {
+    const view = render(<ChatMessageBubble id="one" isUser={false} content="Yes" tokensPerSec={3}
+      inferenceMetrics={{ tokensPredicted, tokensEvaluated: 42, predictedPerSecond: 894.5, timeToFirstTokenMs: 1200,
+        mtp: { requested: false, attempted: false, fallbackUsed: false, draftTokens: 0, draftTokensAccepted: 0 } }}
+    />);
+    expect(view.queryByTestId('performance-label-one')).toBeNull();
+    expect(view.getByTestId('ttft-telemetry-one')).toBeTruthy();
+  });
+
   it('prefers native throughput and shows MTP acceptance with TTFT', () => {
     const { getByTestId, getByText } = render(
       <ChatMessageBubble
@@ -676,7 +685,7 @@ describe('ChatMessageBubble', () => {
     expect(getByText('TTFT 910 ms')).toBeTruthy();
   });
 
-  it('does not present zero draft counters as MTP acceptance when the request was not attempted', () => {
+  it.each([false, true])('omits zero draft counters when no draft was proposed (attempted=%s)', (attempted) => {
     const { getByText, queryByText } = render(
       <ChatMessageBubble
         id="assistant-mtp-not-used"
@@ -689,7 +698,7 @@ describe('ChatMessageBubble', () => {
           mtp: {
             supported: true,
             requested: true,
-            attempted: false,
+            attempted,
             fallbackUsed: false,
             draftTokens: 0,
             draftTokensAccepted: 0,
@@ -918,6 +927,38 @@ it.each([
       errorCode={code} errorMessage="Technical fallback" />);
     expect(view.getByText(localized)).toBeTruthy();
     expect(view.queryByText('Technical fallback')).toBeNull();
+  } finally { reactI18nextMock.__resetTranslations(); }
+});
+
+it.each([
+  ['There is not enough verified free memory to decode audio safely.', 'audioDecoderMemoryInsufficient'],
+  ['Video memory could not be verified.', 'videoDecoderMemoryInsufficient'],
+  ['Not enough memory to decode the video and accompanying inputs.', 'videoDecoderMemoryInsufficient'],
+  ['Another video is still processing.', 'videoBusy'],
+  ['The private clip could not be verified.', 'chatAttachmentCorrupt'],
+  ['Audio exceeds the decoder input size limit.', 'audioDecoderSizeLimit'],
+  ['Audio changed before decoding.', 'chatAttachmentCorrupt'],
+  ['Audio file is unavailable.', 'chatAttachmentMissing'],
+  ['Audio input is not valid base64.', 'chatAttachmentCorrupt'],
+  ['Audio input requires exactly one source.', 'chatAttachmentCorrupt'],
+  ['Audio decoder requires a local file.', 'chatAttachmentUnsupportedType'],
+] as const)('localizes an older saved decoder error without changing the conversation (%s)', (message, field) => {
+  const [key, localized] = field === 'videoBusy'
+    ? ['chat.attachments.videoBusy', ru.chat.attachments.videoBusy]
+    : [`common.errors.${field}`, ru.common.errors[field]];
+  reactI18nextMock.__setMockLanguage('ru');
+  reactI18nextMock.__setTranslationOverride(key, localized, 'ru');
+  try {
+    const view = render(<ChatMessageBubble id="legacy" isUser={false} content="" messageState="error"
+      errorCode="generation_failed" errorMessage={message} />);
+    expect(view.getByText(localized)).toBeTruthy();
+    expect(view.queryByText(message)).toBeNull();
+    view.rerender(<ChatMessageBubble id="legacy" isUser={false} content="" messageState="error"
+      errorCode="generation_failed" errorMessage={`Other: ${message}`} />);
+    expect(view.getByText(`Other: ${message}`)).toBeTruthy();
+    view.rerender(<ChatMessageBubble id="legacy" isUser={false} content="" messageState="error"
+      errorCode="different_error" errorMessage={message} />);
+    expect(view.getByText(message)).toBeTruthy();
   } finally { reactI18nextMock.__resetTranslations(); }
 });
 

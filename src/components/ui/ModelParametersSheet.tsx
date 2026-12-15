@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { StyleSheet, useWindowDimensions, type ScrollView as NativeScrollView } from 'react-native';
 import { KeyboardAwareModal, useKeyboardViewportMode } from './ModalKeyboardBoundary';
 import Slider from '@react-native-community/slider';
-import { formatDisplayDecimal, formatMebibytes } from '@/utils/displayNumbers';
+import { formatDisplayDecimal, formatMebibytes, getDisplayGenerationSpeed, getDraftAcceptancePercent } from '@/utils/displayNumbers';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Box } from '@/components/ui/box';
@@ -137,7 +137,7 @@ const accentEyebrowClassName = 'text-xs font-semibold uppercase tracking-wider';
 const cardTitleClassName = 'text-base font-semibold';
 const cardDescriptionClassName = 'text-sm leading-5';
 const modelParametersSheetFooterFallbackHeightByKind = {
-  apply: 104,
+  apply: 48,
   saveConfirmation: 88,
 } as const;
 const safeAutotuneFailureCategories = new Set([
@@ -175,19 +175,11 @@ function ModelParametersSheetButton({
 
 function ModelParametersSheetStatusFooter({
   testID,
-  titleTone,
-  title,
-  description,
-  descriptionNumberOfLines,
-  action,
+  children,
   onMeasuredHeight,
 }: {
   testID: string;
-  titleTone: 'accent' | 'success';
-  title: string;
-  description: string;
-  descriptionNumberOfLines?: number;
-  action?: React.ReactNode;
+  children: React.ReactNode;
   onMeasuredHeight: (height: number) => void;
 }) {
   const { colors } = useTheme();
@@ -201,19 +193,7 @@ function ModelParametersSheetStatusFooter({
         onMeasuredHeight(Math.ceil(event.nativeEvent.layout.height));
       }}
     >
-      <ScreenCard className="mb-2 px-3 py-2" tone="accent" variant="inset" padding="none">
-        <Text colorRole={titleTone} className={accentEyebrowClassName}>
-          {title}
-        </Text>
-        <Text colorRole="secondary"
-          numberOfLines={descriptionNumberOfLines}
-          className="mt-0.5 text-xs leading-4  "
-        >
-          {description}
-        </Text>
-      </ScreenCard>
-
-      {action}
+      {children}
     </Box>
   );
 }
@@ -503,7 +483,10 @@ function ModelParametersContent({
                 ? t('chat.modelControls.mtpStatusUnavailable')
                 : t('chat.modelControls.mtpStatusNextLoad');
   const mtpLastCompletion = mtpDiagnostics?.lastCompletion;
-  const mtpMemoryDeltaBytes = mtpDiagnostics?.memory?.modelInitPssDeltaBytes
+  const mtpSpeed = getDisplayGenerationSpeed(mtpLastCompletion);
+  const draftAcceptance = mtpLastCompletion ? getDraftAcceptancePercent(mtpLastCompletion.mtp) : undefined;
+  const mtpMemoryDeltaBytes = mtpDiagnostics?.memory?.modelInitResidentDeltaBytes
+    ?? mtpDiagnostics?.memory?.modelInitPssDeltaBytes
     ?? mtpDiagnostics?.memory?.modelInitAppDeltaBytes;
   const isReasoningEffortDisabled = !supportsReasoning;
   const reasoningHelperText = !supportsReasoning
@@ -928,32 +911,33 @@ function ModelParametersContent({
   const footerContent = showApplyReload ? (
     <ModelParametersSheetStatusFooter
       testID="model-apply-footer"
-      titleTone="accent"
-      title={t('chat.modelControls.pendingLoadProfileTitle')}
-      description={t('chat.modelControls.pendingLoadProfileDescription')}
-      descriptionNumberOfLines={1}
       onMeasuredHeight={handleApplyFooterMeasuredHeight}
-      action={(
-        <ModelParametersSheetButton
-          testID="apply-model-settings-button"
-          onPress={onApplyReload}
-          action="softPrimary"
-          size="sm"
-          disabled={!canApplyReload || isApplyingReload || !modelId}
-          className="w-full rounded-2xl"
-        >
-          <ButtonText>{applyProgressLabel}</ButtonText>
-        </ModelParametersSheetButton>
-      )}
-    />
+    >
+      <ModelParametersSheetButton
+        testID="apply-model-settings-button"
+        onPress={onApplyReload}
+        action="primary"
+        size="sm"
+        disabled={!canApplyReload || isApplyingReload || !modelId}
+        className="w-full rounded-2xl"
+      >
+        <ButtonText>{applyProgressLabel}</ButtonText>
+      </ModelParametersSheetButton>
+    </ModelParametersSheetStatusFooter>
   ) : didSaveLoadProfile ? (
     <ModelParametersSheetStatusFooter
       testID="model-save-confirmation-footer"
-      titleTone="success"
-      title={t('chat.modelControls.savedLoadProfileTitle')}
-      description={t('chat.modelControls.savedLoadProfileDescription')}
       onMeasuredHeight={handleSaveConfirmationFooterMeasuredHeight}
-    />
+    >
+      <ScreenCard className="mb-2 px-3 py-2" tone="accent" variant="inset" padding="none">
+        <Text colorRole="success" className={accentEyebrowClassName}>
+          {t('chat.modelControls.savedLoadProfileTitle')}
+        </Text>
+        <Text colorRole="secondary" className="mt-0.5 text-xs leading-4">
+          {t('chat.modelControls.savedLoadProfileDescription')}
+        </Text>
+      </ScreenCard>
+    </ModelParametersSheetStatusFooter>
   ) : null;
 
   return (
@@ -1770,18 +1754,18 @@ function ModelParametersContent({
                             {mtpLastCompletion ? (
                               <Box className="mt-1 gap-1">
                                 <Text colorRole="secondary" testID="mtp-runtime-draft-counters" className="text-sm leading-5  ">
-                                  {t('chat.modelControls.mtpDraftAcceptance', {
-                                    accepted: mtpLastCompletion.mtp.draftTokensAccepted,
-                                    drafted: mtpLastCompletion.mtp.draftTokens,
-                                    percent: typeof mtpLastCompletion.mtp.acceptanceRate === 'number'
-                                      ? Math.round(mtpLastCompletion.mtp.acceptanceRate * 100)
-                                      : 0,
-                                  })}
+                                  {draftAcceptance === undefined
+                                    ? t('chat.modelControls.mtpLastNotUsed')
+                                    : t('chat.modelControls.mtpDraftAcceptance', {
+                                        accepted: mtpLastCompletion.mtp.draftTokensAccepted,
+                                        drafted: mtpLastCompletion.mtp.draftTokens,
+                                        percent: draftAcceptance,
+                                      })}
                                 </Text>
-                                {typeof mtpLastCompletion.predictedPerSecond === 'number' ? (
+                                {mtpSpeed !== undefined ? (
                                   <Text colorRole="secondary" testID="mtp-runtime-native-speed" className="text-sm leading-5  ">
                                     {t('chat.modelControls.mtpNativeSpeed', {
-                                      speed: formatDisplayDecimal(mtpLastCompletion.predictedPerSecond, 2, language),
+                                      speed: formatDisplayDecimal(mtpSpeed, 2, language),
                                     })}
                                   </Text>
                                 ) : null}

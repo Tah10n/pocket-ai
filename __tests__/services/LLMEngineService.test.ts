@@ -12,6 +12,8 @@ import { buildMultimodalDiagnosticsSummary } from '../../src/services/LLMEngineS
 import { MAX_MODEL_INIT_TOTAL_ATTEMPTS } from '../../src/services/LLMEngineService.initRetryPolicy';
 import { inferenceBackendService } from '../../src/services/InferenceBackendService';
 import { registry } from '../../src/services/LocalStorageRegistry';
+import { createEmptyCalibrationRecord } from '../../src/memory/calibration';
+import { estimateLoadedProfileBytes, estimateResidentBytes } from '../../src/memory/estimator';
 import { writeAutotuneResult } from '../../src/services/InferenceAutotuneStore';
 import * as inferenceLastGoodStore from '../../src/services/InferenceLastGoodProfileStore';
 import * as loraProfileResolver from '../../src/services/LoraProfileResolver';
@@ -2021,6 +2023,54 @@ describe('LLMEngineService', () => {
     const usage = llmEngineService.getActiveModelUsage('test/model');
     expect(usage?.ramIncreaseBytes).toBeNull();
     expect(usage?.estimatedRamBytes).toBe(estimate);
+  });
+
+  it('keeps the same displayed profile after an auxiliary restore with a different memory calibration', async () => {
+    const size = 144_811_552;
+    (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size });
+    (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValue({
+      'general.architecture': 'llama',
+      'general.type': 'model',
+      'llama.block_count': 30,
+      'llama.context_length': 8192,
+      'llama.embedding_length': 576,
+      'llama.attention.head_count': 9,
+      'llama.attention.head_count_kv': 3,
+    });
+    const lookup = jest.spyOn(registry, 'getCalibrationRecord').mockImplementation(key => ({
+      ...createEmptyCalibrationRecord(key),
+      weightsCorrectionFactor: 1.1, computeCorrectionFactor: 1.35, overheadCorrectionFactor: 1.5,
+    }));
+    const service = llmEngineService as unknown as {
+      activeCalibrationSession: { predictedFit: import('../../src/memory/types').MemoryFitResult };
+    };
+    const usage = () => llmEngineService.getActiveModelUsage('test/model');
+    try {
+      await llmEngineService.load('test/model', {
+        loadParamsOverride: { contextSize: 4096, backendPolicy: 'cpu', gpuLayers: 0, kvCacheType: 'q8_0' },
+      });
+      const profile = llmEngineService.getEffectiveLoadParameters();
+      const before = usage();
+      const initialFit = service.activeCalibrationSession.predictedFit;
+      expect(initialFit.breakdown.weightsBytes).toBe(Math.round(size * 1.1));
+      expect(before?.estimatedRamBytes).toBe(233_429_889);
+      await llmEngineService.runWithAuxiliaryContext({
+        modelId: 'test/auxiliary', isCurrent: () => true,
+        initParams: { model: '/mock/auxiliary.gguf', embedding: true, n_ctx: 512, n_gpu_layers: 0 },
+      }, async () => {
+        expect(usage()).toBeNull();
+        lookup.mockReturnValue(undefined);
+      });
+      expect(llmEngineService.getEffectiveLoadParameters()).toEqual(profile);
+      const restoredFit = service.activeCalibrationSession.predictedFit;
+      expect(restoredFit.breakdown.weightsBytes).toBe(size);
+      expect(restoredFit.requiredBytes).not.toBe(initialFit.requiredBytes);
+      expect(usage()?.estimatedRamBytes).toBe(before?.estimatedRamBytes);
+      expect(usage()?.estimatedRamBytes).toBe(estimateResidentBytes(restoredFit.breakdown));
+    } finally {
+      lookup.mockRestore();
+      await llmEngineService.unload();
+    }
   });
 
   it('sanitizes multimodal runtime failure reasons before persistence', async () => {
@@ -6969,6 +7019,36 @@ describe('LLMEngineService', () => {
     expect(getFreshMemorySnapshot).toHaveBeenCalledWith(0, { afterInFlight: true });
   });
 
+  it('excludes the separate draft reserve before estimating companion overhead', async () => {
+    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
+    const ggufMetadata = {
+      'general.architecture': 'llama',
+      'general.type': 'model',
+      'llama.block_count': 4,
+      'llama.attention.head_count': 4,
+      'llama.embedding_length': 128,
+    };
+    (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValue(ggufMetadata);
+    await llmEngineService.load('test/model', {
+      forceReload: true,
+      loadParamsOverride: {
+        backendPolicy: 'cpu', contextSize: 2048, kvCacheType: 'f16', specDraftCacheTypeK: 'f16',
+      },
+    });
+    expect(llamaRn.initLlama).toHaveBeenCalledWith(expect.objectContaining({
+      model_draft: 'test-dir/models/gemma-mtp-draft.gguf',
+    }), expect.any(Function));
+    // The fixture uses the same file size and attention dimensions for both contexts.
+    const profile = {
+      modelSizeBytes: 1024, metadataTrust: 'verified_local' as const, ggufMetadata,
+      runtimeParams: { contextTokens: 2048, gpuLayers: 0, cacheTypeK: 'f16', cacheTypeV: 'f16' },
+    };
+    const draft = estimateLoadedProfileBytes(profile);
+    expect(llmEngineService.getActiveModelUsage('test/model')?.estimatedRamBytes).toBe(
+      estimateLoadedProfileBytes({ ...profile, multimodalSizeBytes: draft }),
+    );
+  });
+
   it('loads a Gemma MTP companion as model_draft and enables text speculative decoding', async () => {
     (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
 
@@ -8791,6 +8871,12 @@ describe('LLMEngineService', () => {
     expect((calls[0][0]?.n_gpu_layers ?? 0)).toBeGreaterThan(0);
     expect(calls[1][0]?.n_gpu_layers ?? 0).toBe(0);
     expect(llmEngineService.getLoadedGpuLayers()).toBe(0);
+    const finalFit = (llmEngineService as unknown as {
+      activeCalibrationSession: { predictedFit: import('../../src/memory/types').MemoryFitResult };
+    }).activeCalibrationSession.predictedFit;
+    expect(llmEngineService.getActiveModelUsage('test/model')?.estimatedRamBytes).toBe(
+      estimateResidentBytes(finalFit.breakdown),
+    );
     expect(llmEngineService.getState().diagnostics).toEqual(expect.objectContaining({
       backendMode: 'cpu',
       requestedGpuLayers: 12,

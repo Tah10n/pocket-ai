@@ -79,6 +79,9 @@ Use `DECIMAL_GIGABYTE` from [`src/utils/modelSize.ts`](../src/utils/modelSize.ts
 Keep **Memory and storage** first in Settings. Opening or reselecting this tab should make
 the active model's figures visible without scrolling. Lead with an estimate for the
 loaded profile, including weights, context, runtime buffers and known companion files.
+Use the effective configuration for this figure. Leave out safety reserves and
+corrections learned from previous runs so restoring the same profile after speech
+or document search keeps the figure consistent. Admission still uses calibration.
 Keep the estimate distinct from live app memory, the change in app memory since before
 loading, and the size of downloaded files. Hot adapter changes update the estimate only
 after confirmation and invalidate measurements from the previous configuration.

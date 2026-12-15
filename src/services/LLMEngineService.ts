@@ -75,7 +75,7 @@ import {
   FITS_IN_RAM_HEADROOM_RATIO,
   resolveConservativeAvailableMemoryBudget,
 } from '../memory/budget';
-import { estimateAccurateMemoryFit, estimateResidentBytes } from '../memory/estimator';
+import { estimateAccurateMemoryFit, estimateLoadedProfileBytes } from '../memory/estimator';
 import type { EstimatorInput, MemoryFitResult, MemoryMetadataTrust } from '../memory/types';
 import {
   applyFailedCalibrationObservation,
@@ -8773,6 +8773,16 @@ class LLMEngineService {
         });
       };
 
+      const loadedRuntimeParams = (profile: InitInferenceProfile, layers: number, stateCacheBudgetMb: number) => ({
+        ...requestedEstimatorInput.runtimeParams,
+        contextTokens: finalContextSize,
+        gpuLayers: layers,
+        useMmap: profile.useMmap,
+        stateCacheBudgetMb,
+        nBatch: profile.nBatch,
+        nUbatch: profile.nUbatch,
+      });
+
       const applyCalibrationForGpuLayers = (
         nextGpuLayers: number,
         promptStateCachePolicy: PromptStateCachePolicy,
@@ -8811,15 +8821,7 @@ class LLMEngineService {
           predictedFitForLoad = estimateAccurateMemoryFit({
             input: {
               ...requestedEstimatorInput,
-              runtimeParams: {
-                ...requestedEstimatorInput.runtimeParams,
-                contextTokens: finalContextSize,
-                gpuLayers: normalized,
-                useMmap: profile.useMmap,
-                stateCacheBudgetMb: promptStateCachePolicy.budgetMb,
-                nBatch: profile.nBatch,
-                nUbatch: profile.nUbatch,
-              },
+              runtimeParams: loadedRuntimeParams(profile, normalized, promptStateCachePolicy.budgetMb),
               calibrationRecord: calibrationRecordForLoad,
             },
             totalMemoryBytes: typeof resolvedTotalMemoryBytes === 'number' && Number.isFinite(resolvedTotalMemoryBytes) && resolvedTotalMemoryBytes > 0
@@ -9825,10 +9827,19 @@ class LLMEngineService {
         const draftActive = this.activeSpeculativeDecoding?.mode === 'draft_model';
         const draftBytes = draftActive ? (speculativeDraftSizeBytes ?? 0) + speculativeDraftExtraMemoryBytes : 0;
         const { breakdown } = predictedFitForLoad;
-        const bytesWithoutLora = estimateResidentBytes(breakdown) - loraSizeBytes
-          - (draftActive ? speculativeDraftMarginBytes : 0);
+        const companions = (loadTimeProjectorSizeBytes ?? 0) + draftBytes;
+        // Restoring the same allocation after speech or retrieval can select a different
+        // calibration record. Drop the draft reserve before computing companion overhead.
+        const bytesWithoutLora = resolvedInitProfile && resolvedPromptStateCachePolicy
+          && breakdown.multimodalBytes === companions
+          ? estimateLoadedProfileBytes({
+              ...requestedEstimatorInput,
+              runtimeParams: loadedRuntimeParams(resolvedInitProfile, resolvedGpuLayers, resolvedPromptStateCachePolicy.budgetMb),
+              multimodalSizeBytes: companions - (draftActive ? speculativeDraftMarginBytes : 0),
+              loraSizeBytes: 0,
+            })
+          : 0;
         this.activeMemoryEstimate = bytesWithoutLora > 0
-          && breakdown.multimodalBytes === (loadTimeProjectorSizeBytes ?? 0) + draftBytes
           ? {
               modelId,
               projectorId: loadTimeProjectorMemory?.projectorId ?? null,

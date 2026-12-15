@@ -134,7 +134,7 @@ function readBooleanRuntimeParam(runtimeParams: Record<string, unknown>, keys: s
   return null;
 }
 
-/** Full predicted footprint for display. Admission may account for mapped weights separately. */
+/** Include mapped weights, excluding the safety margin. */
 export function estimateResidentBytes(breakdown: MemoryBreakdown): number {
   return (
     breakdown.weightsBytes
@@ -597,6 +597,12 @@ function createComponentBreakdown(input: EstimatorInput): {
     hasKvMetadata,
     usedVerifiedWeights,
   };
+}
+
+/** Settings compares loaded profiles. Process observations calibrate admission only. */
+export function estimateLoadedProfileBytes(input: EstimatorInput): number {
+  const { breakdown } = createComponentBreakdown({ ...input, calibrationRecord: undefined });
+  return estimateResidentBytes(breakdown);
 }
 
 function decisionForBudgetFit({

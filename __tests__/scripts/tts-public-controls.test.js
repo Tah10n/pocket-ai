@@ -158,12 +158,35 @@ describe('ordinary TTS native control observation', () => {
     expect(result.fastScreenshots).toHaveLength(2);
   });
 
-  it('uses the observed left/top interior when Russian Play is wider than the native Pause replacement', async () => {
+  it('stays on the rounded buttons when Russian Play is wider than the native Pause replacement', async () => {
     const ui = createNativeUi({ initialPhase: 'stopped', russianWidths: true });
     await runTtsPublicControls(ui.options);
     const pauses = ui.events.filter(value => value[0] === 'tap' && value[1] === 'tts-pause');
     expect(pauses).toHaveLength(3);
-    expect(pauses.every(value => value[2] === 'tts-pause' && value[3].x < 120 && value[3].y < 660)).toBe(true);
+    expect(pauses.every(value => value[2] === 'tts-pause' && value[3].x < 120 && value[3].y === 630)).toBe(true);
+    const stops = ui.events.filter(value => value[0] === 'tap' && value[1] === 'tts-stop');
+    expect(stops.map(value => value[3])).toEqual([{ x: 540, y: 1050 }, { x: 540, y: 1050 }]);
+  });
+
+  it.each([
+    [{ initialPhase: 'stopped', resumeFails: true }, 'resume_pause', 'paused'],
+    [{ stopFails: true }, 'resume_stop', 'paused'],
+  ])('distinguishes a stalled resume from a missed Stop (%s)', async (settings, step, phase) => {
+    const ui = createNativeUi(settings);
+    await expect(runTtsPublicControls(ui.options)).rejects.toThrow(
+      `step=${step}, phase=${phase}, failedReads=0`,
+    );
+  });
+
+  it('reports unreadable snapshots without leaking arbitrary marker or driver text', async () => {
+    const ui = createNativeUi();
+    ui.options.initialTimeoutMs = 500;
+    ui.options.readSnapshot
+      .mockResolvedValueOnce({ state: { phase: 'private value' } })
+      .mockRejectedValue(new Error('non-idle'));
+    await expect(runTtsPublicControls(ui.options)).rejects.toThrow(
+      /^Public TTS player did not settle \(step=initial, phase=unknown, failedReads=1\)\.$/,
+    );
   });
 
   it.each([
@@ -257,7 +280,7 @@ describe('ordinary TTS native control observation', () => {
   it('derives a safe interior point only from an observed enabled control within the viewport', () => {
     expect(getTtsControlTap({ enabled: true, clickable: true,
       bounds: { left: 40, top: 70, right: 240, bottom: 130 } },
-    { left: 0, top: 0, right: 1080, bottom: 1920 })).toEqual({ x: 52, y: 82 });
+    { left: 0, top: 0, right: 1080, bottom: 1920 })).toEqual({ x: 70, y: 100 });
   });
 });
 

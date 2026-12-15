@@ -6499,11 +6499,11 @@ async function runTtsPublicControlsAndColdRestart(ctx) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const { state } = await readSnapshot();
-      if (state?.errorCode) throw new Error(`Public TTS controls failed: ${state.errorCode}.`);
+      if (state?.errorCode) throw new Error('Public TTS controls reported an error after a cold restart.');
       if (state && predicate(state)) return state;
       await delay(250);
     }
-    throw new Error('Public TTS player did not settle in the requested state.');
+    throw new Error('Public TTS player did not settle after a cold restart.');
   };
   ctx.captureScreenshot('tts-public-controls.png');
   if (!appPrivatePathExists(adbPath, ctx.serial, 'cache/tts-clips/clip.wav')) {

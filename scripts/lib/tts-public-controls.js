@@ -1,6 +1,6 @@
 'use strict';
 
-function getTtsControlTap(node, viewport) {
+function getTtsControlTap(node, viewport, id) {
   const b = node?.bounds;
   const valid = value => value && ['left', 'top', 'right', 'bottom'].every(key => Number.isSafeInteger(value[key]))
     && value.left >= 0 && value.top >= 0 && value.right - value.left >= 8 && value.bottom - value.top >= 8;
@@ -8,9 +8,11 @@ function getTtsControlTap(node, viewport) {
     || b.left < viewport.left || b.top < viewport.top || b.right > viewport.right || b.bottom > viewport.bottom) {
     throw new Error('Public TTS control has invalid or unavailable cached bounds.');
   }
-  // Play, Resume and the standalone Replay all turn into Pause in the first slot.
-  return { x: b.left + Math.min(12, Math.floor((b.right - b.left) / 4)),
-    y: b.top + Math.min(12, Math.floor((b.bottom - b.top) / 4)) };
+  // Avoid rounded corners. The first slot can shrink as Play or Replay turns into Pause.
+  const width = b.right - b.left;
+  const halfHeight = Math.floor((b.bottom - b.top) / 2);
+  const offset = id === 'tts-stop' ? Math.floor(width / 2) : Math.min(Math.floor(width / 4), halfHeight);
+  return { x: b.left + offset, y: b.top + halfHeight };
 }
 
 function getTtsControlIds(phase) {
@@ -26,7 +28,7 @@ function getTtsControlIds(phase) {
 function controlsReady(snapshot) {
   const ids = getTtsControlIds(snapshot.state.phase);
   return ids.length > 0 && ids.every(id => {
-    try { getTtsControlTap(snapshot.controls?.[id], snapshot.viewport); return true; }
+    try { getTtsControlTap(snapshot.controls?.[id], snapshot.viewport, id); return true; }
     catch { return false; }
   });
 }
@@ -51,24 +53,30 @@ async function runTtsPublicControls({ readSnapshot, tap, captureScreenshot, dela
   for (const budget of [initialTimeoutMs, settleTimeoutMs]) {
     if (!Number.isSafeInteger(budget) || budget < 1 || budget > 600000) throw new Error('Invalid TTS observation budget.');
   }
-  const wait = async (predicate, timeoutMs) => {
+  const wait = async (predicate, timeoutMs, step) => {
     const deadline = now() + timeoutMs;
+    let lastPhase = 'unknown';
+    let failedReads = 0;
     do {
       let snapshot;
       try { snapshot = await readSnapshot(); }
-      catch (error) { if (!isTransientObservationError(error)) throw error; }
+      catch (error) {
+        if (!isTransientObservationError(error)) throw error;
+        failedReads += 1;
+      }
       if (snapshot?.state?.errorCode) throw new Error('Public TTS controls reported an error.');
+      if (getTtsControlIds(snapshot?.state?.phase).length) lastPhase = snapshot.state.phase;
       if (snapshot && predicate(snapshot)) return snapshot;
       await delay(250);
     } while (now() < deadline);
-    throw new Error('Public TTS player did not settle in the requested state.');
+    throw new Error(`Public TTS player did not settle (step=${step}, phase=${lastPhase}, failedReads=${failedReads}).`);
   };
   const initial = await wait(snapshot => {
     const s = snapshot.state;
     return s && Number.isFinite(s.position) && Number.isFinite(s.duration) && s.duration > 0
       && ((s.phase === 'playing' && s.position > 0 && s.position < s.duration && controlsReady(snapshot))
         || (s.phase === 'stopped' && s.position === s.duration));
-  }, initialTimeoutMs);
+  }, initialTimeoutMs, 'initial');
   const clip = initial.state;
   if (!Number.isSafeInteger(clip.sampleRate) || clip.sampleRate < 8000 || clip.sampleRate > 192000
     || !Number.isSafeInteger(clip.sampleCount) || clip.sampleCount < 1 || clip.sampleCount > 768000
@@ -83,18 +91,19 @@ async function runTtsPublicControls({ readSnapshot, tap, captureScreenshot, dela
     }
     return s;
   };
-  const point = (snapshot, id) => getTtsControlTap(snapshot.controls?.[id], snapshot.viewport);
+  const point = (snapshot, id) => getTtsControlTap(snapshot.controls?.[id], snapshot.viewport, id);
   const pausedPositions = [];
   const fastScreenshots = [];
-  const pauseProof = async (minimum, sourceIds) => {
+  const pauseProof = async (minimum, sourceIds, step) => {
     const snapshot = await wait(candidate => {
       const s = sameClip(candidate);
       return s.phase === 'paused' && s.position > minimum && s.position < s.duration && controlsReady(candidate);
-    }, settleTimeoutMs);
+    }, settleTimeoutMs, `${step}_pause`);
     pausedPositions.push({ sourceIds, position: snapshot.state.position });
     return snapshot;
   };
-  const motion = async (snapshot, startId, minimum, name) => {
+  const motion = async (snapshot, startId, minimum, step) => {
+    const name = `tts-public-${step}-playing.png`;
     const pausePoint = point(snapshot, startId);
     await tap(pausePoint, startId);
     try {
@@ -105,27 +114,27 @@ async function runTtsPublicControls({ readSnapshot, tap, captureScreenshot, dela
       // A failed screenshot must not leave playback running or postpone Pause for a hierarchy dump.
       await tap(pausePoint, 'tts-pause');
     }
-    return pauseProof(minimum, [startId, 'tts-pause']);
+    return pauseProof(minimum, [startId, 'tts-pause'], step);
   };
-  const stop = async snapshot => {
+  const stop = async (snapshot, step) => {
     await tap(point(snapshot, 'tts-stop'), 'tts-stop');
     return wait(candidate => {
       const s = sameClip(candidate);
       return s.phase === 'stopped' && s.position === 0 && controlsReady(candidate);
-    }, settleTimeoutMs);
+    }, settleTimeoutMs, `${step}_stop`);
   };
   const firstObservation = clip.phase === 'playing' ? 'playing' : 'natural_eof';
   let paused;
   if (firstObservation === 'playing') {
     await tap(point(initial, 'tts-pause'), 'tts-pause');
-    paused = await pauseProof(0, ['tts-pause']);
+    paused = await pauseProof(0, ['tts-pause'], 'initial');
   } else {
-    paused = await motion(initial, 'tts-replay', 0, 'tts-public-initial-playing.png');
+    paused = await motion(initial, 'tts-replay', 0, 'initial');
   }
-  paused = await motion(paused, 'tts-play', paused.state.position, 'tts-public-resume-playing.png');
-  const stopped = await stop(paused);
-  paused = await motion(stopped, 'tts-replay', 0, 'tts-public-replay-playing.png');
-  await stop(paused);
+  paused = await motion(paused, 'tts-play', paused.state.position, 'resume');
+  const stopped = await stop(paused, 'resume');
+  paused = await motion(stopped, 'tts-replay', 0, 'replay');
+  await stop(paused, 'replay');
   return { status: 'passed', synthesis: 'passed', playback: 'passed', pause: 'passed', stop: 'passed', replay: 'passed',
     sampleRate: clip.sampleRate, sampleCount: clip.sampleCount, contentVerification: 'not_run',
     firstObservation, fastScreenshots, observedPausedPositions: pausedPositions };

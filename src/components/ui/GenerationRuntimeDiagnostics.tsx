@@ -1,12 +1,13 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { EngineDiagnostics } from '@/types/models';
+import { formatDisplayDecimal } from '@/utils/displayNumbers';
 import { Box } from './box';
 import { Text } from './text';
 
 /** Bounded engine readback only. Draft controls do not describe a completed request. */
 export function GenerationRuntimeDiagnostics({ value }: { value: NonNullable<EngineDiagnostics['generation']> }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const yesNo = (enabled: boolean) => t(`advancedGeneration.choices.${enabled ? 'on' : 'off'}`);
   const finite = (value: number | undefined): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
   const timings = value.timings;
@@ -44,10 +45,10 @@ export function GenerationRuntimeDiagnostics({ value }: { value: NonNullable<Eng
             </Text>
           ) : null}
           {finite(timings.promptPerSecond) ? <Text testID="generation-runtime-prompt-speed" colorRole="secondary" className="text-sm leading-5">
-            {t('generationDiagnostics.promptSpeed', { speed: timings.promptPerSecond.toFixed(2) })}
+            {t('generationDiagnostics.promptSpeed', { speed: formatDisplayDecimal(timings.promptPerSecond, 2, i18n?.language) })}
           </Text> : null}
           {finite(timings.predictedPerSecond) ? <Text testID="generation-runtime-generation-speed" colorRole="secondary" className="text-sm leading-5">
-            {t('generationDiagnostics.generationSpeed', { speed: timings.predictedPerSecond.toFixed(2) })}
+            {t('generationDiagnostics.generationSpeed', { speed: formatDisplayDecimal(timings.predictedPerSecond, 2, i18n?.language) })}
           </Text> : null}
           {finite(timings.timeToFirstTokenMs) ? <Text testID="generation-runtime-ttft" colorRole="secondary" className="text-sm leading-5">
             {t('generationDiagnostics.ttft', { milliseconds: Math.round(timings.timeToFirstTokenMs) })}

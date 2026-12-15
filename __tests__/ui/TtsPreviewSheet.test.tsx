@@ -960,6 +960,19 @@ const translations = jest.requireMock('react-i18next') as {
   __resetTranslations: () => void;
 };
 
+it('renders the estimated memory in the interface language regardless of voice language', () => {
+  translations.__setMockLanguage('ru');
+  translations.__setTranslationOverride('tts.memoryEstimate', 'Оценка {{gb}} ГиБ');
+  mockSelection = { ...mockSelection, requiredBytes: 1.5 * 1024 ** 3 };
+  try {
+    const view = renderSheet(props());
+    fireEvent.press(view.getByTestId('tts-advanced-toggle'));
+    expect(view.getByText('Оценка 1,5 ГиБ')).toBeTruthy();
+  } finally {
+    translations.__resetTranslations();
+  }
+});
+
 it.each([
   ['The sky is blue.', 'ru', 'en', 'OuteTTS 1.0 (0.6B)', 549_536_256, '550 МБ'],
   ['Привет!', 'en', 'ru', 'Chatterbox Multilingual', 496_257_344, '496 MB'],

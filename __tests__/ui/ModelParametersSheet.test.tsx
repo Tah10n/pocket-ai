@@ -285,6 +285,37 @@ describe('ModelParametersSheet', () => {
     expect(screen.getByTestId('mtp-runtime-memory-delta')).toHaveTextContent('Memory 64.0 MiB');
   });
 
+  it('displays localized numbers for model settings, throughput and MTP memory', () => {
+    setRussianUnitsForTest();
+    for (const key of ['mtpMemoryDelta', 'mtpDraftSize', 'mtpNativeSpeed'] as const) {
+      reactI18nextMock.__setTranslationOverride(`chat.modelControls.${key}`, russian.chat.modelControls[key], 'ru');
+    }
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.promptSpeed', russian.generationDiagnostics.promptSpeed, 'ru');
+    const screen = renderSheet({
+      mtpSupported: true, mtpArtifactReady: true, mtpEnabled: true, onChangeMtpEnabled: jest.fn(),
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [],
+        generation: {
+          outputMode: 'text', templateSource: 'custom', formatter: 'jinja', nProbs: 0,
+          prefill: false, hasPrefillText: false,
+          timings: { tokensEvaluated: 33, tokensPredicted: 40, promptPerSecond: 21.5, predictedPerSecond: 6.5, timeToFirstTokenMs: 123 },
+        },
+        speculativeDecoding: {
+          configured: true, enabled: true, active: true, mode: 'draft_model', maxDraftTokens: 3,
+          draftModelBytes: 8 * 1024 * 1024, memory: { modelInitPssDeltaBytes: 64.5 * 1024 * 1024 },
+          lastCompletion: {
+            tokensPredicted: 40, tokensEvaluated: 33, predictedPerSecond: 6.5, timeToFirstTokenMs: 123,
+            mtp: { requested: true, attempted: true, fallbackUsed: false, draftTokens: 10, draftTokensAccepted: 6, acceptanceRate: 0.6 },
+          },
+        },
+      },
+    });
+    expect(screen.getByText('0,7')).toBeTruthy();
+    expect(screen.getByTestId('generation-runtime-prompt-speed')).toHaveTextContent('Обработка промпта: 21,50 токенов/с');
+    expect(screen.getByTestId('mtp-runtime-native-speed')).toHaveTextContent('Нативная скорость генерации: 6,50 ток/с');
+    expect(screen.getByTestId('mtp-runtime-memory-delta')).toHaveTextContent('Добавлено памяти приложения при загрузке модели: 64,5 МиБ');
+    expect(screen.getByText(/8,0 МиБ/)).toBeTruthy();
+  });
+
   it('reports a memory fallback instead of claiming MTP is active', () => {
     const screen = renderSheet({
       mtpSupported: true,

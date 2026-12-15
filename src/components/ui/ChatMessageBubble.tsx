@@ -2,6 +2,7 @@ import { AppError, getErrorMessage, isLocalToolRunErrorCode } from '../../servic
 import React, { useEffect, useRef, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { formatDisplayDecimal } from '../../utils/displayNumbers';
 import * as Clipboard from 'expo-clipboard';
 import { Box } from '@/components/ui/box';
 import { Image } from '@/components/ui/image';
@@ -218,7 +219,7 @@ const ChatMessageBubbleComponent = ({
   const [isThoughtExpanded, setThoughtExpanded] = useState(false);
   const [attachmentPreviewUris, setAttachmentPreviewUris] = useState<Record<string, string | null>>({});
   const failedAttachmentPreviewUrisRef = useRef<Record<string, Set<string>>>({});
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const theme = useTheme();
   const isJsonOutput = !isUser && (structuredOutput?.mode === 'json_object' || structuredOutput?.mode === 'json_schema');
   const isConstrainedOutput = isJsonOutput || (!isUser && structuredOutput?.mode === 'gbnf');
@@ -666,7 +667,9 @@ const ChatMessageBubbleComponent = ({
               size="micro"
               textColorRole="secondary"
             >
-              {displayedTokensPerSecond?.toFixed(1)} t/s
+              {t('chat.modelControls.tokenSpeedShort', {
+                value: formatDisplayDecimal(displayedTokensPerSecond, 1, i18n?.language),
+              })}
             </ScreenBadge>
           ) : null}
           {mtpTelemetryLabel ? (

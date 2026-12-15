@@ -6,6 +6,7 @@ import { KeyboardAwareModal, useDockedModalKeyboard } from './ModalKeyboardBound
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { useTranslation } from 'react-i18next';
+import { formatDisplayDecimal } from '@/utils/displayNumbers';
 import { useTheme } from '../../providers/ThemeProvider';
 import { Box } from './box';
 import { Text } from './text';
@@ -263,8 +264,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
     : state.phase === 'stopped'
       ? { id: 'tts-replay', label: t('tts.replay'), run: () => ttsService.replay() }
       : { id: 'tts-play', label: t(paused ? 'tts.resume' : 'tts.play'), run: () => ttsService.play() };
-  const seconds = (value: number) => /^ru(?:[-_]|$)/iu.test(i18n.language)
-    ? value.toFixed(1).replace('.', ',') : value.toFixed(1);
+  const seconds = (value: number) => formatDisplayDecimal(value, 1, i18n.language);
   const invoke = async (action: () => Promise<void>, fallback: TtsErrorCode = 'native_failed') => {
     if (busy.current || clearDrain.current || sampleStopDrain.current || cleanupFailed.current) return;
     busy.current = true;
@@ -584,7 +584,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                     }, 'reference_invalid')}><ButtonText>{t('tts.importReference')}</ButtonText></Button>
                 </Box>
                 {temporary && !selectedSavedVoice ? <ScreenCard variant="inset" className="gap-3">
-                  <Text colorRole="primary" className="font-semibold">{t('tts.temporaryReference', { seconds: (temporary.durationMs / 1000).toFixed(1) })}</Text>
+                  <Text colorRole="primary" className="font-semibold">{t('tts.temporaryReference', { seconds: seconds(temporary.durationMs / 1000) })}</Text>
                   <Button size="sm" action="secondary" disabled={blocked} testID="tts-reference-preview"
                     onPress={() => void invoke(async () => {
                       const captured = revision.current;
@@ -697,7 +697,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
                 {selection.profileId?.startsWith('bluemagpie') ? <Text colorRole="warning">{t('tts.researchOnly')}</Text> : null}
                 {selection.profileId?.startsWith('neutts') ? <Text colorRole="warning">{t('tts.neuttsLicense')}</Text> : null}
                 {selection.requiredBytes ? <Text colorRole="secondary">{t('tts.memoryEstimate', {
-                  gb: (selection.requiredBytes / (1024 ** 3)).toFixed(1),
+                  gb: formatDisplayDecimal(selection.requiredBytes / (1024 ** 3), 1, i18n.language),
                 })}</Text> : null}
 
                 {selection.profileId?.startsWith('neutts') ? <Box className="gap-2"><Text colorRole="secondary">{t('tts.localPhonemizer')}</Text>

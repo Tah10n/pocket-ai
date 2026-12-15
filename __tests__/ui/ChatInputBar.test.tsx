@@ -16,8 +16,10 @@ import { getInteractiveWorkRevision } from '../../src/utils/idleTask';
 import { StaticThemeProvider } from '../../src/providers/ThemeProvider';
 import { resolveTheme } from '../../src/design-system/themes/resolver';
 import { withMaterialPaintOpacity } from '../../src/design-system/materials/style';
+import ru from '../../src/i18n/locales/ru.json';
 
 const reactI18nextMock = jest.requireMock('react-i18next') as {
+  __setMockLanguage: (language: string) => void;
   __setTranslationOverride: (key: string, value: string, nextLanguage?: string) => void;
   __resetTranslations: () => void;
 };
@@ -560,7 +562,7 @@ describe('ChatInputBar', () => {
     expect(onAttachDocuments).toHaveBeenCalledTimes(1);
     expect(getByTestId('chat-document-attachment-chip-0')).toBeTruthy();
     expect(getByText('Meeting notes.txt')).toBeTruthy();
-    expect(getByText('2 KB')).toBeTruthy();
+    expect(getByText('1.5 KB')).toBeTruthy();
 
     fireEvent.press(getByTestId('chat-document-attachment-remove-0'));
     expect(onRemoveDocumentAttachmentDraft).toHaveBeenCalledWith(documentDraft, 0);
@@ -590,6 +592,34 @@ describe('ChatInputBar', () => {
       },
     };
   }
+
+  it('shows the same localized decimal sizes as storage for documents and audio', () => {
+    reactI18nextMock.__setMockLanguage('ru-RU');
+    const view = render(<ChatInputBar onSendMessage={jest.fn()} documentAttachmentsEnabled
+      documentAttachmentDrafts={[
+        { pickerUri: 'content://docs/park', displayName: 'park.txt', sizeBytes: 101, copyStatus: 'copied' },
+        { pickerUri: 'content://docs/paper', displayName: 'paper.pdf', sizeBytes: 1_500_000, copyStatus: 'copied' },
+      ]}
+      audioAttachmentsSupported audioAttachmentsEnabled mediaAttachmentDrafts={[copiedAudioDraft()]} />);
+    expect(view.getByText('101 Б')).toBeTruthy();
+    expect(view.getByText('1,5 МБ')).toBeTruthy();
+    expect(view.getByText('4,1 КБ')).toBeTruthy();
+  });
+
+  it('uses translated file types for unnamed attachments without displaying internal identifiers', () => {
+    reactI18nextMock.__setMockLanguage('ru');
+    for (const key of ['documentLabel', 'audioLabel', 'documentReady'] as const) {
+      reactI18nextMock.__setTranslationOverride(`chat.attachments.${key}`, ru.chat.attachments[key], 'ru');
+    }
+    const view = render(<ChatInputBar onSendMessage={jest.fn()} documentAttachmentsEnabled
+      documentAttachmentDrafts={[{ pickerUri: 'content://docs/1', id: 'draft-doc', copyStatus: 'copied' }]}
+      audioAttachmentsSupported audioAttachmentsEnabled
+      mediaAttachmentDrafts={[{ ...copiedAudioDraft(), displayName: ' ', fileName: undefined }]} />);
+    expect(view.getByText('Документ')).toBeTruthy();
+    expect(view.getByText('Готово')).toBeTruthy();
+    expect(view.getByText('Аудио')).toBeTruthy();
+    expect(view.queryByText(/draft-doc|audio-1/)).toBeNull();
+  });
 
   it('explains the one-audio limit for both import and recording', () => {
     const record = jest.fn();

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { StyleSheet, useWindowDimensions } from 'react-native';
 import { KeyboardAwareModal } from './ModalKeyboardBoundary';
 import Slider from '@react-native-community/slider';
+import { formatDisplayDecimal, formatMebibytes } from '@/utils/displayNumbers';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Box } from '@/components/ui/box';
@@ -406,14 +407,6 @@ function SegmentedControlRow({
   );
 }
 
-function formatDecimal(value: number) {
-  return value.toFixed(2).replace(/\.?0+$/, '');
-}
-
-function formatMebibytes(value: number) {
-  return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
 export function ModelParametersSheet({
   visible,
   modelId,
@@ -472,7 +465,9 @@ export function ModelParametersSheet({
   hasSpeculativeDraft,
   supportsMoe,
 }: ModelParametersSheetProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n?.language;
+  const formatDecimal = (value: number) => formatDisplayDecimal(value, 2, language).replace(/[.,]?0+$/, '');
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [seedInput, setSeedInput] = useState(() => (params.seed === null ? '' : String(params.seed)));
@@ -663,7 +658,7 @@ export function ModelParametersSheet({
       return '—';
     }
 
-    const rounded = tokensPerSec >= 10 ? tokensPerSec.toFixed(0) : tokensPerSec.toFixed(1);
+    const rounded = formatDisplayDecimal(tokensPerSec, tokensPerSec >= 10 ? 0 : 1, language);
     return t('chat.modelControls.tokenSpeedShort', { value: rounded });
   };
   const formatAutotuneCandidateMs = (value: number | undefined) => {
@@ -1742,7 +1737,7 @@ export function ModelParametersSheet({
                                 {typeof mtpLastCompletion.predictedPerSecond === 'number' ? (
                                   <Text colorRole="secondary" testID="mtp-runtime-native-speed" className="text-sm leading-5  ">
                                     {t('chat.modelControls.mtpNativeSpeed', {
-                                      speed: mtpLastCompletion.predictedPerSecond.toFixed(2),
+                                      speed: formatDisplayDecimal(mtpLastCompletion.predictedPerSecond, 2, language),
                                     })}
                                   </Text>
                                 ) : null}
@@ -1758,14 +1753,14 @@ export function ModelParametersSheet({
                             {typeof mtpMemoryDeltaBytes === 'number' ? (
                               <Text colorRole="secondary" testID="mtp-runtime-memory-delta" className="mt-1 text-sm leading-5  ">
                                 {t('chat.modelControls.mtpMemoryDelta', {
-                                  memory: formatMebibytes(mtpMemoryDeltaBytes),
+                                  memory: formatMebibytes(mtpMemoryDeltaBytes, language),
                                 })}
                               </Text>
                             ) : null}
                             {typeof mtpDiagnostics.draftModelBytes === 'number' ? (
                               <Text colorRole="tertiary" className="mt-1 text-xs leading-5  ">
                                 {t('chat.modelControls.mtpDraftSize', {
-                                  memory: formatMebibytes(mtpDiagnostics.draftModelBytes),
+                                  memory: formatMebibytes(mtpDiagnostics.draftModelBytes, language),
                                 })}
                               </Text>
                             ) : null}

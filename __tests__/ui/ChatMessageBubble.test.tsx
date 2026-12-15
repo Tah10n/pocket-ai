@@ -234,6 +234,7 @@ describe('ChatMessageBubble', () => {
     reactI18nextMock.__setTranslationOverride('chat.inferenceMetrics.mtpNotUsed', 'MTP not used');
     reactI18nextMock.__setTranslationOverride('chat.inferenceMetrics.mtpOff', 'MTP off');
     reactI18nextMock.__setTranslationOverride('chat.inferenceMetrics.ttft', 'TTFT {{milliseconds}} ms');
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.tokenSpeedShort', en.chat.modelControls.tokenSpeedShort);
     (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size: 1024 });
   });
 
@@ -618,7 +619,14 @@ describe('ChatMessageBubble', () => {
 
     expect(within(metadataRow).getByTestId('delete-message-assistant-5')).toBeTruthy();
     expect(within(metadataRow).getByTestId('performance-label-assistant-5')).toBeTruthy();
-    expect(within(metadataRow).getByText('12.3 t/s')).toBeTruthy();
+    expect(within(metadataRow).getByText('12.3 tok/s')).toBeTruthy();
+  });
+
+  it('uses the selected app language for token speed while retaining the measured value', () => {
+    reactI18nextMock.__setMockLanguage('ru');
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.tokenSpeedShort', ru.chat.modelControls.tokenSpeedShort, 'ru');
+    const view = render(<ChatMessageBubble id="speed" isUser={false} content="Привет" isStreaming={false} tokensPerSec={6.5} />);
+    expect(view.getByTestId('performance-label-speed')).toHaveTextContent('6,5 ток/с');
   });
 
   it('prefers native throughput and shows MTP acceptance with TTFT', () => {
@@ -646,7 +654,7 @@ describe('ChatMessageBubble', () => {
       />,
     );
 
-    expect(getByText('6.5 t/s')).toBeTruthy();
+    expect(getByText('6.5 tok/s')).toBeTruthy();
     expect(getByTestId('mtp-telemetry-assistant-mtp')).toBeTruthy();
     expect(getByText('MTP 18/40 · 45%')).toBeTruthy();
     expect(getByTestId('ttft-telemetry-assistant-mtp')).toBeTruthy();
@@ -727,7 +735,7 @@ describe('ChatMessageBubble', () => {
 
     expect(supported.queryByText('MTP off')).toBeNull();
     expect(supported.queryByTestId('mtp-telemetry-assistant-mtp-unsupported')).toBeNull();
-    expect(supported.getByText('3.5 t/s')).toBeTruthy();
+    expect(supported.getByText('3.5 tok/s')).toBeTruthy();
   });
 
   it('renders regenerate and delete actions for eligible user messages', () => {

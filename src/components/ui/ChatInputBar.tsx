@@ -23,6 +23,7 @@ import type { AttachmentDraft } from '../../types/multimodal';
 import type { ChatDocumentAttachmentDraft, ChatMediaAttachmentDraft } from '../../types/attachments';
 import type { AndroidBlurTargetRef } from '../../utils/androidBlur';
 import { markInteractiveWorkStarted } from '../../utils/idleTask';
+import { formatDeviceBytes } from '../../utils/displayNumbers';
 import { EffectSurface } from '../../design-system/materials/EffectSurface';
 import { Surface } from '../../design-system/materials/Surface';
 
@@ -202,28 +203,10 @@ function AttachmentDraftPreview({ draft, index, accessibilityLabel, unavailableA
     );
 }
 
-function formatDocumentAttachmentSize(sizeBytes: number | undefined): string | null {
-    if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes <= 0) {
-        return null;
-    }
-
-    if (sizeBytes < 1024) {
-        return `${Math.round(sizeBytes)} B`;
-    }
-
-    if (sizeBytes < 1024 * 1024) {
-        return `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
-    }
-
-    return `${Math.max(1, Math.round(sizeBytes / (1024 * 1024)))} MB`;
-}
-
-function getDocumentAttachmentDisplayName(draft: ChatDocumentAttachmentDraft): string {
-    return draft.displayName ?? draft.fileName ?? draft.id ?? 'Document';
-}
-
-function getMediaAttachmentDisplayName(draft: ChatMediaAttachmentDraft): string {
-    return draft.displayName ?? draft.fileName ?? draft.id ?? 'Audio';
+function formatAttachmentSize(sizeBytes: number | undefined, language?: string): string | null {
+    return typeof sizeBytes === 'number' && Number.isFinite(sizeBytes) && sizeBytes > 0
+        ? formatDeviceBytes(sizeBytes, language)
+        : null;
 }
 
 function joinUniqueHelperTexts(entries: (string | null)[]): string | null {
@@ -279,7 +262,7 @@ export const ChatInputBar = ({
     const [isAttachmentMenuVisible, setIsAttachmentMenuVisible] = useState(false);
     const submitLockRef = useRef(false);
     const lastIosAttachmentAnnouncementRef = useRef<string | null>(null);
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const theme = useTheme();
     const isCapsuleComposer = theme.resolvedTheme.components.chat.composerPresentation === 'capsule';
     const isControlled = typeof draft === 'string';
@@ -1012,7 +995,8 @@ export const ChatInputBar = ({
                         );
                     })}
                     {documentAttachmentDrafts.map((draft, index) => {
-                        const draftKey = getDocumentAttachmentDisplayName(draft);
+                        const title = draft.displayName?.trim() || draft.fileName?.trim() || t('chat.attachments.documentLabel');
+                        const draftKey = draft.id ?? title;
                         const isFailed = draft.copyStatus === 'failed';
                         const attachmentLabelOptions = { index: index + 1, count: documentAttachmentDrafts.length };
                         const failedAttachmentReason = draft.errorReason === 'too_large'
@@ -1020,10 +1004,9 @@ export const ChatInputBar = ({
                             : draft.errorReason === 'unsupported_type'
                                 ? t('chat.attachments.documentUnsupported')
                                 : t('chat.attachments.documentCopyFailed');
-                        const title = getDocumentAttachmentDisplayName(draft);
                         const subtitle = isFailed
                             ? failedAttachmentReason
-                            : formatDocumentAttachmentSize(draft.sizeBytes) ?? t('chat.attachments.documentReady');
+                            : formatAttachmentSize(draft.sizeBytes, i18n?.language) ?? t('chat.attachments.documentReady');
                         const accessibilityLabel = isFailed
                             ? t('chat.attachments.failedDocumentPreviewIndexedAccessibilityLabel', {
                                 ...attachmentLabelOptions,
@@ -1082,9 +1065,10 @@ export const ChatInputBar = ({
                         );
                     })}
                     {mediaAttachmentDrafts.map((draft, index) => {
-                        const draftKey = getMediaAttachmentDisplayName(draft);
                         const isVideo = draft.kind === 'video';
                         const kind = t(isVideo ? 'chat.attachments.videoLabel' : 'chat.attachments.audioLabel');
+                        const title = draft.displayName?.trim() || draft.fileName?.trim() || kind;
+                        const draftKey = draft.id ?? title;
                         const isFailed = draft.copyStatus === 'failed';
                         const attachmentLabelOptions = { index: index + 1, count: mediaAttachmentDrafts.length };
                         const failedAttachmentReason = isVideo ? t('chat.attachments.videoImportFailed')
@@ -1092,11 +1076,10 @@ export const ChatInputBar = ({
                             : draft.errorReason === 'unsupported_type'
                                 ? t('chat.attachments.audioUnsupported')
                                 : t('chat.attachments.audioCopyFailed');
-                        const title = getMediaAttachmentDisplayName(draft);
                         const subtitle = isFailed
                             ? failedAttachmentReason
                             : isVideo ? t('chat.attachments.videoSilent')
-                                : formatDocumentAttachmentSize(draft.sizeBytes) ?? t('chat.attachments.audioReady');
+                                : formatAttachmentSize(draft.sizeBytes, i18n?.language) ?? t('chat.attachments.audioReady');
                         const accessibilityLabel = isFailed
                             ? t('chat.attachments.failedMediaPreviewIndexedAccessibilityLabel', {
                                 ...attachmentLabelOptions,

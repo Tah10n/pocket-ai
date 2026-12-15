@@ -1,6 +1,6 @@
 # Release Checklist
 
-Last updated: 2026-08-25
+Last updated: 2026-12-15
 
 ## Purpose
 
@@ -424,6 +424,7 @@ part of the production app surface.
   committed partial prefix is recovered as stopped without duplicating the assistant turn
   or resurrecting a replaced branch.
 - While sending, confirm the header stays stable, does not add a redundant `Generating` label, and the composer does not visibly jump on Android.
+- With the [reply indicator](./ui-architecture.md#waiting-for-a-reply) visible, check motion with Android QA controls hidden. Confirm the clock appears after five seconds and both the label and clock disappear when visible output begins. Stop once before output and once after partial output. Check the saved answer, draft and stop notice after each run.
 - On Android, start the app from a stopped state in each visual style. Open Chat for the first time and focus the composer. With the keyboard still open, increase and then reset its height (for example, use Gboard’s Resize tool). Check that the input stays visible with about 7 dp of space above the keyboard and keeps the draft.
 - Repeat in the lower window of split screen and after cancelling document selection. Check that the tabs hide while typing and return when the keyboard closes.
 - Confirm the preset and model chips stay aligned to the normal chat content inset and do not inherit extra left offset from the back-button slot.

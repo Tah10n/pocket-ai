@@ -1,6 +1,6 @@
 # UI Architecture & Component Guide
 
-Last updated: 2026-08-16
+Last updated: 2026-12-15
 
 ## Purpose
 
@@ -136,6 +136,35 @@ Do not hand-roll route-local `rounded-full` badges or search rows unless the sha
 - Avoid redundant transient header status copy when the screen already exposes a stronger live affordance. In chat, active streaming is represented by the transcript and stop control rather than a separate `Generating` label in the header.
 - For page-local tabs such as the `Models` screen, use the shared `ScreenSegmentedControl` pattern instead of rendering the sections as separate standalone buttons. Keep the tab ids in a shared module and localize only the visible labels.
 - `Models` should keep `ScreenHeaderShell` limited to the title and header action. Its search field, tabs and filter controls stay in place while the list scrolls. When all three surfaces can sample an independent backdrop, use the list inset so cards scroll behind them. In Standard, reduced transparency and fallback modes, clip the list below the controls. Keep the first card and refresh indicator aligned in both layouts.
+
+## Waiting for a reply
+
+Show one status in the transcript as soon as a reply starts. Keep it visible
+while the model prepares the prompt or produces only whitespace or hidden reasoning.
+Switch to the reasoning indicator when reasoning is visible. Switch to the
+streaming cursor when answer text is visible. Keep Stop available while waiting.
+
+[`ReplyActivity`](../src/components/ui/ReplyActivity.tsx) pairs a translated label
+with three dots. After five seconds, the clock shows elapsed time. It cannot
+estimate the remaining work or tell whether native inference is still making progress.
+With system Reduce Motion enabled, the dots stay still. The timer stays out of screen reader announcements.
+Visible Android QA controls also freeze the dots and hide the clock for repeatable captures.
+Check motion on a phone with those controls hidden.
+
+[![Preparing a reply at 22 seconds, in Russian](./validation/reply-activity/oneplus-still.png)](./validation/reply-activity/oneplus-motion.png)
+
+The [recording](./validation/reply-activity/oneplus-motion.png) shows only the
+reply indicator. It contains 17 consecutive frames sampled over about eight
+seconds on a OnePlus 9 Pro running Android 14.
+The dots and clock change while the label stays in place.
+
+If the user stops a retry before any visible output, preserve the previous reply.
+Return an edited question to the composer. Leave the composer empty for an
+unchanged retry. After partial output, keep the fragment and show one stopped status.
+
+In a comparison, each request has its own indicator and Stop control. Wait for
+the format result and model restoration before enabling selection. If the device
+cannot fit both requests in memory, keep the original answer and provide a way back to chat.
 
 ## Content width and bottom spacing
 

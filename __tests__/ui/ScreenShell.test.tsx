@@ -555,6 +555,17 @@ describe('ScreenShell semantic material contracts', () => {
     expect(onChange).toHaveBeenCalledWith('b');
   });
 
+  it.each([[4, 104], [5, 76]])('balances %i options without shrinking the touch targets', (count, width) => {
+    const screen = render(<ScreenSegmentedControl wrap activeKey="0" onChange={jest.fn()}
+      options={Array.from({ length: count }, (_, i) => ({ key: String(i), label: String(i), testID: `choice-${i}` }))}
+    />);
+    for (let i = 0; i < count; i += 1) {
+      expect(StyleSheet.flatten(screen.getByTestId(`choice-${i}`).props.style)).toMatchObject({
+        minHeight: 44, minWidth: width, flexGrow: 1,
+      });
+    }
+  });
+
   it('supports compact embedded segmented controls inside effect chrome', () => {
     const screen = render(
       <ScreenSegmentedControl

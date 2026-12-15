@@ -1421,6 +1421,10 @@ export function ScreenSegmentedControl({
 }: ScreenSegmentedControlProps) {
   const geometry = wrap ? wrappingSegmentedControlGeometry
     : density === 'compact' ? compactSegmentedControlGeometry : segmentedControlGeometry;
+  // Leave room for two pairs of formats or two rows of effort levels on a
+  // phone. Keep long labels free to take more space and wrap at larger scales.
+  const minOptionWidth = wrap && options.length === 4 ? 104
+    : wrap && options.length === 5 ? 76 : undefined;
   const renderLabel = (option: ScreenSegmentedControlOption, isActive: boolean) => {
     const labelKey = `${option.key}-${isActive ? 'active' : 'inactive'}-label`;
 
@@ -1468,7 +1472,7 @@ export function ScreenSegmentedControl({
           accessibilityLabel: option.accessibilityLabel || option.label,
           accessibilityState: { selected: isActive, disabled },
           className: itemClassName,
-          style: geometry.item,
+          style: minOptionWidth ? [geometry.item, { minWidth: minOptionWidth }] : geometry.item,
         };
 
         return (

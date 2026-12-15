@@ -7,6 +7,7 @@ import { Button, ButtonText } from './button';
 import { ScrollView } from './scroll-view';
 import { Pressable } from './pressable';
 import { MaterialSymbols } from './MaterialSymbols';
+import { ReplyActivity } from './ReplyActivity';
 import { ScreenCard, ScreenIconButton, ScreenModalOverlay, ScreenSheet } from './ScreenShell';
 import { AppError, getErrorMessage } from '../../services/AppError';
 import { isComparisonVariantSelectable, type ChatComparison } from '../../hooks/useChatComparison';
@@ -55,7 +56,8 @@ export function ChatComparisonPanel({ comparison, question, onStop, onChoose, on
               {comparison.variants.map((variant, offset) => {
                 const index = offset === 0 ? 0 : 1;
                 const terminal = ['completed', 'cancelled', 'error'].includes(variant.state);
-                const waiting = comparison.running && !terminal && variant.state !== 'cancelling';
+                const waiting = comparison.running && !terminal && variant.state !== 'cancelling'
+                  && !variant.errorCode && !comparison.errorCode && !/\S/.test(variant.content);
                 return (
                   <ScreenCard key={index} variant="inset" className="gap-3" testID={`chat-comparison-${index}`}>
                     <Box className="flex-row flex-wrap items-center justify-between gap-2">
@@ -68,9 +70,11 @@ export function ChatComparisonPanel({ comparison, question, onStop, onChoose, on
                         {getErrorMessage(new AppError(variant.errorCode, variant.errorCode), t)}
                       </Text>
                     ) : null}
-                    {variant.content || waiting ? (
+                    {waiting ? (
+                      <ReplyActivity testID={`chat-comparison-waiting-${index}`} label={t('comparison.waiting')} />
+                    ) : variant.content ? (
                       <Text colorRole="primary" selectable testID={`chat-comparison-content-${index}`}>
-                        {variant.content || t('comparison.waiting')}
+                        {variant.content}
                       </Text>
                     ) : null}
                     {variant.generation.output && variant.generation.output.mode !== 'text' ? (

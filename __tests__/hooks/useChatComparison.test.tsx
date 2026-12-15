@@ -241,6 +241,39 @@ describe('ephemeral two-answer comparison through the real history store', () =>
     } finally { appStorage.set = originalSet; unmount(); }
   });
 
+  it('streams literal GBNF markers in both slots without leaking reasoning or waiting for both results', async () => {
+    const literal = '[THINK]literal[/THINK]';
+    const thread = useChatStore.getState().threads[threadId];
+    useChatStore.getState().updateThreadParamsSnapshot(threadId, {
+      ...thread.paramsSnapshot, output: { mode: 'gbnf', grammar: `root ::= "${literal}"` },
+    });
+    const { result, unmount } = renderHook(() => useChatComparison());
+    let run!: Promise<void>;
+    act(() => { run = result.current.start(); });
+    act(() => {
+      options.onToken?.(0, '[THINK]');
+      options.onToken?.(0, { token: 'private', accumulatedText: 'private', reasoningContent: 'private' });
+      options.onToken?.(0, 'literal');
+      options.onToken?.(1, { token: 'unused', content: literal, contentMode: 'cumulative' });
+      options.onState?.(1, 'running');
+    });
+    expect(result.current.comparison?.variants[0]).toMatchObject({ content: '[THINK]literal', thoughtContent: '' });
+    expect(result.current.comparison?.variants[1]).toMatchObject({ content: literal, thoughtContent: '' });
+    await act(async () => {
+      pending.resolve([
+        { status: 'cancelled' },
+        { status: 'success', result: { content: literal, structuredOutput: { mode: 'gbnf', status: 'not_applicable' } } },
+      ]);
+      await run;
+    });
+    expect(result.current.comparison?.variants[1]).toMatchObject({ content: literal, thoughtContent: '' });
+    act(() => { result.current.choose(1); });
+    const chosen = useChatStore.getState().threads[threadId].messages.at(-1);
+    expect(chosen?.content).toBe(literal);
+    expect(chosen?.thoughtContent).toBeFalsy();
+    unmount();
+  });
+
   it.each(['json_schema', 'gbnf'] as const)('preserves %s constraints and rejects an independently invalid/incomplete variant', async mode => {
     const thread = useChatStore.getState().threads[threadId];
     const output = mode === 'json_schema'

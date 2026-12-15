@@ -3646,6 +3646,7 @@ const ChatScreenContent = () => {
         return (
             <ChatMessageBubble
                 id={msg.id}
+                createdAt={msg.createdAt}
                 isUser={msg.role === 'user'}
                 content={msg.content}
                 attachments={msg.attachments}

@@ -48,6 +48,7 @@ module.exports = {
   useSharedValue: (initialValue) => ({ value: initialValue }),
   useAnimatedStyle: (updater) => updater(),
   withRepeat: (animation) => animation,
+  cancelAnimation: jest.fn(),
   withTiming: (toValue) => toValue,
   interpolate,
   Extrapolation: {

@@ -17,6 +17,7 @@ import { ScreenBadge, ScreenIconButton, ScreenIconTile } from './ScreenShell';
 import { Surface } from '../../design-system/materials/Surface';
 import { useTheme } from '../../providers/ThemeProvider';
 import { StreamingCursor } from './StreamingCursor';
+import { ReplyActivity } from './ReplyActivity';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ThinkingPulse } from './ThinkingPulse';
 import { getAssistantPresentation } from '../../utils/chatPresentation';
@@ -30,6 +31,7 @@ const ERROR_CONTENT_MATERIAL = { role: 'content', variant: 'messageError' } as c
 
 export interface ChatMessageBubbleProps {
   id: string;
+  createdAt?: number;
   isUser: boolean;
   content: string;
   attachments?: (ChatImageAttachment | ChatAttachment)[];
@@ -142,6 +144,7 @@ function areAttachmentPreviewUriMapsEqual(
 function areChatMessageBubblePropsEqual(prev: ChatMessageBubbleProps, next: ChatMessageBubbleProps) {
   return (
     prev.id === next.id
+    && prev.createdAt === next.createdAt
     && prev.isUser === next.isUser
     && prev.content === next.content
     && areChatImageAttachmentPropsEqual(prev.attachments, next.attachments)
@@ -194,6 +197,7 @@ function IconActionButton({
 
 const ChatMessageBubbleComponent = ({
   id,
+  createdAt,
   isUser,
   content,
   attachments,
@@ -231,23 +235,23 @@ const ChatMessageBubbleComponent = ({
       : getAssistantPresentation(content, {
           isStreaming: Boolean(isStreaming),
         });
-  const isAssistantStreaming = !isUser && Boolean(isStreaming);
   const reduceAndroidQaStreamingMotion = shouldReduceAndroidQaStreamingMotion();
   const assistantMessageState = messageState
     ?? (isStreaming ? 'streaming' : errorMessage ? 'error' : 'complete');
+  const isAssistantStreaming = !isUser && assistantMessageState === 'streaming' && Boolean(isStreaming);
   const thoughtContent = hasExplicitThoughtContent
     ? explicitThoughtContent ?? ''
     : assistantPresentation?.thoughtContent ?? '';
-  const hasThought = hasExplicitThoughtContent
-    ? thoughtContent.trim().length > 0
-    : Boolean(assistantPresentation?.hasThought);
+  // An incomplete reasoning tag is not yet something the user can expand.
+  const hasThought = /\S/.test(thoughtContent);
   const sanitizedExplicitAssistantContent = hasExplicitThoughtContent && !isConstrainedOutput
-    ? getAssistantPresentation(content).finalContent
+    ? getAssistantPresentation(content, { isStreaming: isAssistantStreaming }).finalContent
     : content;
   const finalContent = hasExplicitThoughtContent
     ? sanitizedExplicitAssistantContent
     : assistantPresentation?.finalContent ?? content;
-  const shouldAnimateThought = isAssistantStreaming && hasThought;
+  const awaitingAnswer = isAssistantStreaming && !/\S/.test(finalContent);
+  const shouldAnimateThought = awaitingAnswer && hasThought && !errorMessage;
   const displayedTokensPerSecond = getDisplayGenerationSpeed(inferenceMetrics, tokensPerSec);
   const showPerformanceLabel = !isUser && displayedTokensPerSecond !== undefined;
   const mtpTelemetryLabel = (() => {
@@ -347,7 +351,7 @@ const ChatMessageBubbleComponent = ({
     : structuredOutput?.status === 'invalid' ? 'invalid'
       : messageState === 'stopped' || messageState === 'error' || structuredOutput?.status === 'incomplete' ? 'incomplete'
         : structuredOutput?.status === 'valid' ? 'valid' : 'unvalidated';
-  const shouldShowStreamingPlaceholder = isAssistantStreaming && !shouldShowThoughtSection && !assistantBodyContent;
+  const shouldShowStreamingPlaceholder = awaitingAnswer && !shouldShowThoughtSection && !hasErrorMessage;
   // Thought containers keep a minimum width so the collapsible panel does not jitter while content streams in.
   const thoughtBubbleClassName = 'min-w-[220px] max-w-full px-3 py-2';
   const userAttachments = React.useMemo(
@@ -501,7 +505,7 @@ const ChatMessageBubbleComponent = ({
                   style={{ borderColor: theme.colors.divider }}
                 >
                   {thoughtContent ? (
-                    isAssistantStreaming && (hasExplicitThoughtContent || assistantPresentation?.isThoughtStreaming) ? (
+                    shouldAnimateThought && (hasExplicitThoughtContent || assistantPresentation?.isThoughtStreaming) ? (
                       <Text colorRole="secondary" className="text-sm leading-6  ">
                         {thoughtContent}
                         <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} />
@@ -599,6 +603,8 @@ const ChatMessageBubbleComponent = ({
                 </Text>
               ) : null}
             </>
+          ) : shouldShowStreamingPlaceholder ? (
+            <ReplyActivity testID={`assistant-waiting-${id}`} label={t('chat.preparingReply')} startedAt={createdAt} />
           ) : isJsonOutput ? (
             <Box className="gap-2" testID={`assistant-message-content-${id}`}>
               <Text testID={`structured-output-status-${id}`} accessibilityRole="text"
@@ -609,18 +615,16 @@ const ChatMessageBubbleComponent = ({
               <Text testID={`structured-output-content-${id}`} selectable colorRole="primary" className="font-mono text-sm leading-5">
                 {content}
               </Text>
-              {isStreaming ? <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} /> : null}
+              {isAssistantStreaming ? <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} /> : null}
             </Box>
           ) : isConstrainedOutput ? (
             <Box testID={`assistant-message-content-${id}`}>
               <Text testID={`structured-output-content-${id}`} selectable colorRole="primary" className="font-mono text-sm leading-5">
                 {content}
               </Text>
-              {isStreaming ? <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} /> : null}
+              {isAssistantStreaming ? <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} /> : null}
             </Box>
-          ) : shouldShowStreamingPlaceholder ? (
-            <StreamingCursor compact reduceMotion={reduceAndroidQaStreamingMotion} />
-          ) : isStreaming && assistantBodyContent ? (
+          ) : isAssistantStreaming && !awaitingAnswer ? (
             <Text colorRole="primary"
               testID={`assistant-message-content-${id}`}
               className="text-base leading-relaxed  "
@@ -628,7 +632,7 @@ const ChatMessageBubbleComponent = ({
               {assistantBodyContent}
               <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} />
             </Text>
-          ) : assistantBodyContent ? (
+          ) : !awaitingAnswer && assistantBodyContent ? (
             <Box testID={`assistant-message-content-${id}`}>
               <MarkdownRenderer content={assistantBodyContent} selectable />
             </Box>

@@ -11,7 +11,7 @@ import { getThreadInferenceWindow } from '../utils/inferenceWindow';
 import { freezeGenerationParameters, getPreparedTemplateNow } from '../utils/generationControls';
 import { resolveThreadGenerationParameters } from '../utils/chatThreadParameters';
 import { isThreadLoraProfileReady } from '../utils/chatLoraProfile';
-import { createIncrementalAssistantPresentationParser, getAssistantPresentation } from '../utils/chatPresentation';
+import { createIncrementalAssistantPresentationParser, getAssistantPresentation, nextStructuredContent } from '../utils/chatPresentation';
 import { applyAdvancedReasoningConfig, resolveModelReasoningCapability, resolveReasoningRuntimeConfig } from '../utils/modelReasoningCapabilities';
 import { toAppError, type AppErrorCode } from '../services/AppError';
 import type { ModelLoadParameters } from '../services/SettingsStore';
@@ -183,8 +183,12 @@ export function useChatComparison() {
         },
         onToken: (index, token: Parameters<NonNullable<LlmChatCompletionOptions['onToken']>>[0]) => {
           if (!owner.running || !selectionCurrent(owner) || ['cancelling', 'cancelled', 'completed', 'error'].includes(owner.variants[index].state)) return;
+          const current = owner.variants[index];
           const parser = parsers[index];
-          if (typeof token === 'string') parser.appendDelta(token);
+          const constrained = (current.generation.output?.mode ?? 'text') !== 'text';
+          if (constrained) {
+            current.content = nextStructuredContent(current.content, token);
+          } else if (typeof token === 'string') parser.appendDelta(token);
           else {
             if (token.content !== undefined) {
               if (token.contentMode === 'cumulative') parser.applyCumulativeSnapshot(token.content);
@@ -199,9 +203,11 @@ export function useChatComparison() {
               else parser.applyExplicitReasoningSnapshot(token.reasoningContent);
             }
           }
-          const presentation = parser.getPresentation();
-          owner.variants[index].content = presentation.finalContent;
-          owner.variants[index].thoughtContent = presentation.thoughtContent;
+          if (!constrained) {
+            const presentation = parser.getPresentation();
+            current.content = presentation.finalContent;
+            current.thoughtContent = presentation.thoughtContent;
+          }
           if (streamTimer.current === null) {
             streamTimer.current = setTimeout(() => { streamTimer.current = null; publish(owner); }, 80);
           }
@@ -218,9 +224,12 @@ export function useChatComparison() {
         if (outcome.status === 'success') {
           const result = outcome.result;
           const raw = result.content ?? result.text ?? result.accumulated_text;
-          if (raw !== undefined) {
+          if ((current.generation.output?.mode ?? 'text') !== 'text') {
+            current.content = result.content ?? (result.reasoning_content ? '' : raw ?? current.content);
+            current.thoughtContent = '';
+          } else if (raw !== undefined) {
             const presentation = getAssistantPresentation(raw);
-            current.content = result.structuredOutput ? raw : presentation.finalContent;
+            current.content = presentation.finalContent;
             current.thoughtContent = result.reasoning_content ?? presentation.thoughtContent;
           }
           current.structuredOutput = result.structuredOutput;

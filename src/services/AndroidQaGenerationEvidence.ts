@@ -149,7 +149,7 @@ export function isAndroidQaGenerationEvidenceEnabled(): boolean {
 }
 
 export function shouldReduceAndroidQaStreamingMotion(): boolean {
-  return enabled && process.env.EXPO_PUBLIC_ANDROID_QA === '1';
+  return isAndroidQaUiControlsVisible() && process.env.EXPO_PUBLIC_ANDROID_QA === '1';
 }
 
 export function isAndroidQaGenerationGateArmed(

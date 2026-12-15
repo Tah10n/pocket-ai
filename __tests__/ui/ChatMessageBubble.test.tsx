@@ -583,14 +583,89 @@ describe('ChatMessageBubble', () => {
     expect(queryByTestId('thought-panel-assistant-4')).toBeNull();
   });
 
-  it('uses a compact placeholder shell before a non-reasoning streaming reply has visible text', () => {
-    const { getByTestId, queryByTestId } = render(
-      <ChatMessageBubble id="assistant-empty" isUser={false} content="" isStreaming />,
-    );
+  it.each(['', '  \n', '<thi', '<think>', '<think>  </think>'])(
+    'shows one non-message activity indicator before a visible token for %j', content => {
+      const props = { id: 'empty', isUser: false, isStreaming: true };
+      const view = render(<ChatMessageBubble {...props} content={content} />);
+      const status = view.getByTestId('assistant-waiting-empty');
+      expect(status.props.accessibilityRole).toBe('progressbar');
+      expect(status.props.accessibilityLabel).toBe('chat.preparingReply');
+      expect(status.props.accessibilityLiveRegion).toBe('polite');
+      expect(status.props.accessibilityState.busy).toBe(true);
+      expect(view.getByTestId('thinking-pulse').props.reduceMotion).toBe(false);
+      expect(view.queryByTestId('streaming-cursor')).toBeNull();
+      expect(view.queryByTestId('thought-toggle-empty')).toBeNull();
+      expect(view.queryByTestId('assistant-message-content-empty')).toBeNull();
+      expect(view.queryByTestId('copy-message-empty')).toBeNull();
+      expect(view.getByTestId('message-bubble-shell-empty').props.className).toContain('px-3 py-1.5');
+      view.rerender(<ChatMessageBubble {...props} content="A" />);
+      expect(view.queryByTestId('assistant-waiting-empty')).toBeNull();
+      expect(view.queryByTestId('thinking-pulse')).toBeNull();
+      expect(view.getByTestId('assistant-message-content-empty')).toBeTruthy();
+      expect(view.getByTestId('streaming-cursor')).toBeTruthy();
+    },
+  );
 
-    expect(getByTestId('streaming-cursor')).toBeTruthy();
-    expect(queryByTestId('thought-toggle-assistant-empty')).toBeNull();
-    expect(getByTestId('message-bubble-shell-assistant-empty').props.className).toContain('px-3 py-1.5');
+  it('hands activity off to reasoning and then to a single answer cursor', () => {
+    const props = { id: 'flow', isUser: false, isStreaming: true };
+    const view = render(<ChatMessageBubble {...props} content="<thi" thoughtContent="" />);
+    expect(view.getByTestId('assistant-waiting-flow')).toBeTruthy();
+    view.rerender(<ChatMessageBubble {...props} content="" thoughtContent="Planning" />);
+    expect(view.queryByTestId('assistant-waiting-flow')).toBeNull();
+    expect(view.getByTestId('thinking-pulse')).toBeTruthy();
+    fireEvent.press(view.getByTestId('thought-toggle-flow'));
+    expect(view.getByTestId('streaming-cursor')).toBeTruthy();
+    view.rerender(<ChatMessageBubble {...props} content="Answer" thoughtContent="Planning" />);
+    expect(view.queryByTestId('thinking-pulse')).toBeNull();
+    expect(view.getByTestId('streaming-cursor')).toBeTruthy();
+    expect(view.getByText('Planning')).toBeTruthy();
+    expect(view.getByText(/Answer/)).toBeTruthy();
+  });
+
+  it.each(['json_object', 'json_schema', 'gbnf'] as const)(
+    'keeps early whitespace out of the %s preview until there is visible output', mode => {
+      const props = { id: 'structured', isUser: false, isStreaming: true,
+        structuredOutput: { mode, status: 'incomplete' as const } };
+      const view = render(<ChatMessageBubble {...props} content="  " />);
+      expect(view.getByTestId('assistant-waiting-structured')).toBeTruthy();
+      expect(view.queryByTestId('assistant-message-content-structured')).toBeNull();
+      view.rerender(<ChatMessageBubble {...props} content="  {" />);
+      expect(view.queryByTestId('assistant-waiting-structured')).toBeNull();
+      expect(view.getByTestId('structured-output-content-structured').props.children).toBe('  {');
+    },
+  );
+
+  it('times long waits silently, survives remounts, resets on recycling and stops with the reply', () => {
+    jest.useFakeTimers();
+    try {
+      const props = { id: 'timed', isUser: false, content: '', isStreaming: true, createdAt: Date.now() };
+      const view = render(<ChatMessageBubble {...props} />);
+      act(() => jest.advanceTimersByTime(4999));
+      expect(view.queryByTestId('assistant-waiting-timed-elapsed')).toBeNull();
+      act(() => jest.advanceTimersByTime(1));
+      const clock = view.getByTestId('assistant-waiting-timed-elapsed');
+      expect(clock.props.children).toBe('00:05');
+      expect(clock.props.importantForAccessibility).toBe('no');
+      view.rerender(<ChatMessageBubble {...props} id="fresh" createdAt={Date.now()} />);
+      expect(view.queryByText('00:05')).toBeNull();
+      act(() => jest.advanceTimersByTime(2000));
+      view.rerender(<ChatMessageBubble {...props} />);
+      expect(view.getByText('00:07')).toBeTruthy();
+      view.rerender(<ChatMessageBubble {...props} content="Hi" />);
+      expect(view.queryByTestId('assistant-waiting-timed-elapsed')).toBeNull();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(['stopped', 'error', 'complete'] as const)('removes early activity when the message becomes %s', state => {
+    const props = { id: 'halt', isUser: false, content: '' };
+    const view = render(<ChatMessageBubble {...props} isStreaming />);
+    view.rerender(<ChatMessageBubble {...props} messageState={state} errorMessage={state === 'error' ? 'Failed' : undefined} />);
+    expect(view.queryByTestId('assistant-waiting-halt')).toBeNull();
+    expect(view.queryByTestId('thinking-pulse')).toBeNull();
+    expect(view.queryByTestId('streaming-cursor')).toBeNull();
   });
 
   it('treats leading blank lines as empty visible content while streaming', () => {

@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { View } from 'react-native';
 import Animated, {
+  cancelAnimation,
   Easing,
   Extrapolation,
   interpolate,
@@ -36,6 +37,7 @@ export function ThinkingPulse({ reduceMotion = false }: { reduceMotion?: boolean
       -1,
       false,
     );
+    return () => cancelAnimation(progress);
   }, [motion.motionPreset, progress, shouldRenderStatic]);
 
   const haloStyle = useAnimatedStyle(() => ({

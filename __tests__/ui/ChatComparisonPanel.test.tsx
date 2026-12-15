@@ -13,6 +13,7 @@ jest.mock('../../src/components/ui/ScreenShell', () => {
   return { ScreenSheet: View, ScreenCard: View, ScreenModalOverlay: View, ScreenIconButton: Pressable };
 });
 jest.mock('../../src/components/ui/MaterialSymbols', () => ({ MaterialSymbols: () => null }));
+jest.mock('../../src/components/ui/ThinkingPulse', () => ({ ThinkingPulse: () => null }));
 
 function comparison(running: boolean): ChatComparison {
   return { running, variants: [
@@ -85,10 +86,31 @@ it('removes the waiting hint on cancellation even while the other slot drains', 
   const props = { onStop: jest.fn(), onChoose: jest.fn(), onClose: jest.fn() };
   const view = render(<ChatComparisonPanel comparison={state} {...props} />);
   expect(view.getByText('comparison.waiting')).toBeTruthy();
+  expect(view.getByTestId('chat-comparison-waiting-0').props.accessibilityState.busy).toBe(true);
+  expect(view.queryByTestId('chat-comparison-content-0')).toBeNull();
+  expect(view.queryByTestId('chat-comparison-waiting-1')).toBeNull();
+  state.variants[0].state = 'cancelling';
+  view.rerender(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.queryByTestId('chat-comparison-waiting-0')).toBeNull();
   state.variants[0].state = 'cancelled';
   view.rerender(<ChatComparisonPanel comparison={state} {...props} />);
   expect(view.queryByText('comparison.waiting')).toBeNull();
   expect(view.getByText('comparison.states.cancelled')).toBeTruthy();
+});
+
+it('replaces the activity indicator independently for each first visible answer', () => {
+  const state = comparison(true);
+  state.variants[0].content = '  \n';
+  state.variants[1].state = 'running';
+  state.variants[1].content = '';
+  const props = { onStop: jest.fn(), onChoose: jest.fn(), onClose: jest.fn() };
+  const view = render(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.getAllByText('comparison.waiting')).toHaveLength(2);
+  state.variants[1].content = 'Answer';
+  view.rerender(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.getByTestId('chat-comparison-waiting-0')).toBeTruthy();
+  expect(view.queryByTestId('chat-comparison-waiting-1')).toBeNull();
+  expect(view.getByTestId('chat-comparison-content-1').props.children).toBe('Answer');
 });
 
 it('shows validation failures and prevents selecting constrained incomplete output', () => {

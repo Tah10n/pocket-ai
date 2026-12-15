@@ -714,6 +714,7 @@
     "emptyNewThread": "Напишите что-нибудь ниже, чтобы начать разговор.",
     "editEarlierMessage": "Изменение сообщения",
     "editEarlierMessageDescription": "Новый ответ заменит сообщения ниже.",
+    "preparingReply": "Готовлю ответ",
     "thinkingTitle": "Размышление",
     "thinkingDescription": "Нажмите, чтобы раскрыть ход рассуждения в реальном времени.",
     "thinkingWaiting": "Модель начала размышлять, но трасса пока пуста.",

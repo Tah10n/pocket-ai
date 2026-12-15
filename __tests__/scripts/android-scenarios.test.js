@@ -5272,11 +5272,12 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
   });
 
   it('binds precise generation-gate observations to a new streaming assistant and one UI snapshot', () => {
-    const buildGateSnapshot = ({ phase, assistantId, content = '' }) => parseUiSnapshot(`
+    const buildGateSnapshot = ({ phase, assistantId, content = '', waitingId }) => parseUiSnapshot(`
       <hierarchy>
         <node resource-id="" bounds="[0,0][1080,2400]" />
         <node resource-id="com.example:id/chat-qa-generation-gate-${phase}-${assistantId}" bounds="[0,10][1,11]" />
         <node resource-id="com.example:id/assistant-message-state-streaming-${assistantId}" bounds="[40,300][1040,500]" />
+        ${waitingId ? `<node resource-id="com.example:id/assistant-waiting-${waitingId}" content-desc="Preparing a reply" bounds="[45,325][400,430]" />` : ''}
         ${content ? `<node resource-id="com.example:id/assistant-message-content-${assistantId}" text="${content}" bounds="[40,330][1040,450]" />` : ''}
         <node resource-id="com.example:id/chat-primary-action-stop" clickable="true" enabled="true" bounds="[900,2100][1040,2240]" />
       </hierarchy>
@@ -5284,6 +5285,7 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
     const beforeSnapshot = buildGateSnapshot({
       phase: 'before-first-output',
       assistantId: 'assistant-before',
+      waitingId: 'assistant-before',
     });
     const before = resolveAndroidQaGenerationGateObservation(beforeSnapshot, {
       phase: 'before-first-output',
@@ -5299,8 +5301,20 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
         bottom: 2240,
       }),
       surface: null,
+      waitingVisible: true,
       snapshot: beforeSnapshot,
     }));
+
+    for (const waitingId of [undefined, 'assistant-old']) {
+      expect(resolveAndroidQaGenerationGateObservation(buildGateSnapshot({
+        phase: 'before-first-output',
+        assistantId: 'assistant-before',
+        waitingId,
+      }), {
+        phase: 'before-first-output',
+        baselineAssistantIds: new Set(['assistant-old']),
+      })).toBeNull();
+    }
 
     const after = resolveAndroidQaGenerationGateObservation(buildGateSnapshot({
       phase: 'after-first-durable-output',
@@ -5313,7 +5327,18 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
     expect(after).toEqual(expect.objectContaining({
       assistantId: 'assistant-after',
       surface: 'content',
+      waitingVisible: false,
     }));
+
+    expect(resolveAndroidQaGenerationGateObservation(buildGateSnapshot({
+      phase: 'after-first-durable-output',
+      assistantId: 'assistant-after',
+      waitingId: 'assistant-after',
+      content: 'first durable patch',
+    }), {
+      phase: 'after-first-durable-output',
+      baselineAssistantIds: new Set(),
+    })).toBeNull();
 
     expect(resolveAndroidQaGenerationGateObservation(parseUiSnapshot(
       '<hierarchy><node resource-id="" bounds="[0,0][1080,2400]" /></hierarchy>'

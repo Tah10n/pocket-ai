@@ -7361,7 +7361,13 @@ function resolveAndroidQaGenerationGateObservation(snapshot, options) {
       `Assistant ${assistantId} exposed ${surface} while the before-first-output QA gate was active.`
     );
   }
-  if (phase === "after-first-durable-output" && !surface) {
+  const waiting = findResourceIdInSnapshot(snapshot, `assistant-waiting-${assistantId}`, {
+    visibleOnly: true,
+  });
+  if (phase === "before-first-output" && (!waiting?.bounds || !waiting.contentDesc?.trim())) {
+    return null;
+  }
+  if (phase === "after-first-durable-output" && (!surface || waiting)) {
     return null;
   }
 
@@ -7373,6 +7379,7 @@ function resolveAndroidQaGenerationGateObservation(snapshot, options) {
     snapshot,
     stopBounds: stopButton.bounds,
     surface,
+    waitingVisible: Boolean(waiting),
   };
 }
 
@@ -7451,6 +7458,7 @@ async function interruptObservedBranchGeneration(ctx, options) {
     observedAt: match.observedAt,
     phase: match.phase,
     surface: match.surface,
+    waitingVisible: match.waitingVisible,
   };
 }
 

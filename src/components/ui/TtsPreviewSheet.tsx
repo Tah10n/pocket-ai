@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Keyboard, View, useWindowDimensions } from 'react-native';
-import { formatAudioClock } from '../../utils/audioDuration';
+import { GenerationElapsedTime } from './GenerationElapsedTime';
 import { formatDeviceBytes } from '../../utils/modelSize';
 import { KeyboardAwareModal, useDockedModalKeyboard } from './ModalKeyboardBoundary';
 import * as DocumentPicker from 'expo-document-picker';
@@ -93,23 +93,6 @@ function recommendedLanguage(text: string, locale: string): 'ru' | 'en' | undefi
   if (/\p{Script=Latin}/u.test(text)) return 'en';
   if (/\p{L}/u.test(text)) return undefined;
   return /^ru(?:[-_]|$)/iu.test(locale) ? 'ru' : 'en';
-}
-
-// Keep the changing clock out of the live region and the rest of the editor.
-function SpeechElapsedTime() {
-  const [elapsed, setElapsed] = useState(0);
-  useEffect(() => {
-    const start = performance.now();
-    const timer = setInterval(() => setElapsed(performance.now() - start), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  if (elapsed < 5000) return null;
-  return (
-    <Text testID="tts-elapsed" accessible={false} importantForAccessibility="no"
-      colorRole="secondary" style={{ fontVariant: ['tabular-nums'] }}>
-      {formatAudioClock(elapsed)}
-    </Text>
-  );
 }
 
 // The dialog owns the keyboard insets. Keep the input mounted when Android
@@ -727,7 +710,7 @@ export function TtsPreviewSheet({ initialText, reviewReason, source, isPreviewCu
             <Text testID="tts-phase" className="flex-1" colorRole="secondary" accessibilityLiveRegion="polite">
               {t(finished ? 'tts.playbackComplete' : 'tts.phases.' + state.phase)}
             </Text>
-            {working ? <SpeechElapsedTime /> : null}
+            {working ? <GenerationElapsedTime testID="tts-elapsed" /> : null}
           </Box> : null}
           {setupActive ? <Text testID="tts-setup-phase" colorRole="secondary" accessibilityLiveRegion="polite">
             {t('tts.setup.phases.' + setup.phase)} · {t('tts.setup.progress', { percent: Math.round(setup.progress * 100) })}

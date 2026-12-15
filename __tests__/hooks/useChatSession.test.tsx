@@ -8597,7 +8597,7 @@ describe('useChatSession', () => {
     }));
   });
 
-  it('holds a QA generation immediately after the first durable patch', async () => {
+  it('holds a QA generation immediately after the first visible durable patch, ignoring preliminary spaces', async () => {
     let onToken: ChatTokenCallback | undefined;
     const completion = createDeferred<{ text: string }>();
     (llmEngineService.chatCompletion as jest.Mock).mockImplementationOnce(
@@ -8620,7 +8620,9 @@ describe('useChatSession', () => {
     await waitFor(() => expect(llmEngineService.chatCompletion).toHaveBeenCalledTimes(1));
 
     await act(async () => {
-      onToken?.('partial output');
+      onToken?.('  ');
+      expect(getAndroidQaGenerationEvidenceSnapshot().activeGate).toBeNull();
+      onToken?.({ token: 'partial output', content: 'partial output' });
       onToken?.(' plus forbidden tail');
     });
     expect(getAndroidQaGenerationEvidenceSnapshot().activeGate?.phase)

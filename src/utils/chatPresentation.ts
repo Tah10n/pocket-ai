@@ -1,4 +1,16 @@
-import type { ChatMessageRole } from '../types/chat';
+import type { ChatMessageRole, LlmChatCompletionOptions } from '../types/chat';
+
+// GBNF and JSON may contain literal reasoning markers. Preserve every byte of
+// visible output, ignoring raw template text on reasoning-only callbacks.
+export function nextStructuredContent(
+  current: string,
+  token: Parameters<NonNullable<LlmChatCompletionOptions['onToken']>>[0],
+): string {
+  if (typeof token === 'string') return current + token;
+  if (token.content !== undefined) return token.content;
+  if (token.reasoningContent !== undefined) return current;
+  return token.accumulatedText ?? current + token.token;
+}
 
 const HTML_REASONING_OPEN_TAG_REGEX = /^\s*<(think|thinking)\b[^>]*>/i;
 const BRACKET_REASONING_OPEN_TAG_REGEX = /^\s*\[think\]/i;

@@ -332,7 +332,10 @@ describe('ChatInputBar', () => {
     const view = render(<ChatInputBar onSendMessage={onSendMessage} onStopGeneration={onStopGeneration} />);
     fireEvent.changeText(view.getByTestId('chat-message-input'), 'What is the deadline?');
     fireEvent.press(view.getByTestId('chat-primary-action-send'));
+    expect(view.getByTestId('chat-submit-progress').props.accessibilityState.busy).toBe(true);
+    expect(view.queryByTestId('chat-primary-action-send')).toBeNull();
     view.rerender(<ChatInputBar onSendMessage={onSendMessage} onStopGeneration={onStopGeneration} disabled isSending />);
+    expect(view.queryByTestId('chat-submit-progress')).toBeNull();
     expect(view.getByTestId('chat-primary-action-stop')).toBeEnabled();
     fireEvent.press(view.getByTestId('chat-primary-action-stop'));
     await waitFor(() => expect(onStopGeneration).toHaveBeenCalledTimes(1));

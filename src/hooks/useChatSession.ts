@@ -82,6 +82,7 @@ import {
   doesAssistantContentEndAtSentenceBoundary,
   getAssistantPresentation,
   getVisibleAssistantContent,
+  nextStructuredContent,
 } from '../utils/chatPresentation';
 import { applyAdvancedReasoningConfig, resolveModelReasoningCapability, resolveReasoningRuntimeConfig } from '../utils/modelReasoningCapabilities';
 import { resolveThreadGenerationParameters, syncThreadParameters } from '../utils/chatThreadParameters';
@@ -3351,10 +3352,8 @@ export const useChatSession = () => {
       assertThreadModelExecutionInvariant(threadId, modelId);
     };
 
-    const hasBufferedAssistantContent = () => {
-      const presentation = getAssistantPresentation();
-      return presentation.finalContent.length > 0 || presentation.thoughtContent.length > 0;
-    };
+    const hasBufferedAssistantContent = (presentation = getAssistantPresentation()) =>
+      /\S/.test(presentation.finalContent) || /\S/.test(presentation.thoughtContent);
 
     const cancelScheduledAssistantPatch = () => {
       if (flushTimeout) {
@@ -3389,7 +3388,9 @@ export const useChatSession = () => {
       }
 
       patchAssistantMessage(threadId, assistantMessageId, updates);
-      if (presentation.finalContent.length > 0 || presentation.thoughtContent.length > 0) {
+      // Leading whitespace must not consume the immediate first visible patch
+      // or hold Android QA at an invisible "partial" response.
+      if (hasBufferedAssistantContent(presentation)) {
         const isFirstDurableAssistantPatch = !hasFlushedFirstAssistantPatch;
         hasFlushedFirstAssistantPatch = true;
         lastFlushedVisibleRevision = presentationParser.getVisibleContentRevision();
@@ -4094,11 +4095,7 @@ export const useChatSession = () => {
           streamingCallbackRevision += 1;
           const callbackRevision = streamingCallbackRevision;
           if (hasStructuredConstraint) {
-            if (typeof token === 'string') exactStructuredContent += token;
-            else if (token.content !== undefined) exactStructuredContent = token.content;
-            else if (token.reasoningContent === undefined) {
-              exactStructuredContent = token.accumulatedText ?? exactStructuredContent + token.token;
-            }
+            exactStructuredContent = nextStructuredContent(exactStructuredContent, token);
           }
 
           if (typeof token === 'string') {

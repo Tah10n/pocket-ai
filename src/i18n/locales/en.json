@@ -708,6 +708,7 @@
     "emptyNewThread": "Type something below to start the conversation.",
     "editEarlierMessage": "Edit message",
     "editEarlierMessageDescription": "A new reply will replace the messages below.",
+    "preparingReply": "Preparing a reply",
     "thinkingTitle": "Thinking",
     "thinkingDescription": "Tap to inspect the live reasoning trace.",
     "thinkingWaiting": "The model started thinking, but the trace is still empty.",

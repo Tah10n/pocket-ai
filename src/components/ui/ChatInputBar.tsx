@@ -4,6 +4,8 @@ import { Box } from '@/components/ui/box';
 import { Text } from '@/components/ui/text';
 import { ScreenActionPill, ScreenIconButton, ScreenIconTile, ScreenInlineInput, ScreenSurface } from './ScreenShell';
 import { MaterialSymbols } from './MaterialSymbols';
+import { ThinkingPulse } from './ThinkingPulse';
+import { shouldReduceAndroidQaStreamingMotion } from '../../services/AndroidQaGenerationEvidence';
 import type { StructuredOutputOptions } from '../../utils/structuredOutput';
 import { screenChromeTokens } from '../../utils/themeTokens';
 import { useTheme } from '../../providers/ThemeProvider';
@@ -534,7 +536,19 @@ export const ChatInputBar = ({
     };
 
     const primaryActionEnabled = isSending || canSend;
-    const resolvedTrailingActions = trailingActions ?? (
+    // Files can take time to check before the assistant row exists. Always
+    // yield this space to Stop as soon as the request can be interrupted.
+    const resolvedTrailingActions = trailingActions ?? (isSubmitting && !isSending ? (
+        <Box
+            testID="chat-submit-progress"
+            accessible
+            accessibilityRole="progressbar"
+            accessibilityLabel={t('chat.preparingReply')}
+            accessibilityState={{ busy: true }}
+        >
+            <ThinkingPulse reduceMotion={shouldReduceAndroidQaStreamingMotion()} />
+        </Box>
+    ) : (
         <ScreenIconButton
             testID={isSending ? 'chat-primary-action-stop' : 'chat-primary-action-send'}
             onPress={handlePrimaryAction}
@@ -547,7 +561,7 @@ export const ChatInputBar = ({
             tone={primaryActionEnabled ? 'primary' : 'neutral'}
             iconColorRole={primaryActionEnabled ? 'onAccent' : 'tertiary'}
         />
-    );
+    ));
     const imageAttachmentDisabledReasonText = !imageAttachmentsEnabled && imageAttachmentsDisabledReason
         ? t(imageAttachmentsDisabledReason)
         : null;

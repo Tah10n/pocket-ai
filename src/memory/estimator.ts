@@ -134,7 +134,8 @@ function readBooleanRuntimeParam(runtimeParams: Record<string, unknown>, keys: s
   return null;
 }
 
-function sumBreakdown(breakdown: MemoryBreakdown): number {
+/** Full predicted footprint for display. Admission may account for mapped weights separately. */
+export function estimateResidentBytes(breakdown: MemoryBreakdown): number {
   return (
     breakdown.weightsBytes
     + breakdown.kvCacheBytes
@@ -142,8 +143,11 @@ function sumBreakdown(breakdown: MemoryBreakdown): number {
     + breakdown.computeBytes
     + breakdown.multimodalBytes
     + breakdown.overheadBytes
-    + breakdown.safetyMarginBytes
   );
+}
+
+function sumBreakdown(breakdown: MemoryBreakdown): number {
+  return estimateResidentBytes(breakdown) + breakdown.safetyMarginBytes;
 }
 
 function createBaseBreakdownForModelSize(modelSizeBytes: number): MemoryBreakdown {

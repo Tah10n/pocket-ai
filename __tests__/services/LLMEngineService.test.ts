@@ -2005,12 +2005,22 @@ describe('LLMEngineService', () => {
     }));
   });
 
-  it('uses the planned estimate without RSS readings when the matching projector is active', async () => {
+  it.each([true, false])('counts active weights and projector once in displayed RAM, without reserve (mmap=%s)', async (useMmap) => {
     (registry.getModel as jest.Mock).mockReturnValue(createDownloadedVisionModel());
-    await llmEngineService.load('test/model');
+    await llmEngineService.load('test/model', { loadParamsOverride: { useMmap } });
+    const service = llmEngineService as unknown as {
+      activeCalibrationSession: { predictedFit: import('../../src/memory/types').MemoryFitResult };
+    };
+    const { breakdown, requiredBytes } = service.activeCalibrationSession.predictedFit;
+    const { weightsBytes, kvCacheBytes, promptStateCacheBytes, computeBytes, multimodalBytes, overheadBytes } = breakdown;
+    expect(weightsBytes).toBeGreaterThan(0);
+    expect(multimodalBytes).toBeGreaterThan(0);
+    expect(breakdown.safetyMarginBytes).toBeGreaterThan(0);
+    const estimate = weightsBytes + kvCacheBytes + promptStateCacheBytes + computeBytes + multimodalBytes + overheadBytes;
+    expect(requiredBytes).toBe(estimate + breakdown.safetyMarginBytes - (useMmap ? weightsBytes : 0));
     const usage = llmEngineService.getActiveModelUsage('test/model');
     expect(usage?.ramIncreaseBytes).toBeNull();
-    expect(usage?.estimatedRamBytes).toBeGreaterThan(0);
+    expect(usage?.estimatedRamBytes).toBe(estimate);
   });
 
   it('sanitizes multimodal runtime failure reasons before persistence', async () => {
@@ -6941,6 +6951,24 @@ describe('LLMEngineService', () => {
     }));
   });
 
+  it('keeps the MTP resident delta when Android PSS has not changed', async () => {
+    await llmEngineService.unload();
+    jest.clearAllMocks();
+    const before = { timestampMs: 100, platform: 'android', totalBytes: 8_000_000_000, availableBytes: 6_000_000_000,
+      freeBytes: 4_000_000_000, usedBytes: 2_000_000_000, appUsedBytes: 450_000_000, appPssBytes: 450_000_000,
+      appResidentBytes: 500_000_000, pressureLevel: 'normal', lowMemory: false, thresholdBytes: 0 };
+    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
+    (getFreshMemorySnapshot as jest.Mock)
+      .mockResolvedValueOnce(before)
+      .mockResolvedValue({ ...before, timestampMs: 900, appResidentBytes: 1_600_000_000 });
+    await llmEngineService.load('test/model', { forceReload: true });
+    expect(llmEngineService.getState().diagnostics?.speculativeDecoding?.memory).toMatchObject({
+      modelInitResidentDeltaBytes: 1_100_000_000,
+      modelInitPssDeltaBytes: 0,
+    });
+    expect(getFreshMemorySnapshot).toHaveBeenCalledWith(0, { afterInFlight: true });
+  });
+
   it('loads a Gemma MTP companion as model_draft and enables text speculative decoding', async () => {
     (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
 
@@ -10366,7 +10394,7 @@ describe('LLMEngineService', () => {
     const nextUsage = llmEngineService.getActiveModelUsage('test/new-model');
     expect(nextUsage?.fileBytes).toBe(newModelSizeBytes);
     expect(nextUsage?.ramIncreaseBytes).toBeNull();
-    expect(nextUsage?.estimatedRamBytes).toBeGreaterThan(0);
+    expect(nextUsage?.estimatedRamBytes).toBeGreaterThan(newModelSizeBytes);
 
     expect(llamaRn.releaseAllLlama).toHaveBeenCalledTimes(1);
     expect(llamaRn.initLlama).toHaveBeenLastCalledWith(

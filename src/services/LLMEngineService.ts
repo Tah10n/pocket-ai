@@ -75,7 +75,7 @@ import {
   FITS_IN_RAM_HEADROOM_RATIO,
   resolveConservativeAvailableMemoryBudget,
 } from '../memory/budget';
-import { estimateAccurateMemoryFit } from '../memory/estimator';
+import { estimateAccurateMemoryFit, estimateResidentBytes } from '../memory/estimator';
 import type { EstimatorInput, MemoryFitResult, MemoryMetadataTrust } from '../memory/types';
 import {
   applyFailedCalibrationObservation,
@@ -3592,7 +3592,7 @@ class LLMEngineService {
       return;
     }
 
-    const snapshot = await getFreshMemorySnapshot(0).catch(() => null);
+    const snapshot = await getFreshMemorySnapshot(0, { afterInFlight: true }).catch(() => null);
 
     if (speculativeMemorySession && this.speculativeMemorySession === speculativeMemorySession) {
       speculativeMemorySession.afterFirstTokenSnapshot = snapshot;
@@ -6029,7 +6029,7 @@ class LLMEngineService {
       && calibration.predictedProjectorId === (projector?.projectorId ?? null)
       && calibration.predictedFit?.breakdown.multimodalBytes ===
         (projector?.projectorSizeBytes ?? 0) + calibration.activeDraftMemoryBytes
-      ? this.resolvePredictedLoadResidentBytes(calibration.predictedFit)
+      ? this.toPositiveByteCount(estimateResidentBytes(calibration.predictedFit.breakdown))
       : null;
     return { ramIncreaseBytes, estimatedRamBytes, fileBytes: this.loadedArtifactIdentity?.sizeBytes ?? null };
   }
@@ -6256,13 +6256,22 @@ class LLMEngineService {
         ? Math.round(value)
         : undefined
     );
-    const beforeLoadAppBytes = toBytes(memorySession?.beforeLoadSnapshot?.appUsedBytes);
+    const before = memorySession?.beforeLoadSnapshot;
+    const after = memorySession?.afterModelInitSnapshot;
+    const beforeRss = toBytes(before?.appResidentBytes);
+    const afterRss = toBytes(after?.appResidentBytes);
+    const beforeLoadAppBytes = toBytes(before?.appUsedBytes);
     const afterModelInitAppBytes = toBytes(memorySession?.afterModelInitSnapshot?.appUsedBytes);
     const afterFirstTokenAppBytes = toBytes(memorySession?.afterFirstTokenSnapshot?.appUsedBytes);
     const beforeLoadPssBytes = toBytes(memorySession?.beforeLoadSnapshot?.appPssBytes);
     const afterModelInitPssBytes = toBytes(memorySession?.afterModelInitSnapshot?.appPssBytes);
     const afterFirstTokenPssBytes = toBytes(memorySession?.afterFirstTokenSnapshot?.appPssBytes);
     const memory = {
+      // Android can reuse a PSS sample for multiple loads. Compare two
+      // distinct RSS readings when available, including a signed decrease.
+      ...(before && after && after.timestampMs > before.timestampMs && beforeRss && afterRss
+        ? { modelInitResidentDeltaBytes: afterRss - beforeRss }
+        : null),
       beforeLoadAppBytes,
       afterModelInitAppBytes,
       afterFirstTokenAppBytes,
@@ -9787,7 +9796,7 @@ class LLMEngineService {
         };
       }
 
-      const afterModelInitSnapshot = await getFreshMemorySnapshot(0).catch(() => null);
+      const afterModelInitSnapshot = await getFreshMemorySnapshot(0, { afterInFlight: true }).catch(() => null);
 
       if (this.speculativeMemorySession?.modelId === modelId) {
         this.speculativeMemorySession.afterModelInitSnapshot = afterModelInitSnapshot;
@@ -10209,7 +10218,7 @@ class LLMEngineService {
         }
 
         if (calibrationSession || activeContextReclaimEstimate) {
-          const afterUnloadSnapshot = await getFreshMemorySnapshot(0).catch(() => null);
+          const afterUnloadSnapshot = await getFreshMemorySnapshot(0, { afterInFlight: true }).catch(() => null);
           if (calibrationSession) {
             calibrationSession.afterUnloadSnapshot = afterUnloadSnapshot;
           }

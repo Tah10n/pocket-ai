@@ -79,6 +79,7 @@ export interface InferenceCompletionTelemetry {
 }
 
 export interface EngineSpeculativeDecodingMemoryDiagnostics {
+  modelInitResidentDeltaBytes?: number;
   beforeLoadAppBytes?: number;
   afterModelInitAppBytes?: number;
   afterFirstTokenAppBytes?: number;

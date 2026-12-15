@@ -1,4 +1,4 @@
-import { AppError, getErrorMessage, isLocalToolRunErrorCode } from '../../services/AppError';
+import { AppError, getErrorMessage, isAssistantErrorCode } from '../../services/AppError';
 import React, { useEffect, useRef, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -346,7 +346,7 @@ const ChatMessageBubbleComponent = ({
     ? t('chat.thinkingDescription')
     : t('chat.thoughtDescription');
   const assistantBodyContent = isUser ? content : finalContent;
-  const displayErrorMessage = isLocalToolRunErrorCode(errorCode)
+  const displayErrorMessage = isAssistantErrorCode(errorCode)
     ? getErrorMessage(new AppError(errorCode), t)
     : errorCode === 'structured_output_invalid' ? t('structuredOutput.validationFailed') : errorMessage;
   const hasErrorMessage = !isUser && typeof displayErrorMessage === 'string' && displayErrorMessage.trim().length > 0;
@@ -692,36 +692,40 @@ const ChatMessageBubbleComponent = ({
               })}
             </ScreenBadge>
           ) : null}
-          {hasCopyableContent ? (
-            <IconActionButton
-              testID={`copy-message-${id}`}
-              iconName={copied ? 'check' : 'content-copy'}
-              label={t('chat.messageActionCopyAccessibilityLabel')}
-              onPress={() => {
-                void handleCopy();
-              }}
-            />
-          ) : null}
-          {!isUser && assistantMessageState === 'complete' && canSpeak && onSpeak && hasCopyableContent ? (
-            <IconActionButton testID={`speak-message-${id}`} iconName="volume-up"
-              label={t('tts.speakAnswer')} onPress={() => onSpeak(id)} />
-          ) : null}
-          {canRegenerate && onRegenerate ? (
-            <IconActionButton
-              testID={`regenerate-message-${id}`}
-              iconName="refresh"
-              label={t('chat.messageActionRegenerateAccessibilityLabel')}
-              onPress={() => onRegenerate(id)}
-            />
-          ) : null}
-          {canDelete && onDelete ? (
-            <IconActionButton
-              testID={`delete-message-${id}`}
-              iconName="delete-outline"
-              label={t('chat.messageActionDeleteAccessibilityLabel')}
-              onPress={() => onDelete(id)}
-              isDestructive
-            />
+          {shouldShowActionRow ? (
+            <Box testID={`message-actions-${id}`} className="max-w-full flex-row flex-wrap items-center gap-x-3 gap-y-1">
+              {hasCopyableContent ? (
+                <IconActionButton
+                  testID={`copy-message-${id}`}
+                  iconName={copied ? 'check' : 'content-copy'}
+                  label={t('chat.messageActionCopyAccessibilityLabel')}
+                  onPress={() => {
+                    void handleCopy();
+                  }}
+                />
+              ) : null}
+              {!isUser && assistantMessageState === 'complete' && canSpeak && onSpeak && hasCopyableContent ? (
+                <IconActionButton testID={`speak-message-${id}`} iconName="volume-up"
+                  label={t('tts.speakAnswer')} onPress={() => onSpeak(id)} />
+              ) : null}
+              {canRegenerate && onRegenerate ? (
+                <IconActionButton
+                  testID={`regenerate-message-${id}`}
+                  iconName="refresh"
+                  label={t('chat.messageActionRegenerateAccessibilityLabel')}
+                  onPress={() => onRegenerate(id)}
+                />
+              ) : null}
+              {canDelete && onDelete ? (
+                <IconActionButton
+                  testID={`delete-message-${id}`}
+                  iconName="delete-outline"
+                  label={t('chat.messageActionDeleteAccessibilityLabel')}
+                  onPress={() => onDelete(id)}
+                  isDestructive
+                />
+              ) : null}
+            </Box>
           ) : null}
         </Box>
       ) : null}

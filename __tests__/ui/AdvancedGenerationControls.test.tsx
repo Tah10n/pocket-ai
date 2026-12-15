@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { AdvancedGenerationControls } from '../../src/components/ui/AdvancedGenerationControls';
 import type { GenerationParameters } from '../../src/services/SettingsStore';
 
@@ -48,6 +48,17 @@ describe('AdvancedGenerationControls', () => {
     fireEvent.press(view.getByTestId('generation-section-sampling'));
     expect(view.getByTestId('generation-frequencyPenalty').props.value).toBe('3');
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['schema', { mode: 'json_schema', schema: '{}' }],
+    ['grammar', { mode: 'gbnf', grammar: 'root ::= "yes"' }],
+  ] as const)('shows the start of %s in a bounded multiline editor', (field, output) => {
+    const view = setup({ output });
+    fireEvent.press(view.getByTestId('generation-section-output'));
+    const { props } = view.getByTestId(`generation-${field}`);
+    expect(props).toMatchObject({ multiline: true, textAlignVertical: 'top', scrollEnabled: true });
+    expect(StyleSheet.flatten(props.style).height).toBe(160);
   });
 
   it('keeps a valid GBNF edit when the sheet closes before native endEditing', () => {

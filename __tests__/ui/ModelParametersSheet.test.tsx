@@ -1,12 +1,27 @@
 import React from 'react';
+import type { EngineBackendInitAttempt, EngineDiagnostics } from '../../src/types/models';
 import { StyleSheet, useWindowDimensions } from 'react-native';
 import { fireEvent, render } from '@testing-library/react-native';
 import { ModelParametersSheet } from '../../src/components/ui/ModelParametersSheet';
 import russian from '../../src/i18n/locales/ru.json';
+import english from '../../src/i18n/locales/en.json';
+import * as keyboard from '../../src/components/ui/ModalKeyboardBoundary';
 import { getNativeBottomSafeAreaInset, getNativeSafeAreaInset } from '../../src/utils/safeArea';
 import { motionTokens, screenLayoutMetrics } from '../../src/utils/themeTokens';
 
 let mockSafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+const mockScrollTo = jest.fn();
+
+jest.mock('../../src/components/ui/scroll-view', () => {
+  const R = jest.requireActual<typeof import('react')>('react');
+  const { ScrollView } = jest.requireActual<typeof import('react-native')>('react-native');
+  return {
+    ScrollView: R.forwardRef(function MockParametersScroll(props: import('react-native').ScrollViewProps, ref) {
+      R.useImperativeHandle(ref, () => ({ scrollTo: mockScrollTo }), []);
+      return R.createElement(ScrollView, props);
+    }),
+  };
+});
 
 jest.mock('react-native', () => {
   const actual = jest.requireActual('react-native');
@@ -146,10 +161,6 @@ describe('ModelParametersSheet', () => {
       fontScale: 1,
     });
     reactI18nextMock.__resetTranslations();
-    reactI18nextMock.__setTranslationOverride(
-      'chat.modelControls.descriptionForModel',
-      'Saved separately for {{modelLabel}}. Sampling changes apply immediately, while load settings use {{loadAction}}.',
-    );
     reactI18nextMock.__setTranslationOverride('chat.modelControls.reasoningUnsupported', 'Reasoning unavailable');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.reasoningRequired', 'Reasoning required');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.gpuLayersValue', 'GPU {{count}}');
@@ -167,6 +178,63 @@ describe('ModelParametersSheet', () => {
     reactI18nextMock.__setTranslationOverride('chat.modelControls.mtpMemoryDelta', 'Memory {{memory}}');
   });
 
+  it('keeps the five reasoning labels readable instead of fitting them into equal slices', () => {
+    const screen = renderSheet({ supportsReasoning: true });
+    for (const key of ['off', 'auto', 'low', 'medium', 'high']) {
+      const option = screen.getByTestId(`reasoning-effort-${key}`);
+      expect(StyleSheet.flatten(option.props.style).minHeight).toBeGreaterThanOrEqual(44);
+      expect(option.props.accessibilityLabel).toBeTruthy();
+    }
+  });
+
+  describe('CPU selection and accelerator diagnostics', () => {
+    const cpu: EngineBackendInitAttempt = {
+      candidate: 'cpu', nGpuLayers: 0, contextSize: 4096, cacheTypeK: 'f16', cacheTypeV: 'f16',
+      stateCacheBudgetMb: 0, stateCacheMaxCheckpoints: 0, stateCacheEnabled: false, stateCacheEligibility: 'unknown',
+      stateCachePolicyReason: 'unknown', stateCachePolicyVersion: 1, promptStateCacheBytes: 0, speculativeEnabled: true,
+      profileSource: 'cpu_fallback', probableOom: false, durationMs: 123, outcome: 'success',
+      actualGpu: false, reasonNoGPU: 'native_error',
+    };
+    const diagnostics: EngineDiagnostics = {
+      backendMode: 'cpu', backendDevices: [], requestedBackendPolicy: 'auto', requestedGpuLayers: 25,
+      loadedGpuLayers: 0, actualGpuAccelerated: false, backendInitAttempts: [cpu], reasonNoGPU: 'native_error',
+    };
+    const base = {
+      isGpuBackendAvailable: false, isNpuBackendAvailable: false, isBackendDiscoveryUnavailable: false,
+      loadedContextSize: 4096, loadedGpuLayers: 0, engineDiagnostics: diagnostics,
+    };
+    it('explains an automatic CPU choice once and avoids suggesting that a successful load failed', () => {
+      const screen = renderSheet(base);
+      expect(screen.getByTestId('model-parameters-auto-cpu')).toBeTruthy();
+      expect(screen.queryByText('chat.modelControls.runtimeBackendRequestedLayers')).toBeNull();
+      expect(screen.queryByText('chat.modelControls.runtimeBackendLoadedLayers')).toBeNull();
+      expect(screen.queryByText('chat.modelControls.runtimeGpuMismatchTitle')).toBeNull();
+      expect(screen.queryByText('chat.modelControls.runtimeBackendReason')).toBeNull();
+      expect(screen.queryByText(/native_error|layers=|gpu=no/)).toBeNull();
+    });
+    it.each([
+      { isSafeModeActive: true },
+      { isBackendDiscoveryUnavailable: true },
+      { isGpuBackendAvailable: true },
+      { isNpuBackendAvailable: true },
+      { engineDiagnostics: { ...diagnostics, requestedBackendPolicy: 'gpu' as const } },
+    ])('preserves the warning for an unexpected change or unknown device list (%#)', overrides => {
+      const screen = renderSheet({ ...base, ...overrides });
+      expect(screen.queryByTestId('model-parameters-auto-cpu')).toBeNull();
+      expect(screen.getByText('chat.modelControls.runtimeGpuMismatchTitle')).toBeTruthy();
+    });
+    it('keeps a failed accelerator attempt visible in the selected language', () => {
+      reactI18nextMock.__setMockLanguage('ru');
+      const failure = 'Недостаточно памяти';
+      reactI18nextMock.__setTranslationOverride('chat.modelControls.backendFailure.out_of_memory', failure, 'ru');
+      const screen = renderSheet({ ...base, engineDiagnostics: { ...diagnostics, backendInitAttempts: [
+        { ...cpu, candidate: 'gpu', nGpuLayers: 25, outcome: 'error', failureCategory: 'out_of_memory' }, cpu,
+      ] } });
+      expect(screen.getByText('chat.modelControls.runtimeGpuMismatchTitle')).toBeTruthy();
+      expect(screen.getByText(new RegExp(failure))).toBeTruthy();
+    });
+  });
+
   it('shows backend policy controls on GPU-only devices', () => {
     const screen = renderSheet({
       isGpuBackendAvailable: true,
@@ -180,17 +248,92 @@ describe('ModelParametersSheet', () => {
     expect(screen.queryByTestId('backend-policy-npu')).toBeNull();
   });
 
-  it('uses the current load action in the model description', () => {
+  it('jumps to the measured load section after expansion and follows manual scrolling', () => {
+    const screen = renderSheet();
+    const load = screen.getByTestId('model-parameters-load');
+    const responses = screen.getByTestId('model-parameters-responses');
+    const loadSection = screen.getByTestId('model-parameters-load-section');
+    const scroll = screen.getByTestId('model-parameters-sheet-scroll');
+    expect(hasAncestorWithTestId(load, 'model-parameters-sheet-fixed-header')).toBe(true);
+    expect(hasAncestorWithTestId(loadSection, 'model-parameters-sheet-scroll')).toBe(true);
+    expect(responses.props.accessibilityState.selected).toBe(true);
+    mockScrollTo.mockClear();
+    fireEvent.press(load);
+    expect(mockScrollTo).not.toHaveBeenCalled();
+    for (const y of [825, 1650]) {
+      fireEvent(loadSection, 'layout', { nativeEvent: { layout: { y } } });
+      fireEvent.press(load);
+      expect(mockScrollTo).toHaveBeenLastCalledWith({ y, animated: false });
+      fireEvent.scroll(scroll, { nativeEvent: { contentOffset: { y } } });
+      expect(load.props.accessibilityState.selected).toBe(true);
+      fireEvent.press(responses);
+      expect(mockScrollTo).toHaveBeenLastCalledWith({ y: 0, animated: false });
+      fireEvent.scroll(scroll, { nativeEvent: { contentOffset: { y: 10 } } });
+      expect(responses.props.accessibilityState.selected).toBe(true);
+    }
+  });
+
+  it('uses the field name on individual reset buttons and only resets the chosen field', () => {
+    const onResetParamField = jest.fn();
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.resetField', 'Reset {{field}}');
+    const screen = renderSheet({
+      params: { ...baseGenerationParams, reasoningEffort: 'low' }, onResetParamField,
+    });
+    fireEvent.press(screen.getByLabelText('Reset chat.modelControls.reasoning'));
+    expect(onResetParamField).toHaveBeenCalledTimes(1);
+    expect(onResetParamField).toHaveBeenCalledWith('reasoningEffort');
+  });
+
+  it.each(['docked', 'short'] as const)('keeps space to edit with a %s keyboard and pending changes', mode => {
+    const keyboardMode = jest.spyOn(keyboard, 'useKeyboardViewportMode').mockReturnValue(mode);
+    try {
+      const screen = renderSheet({ showApplyReload: true });
+      expect(screen.queryByTestId('model-parameter-sections')).toBeNull();
+      expect(Boolean(screen.queryByTestId('model-parameters-sheet-fixed-header'))).toBe(mode !== 'short');
+      expect(hasAncestorWithTestId(screen.getByTestId('model-apply-footer'), 'model-parameters-sheet-scroll')).toBe(true);
+      const scroll = screen.getByTestId('model-parameters-sheet-scroll');
+      expect(StyleSheet.flatten(scroll.props.style).minHeight).toBe(0);
+      expect(scroll.props.keyboardShouldPersistTaps).toBe('handled');
+      expect(StyleSheet.flatten(scroll.props.style).maxHeight).toBeUndefined();
+    } finally {
+      keyboardMode.mockRestore();
+    }
+  });
+
+  it('never reserves stale fixed header height after the keyboard shortens the dialog', () => {
+    const keyboardMode = jest.spyOn(keyboard, 'useKeyboardViewportMode').mockReturnValue('normal');
+    try {
+      const view = renderSheet();
+      const header = view.getByTestId('model-parameters-sheet-fixed-header');
+      fireEvent(header, 'layout', { nativeEvent: { layout: { height: 160 } } });
+      keyboardMode.mockReturnValue('short');
+      mockSafeAreaInsets = { top: 24, bottom: 0, left: 0, right: 0 };
+      useWindowDimensionsMock.mockReturnValue({ width: 640, height: 220, scale: 1, fontScale: 1 });
+      fireEvent(header, 'layout', { nativeEvent: { layout: { height: 161 } } });
+      expect(view.queryByTestId('model-parameters-sheet-fixed-header')).toBeNull();
+      const style = StyleSheet.flatten(view.getByTestId('model-parameters-sheet-scroll').props.style);
+      expect(style).toMatchObject({ minHeight: 0, flexShrink: 1 });
+      expect(style.maxHeight).toBeUndefined();
+    } finally {
+      keyboardMode.mockRestore();
+    }
+  });
+
+  it.each([
+    ['en', english, 'Save load profile'],
+    ['ru', russian, 'Сохранить настройки'],
+  ] as const)('shows the active model and the current load action in %s', (language, locale, action) => {
+    reactI18nextMock.__setMockLanguage(language);
+    const pattern = locale.chat.modelControls.descriptionForModel;
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.descriptionForModel', pattern, language);
     const screen = renderSheet({
       applyAction: 'save',
-      applyButtonLabel: 'Save load profile',
+      applyButtonLabel: action,
     });
 
-    expect(
-      screen.getByText(
-        'Saved separately for Test Model. Sampling changes apply immediately, while load settings use Save load profile.',
-      ),
-    ).toBeTruthy();
+    expect(screen.getAllByText('Test Model')).toHaveLength(1);
+    const description = screen.getByText(pattern.replace('{{loadAction}}', action));
+    expect(hasAncestorWithTestId(description, 'model-parameters-load-section')).toBe(true);
   });
 
   it('shows the last runtime generation independently of newly selected controls', () => {
@@ -312,7 +455,7 @@ describe('ModelParametersSheet', () => {
     expect(screen.getByText('0,7')).toBeTruthy();
     expect(screen.getByTestId('generation-runtime-prompt-speed')).toHaveTextContent('Обработка промпта: 21,50 токенов/с');
     expect(screen.getByTestId('mtp-runtime-native-speed')).toHaveTextContent('Нативная скорость генерации: 6,50 ток/с');
-    expect(screen.getByTestId('mtp-runtime-memory-delta')).toHaveTextContent('Добавлено памяти приложения при загрузке модели: 64,5 МиБ');
+    expect(screen.getByTestId('mtp-runtime-memory-delta')).toHaveTextContent('Изменение ОЗУ при запуске модели — 64,5 МиБ');
     expect(screen.getByText(/8,0 МиБ/)).toBeTruthy();
   });
 
@@ -710,7 +853,14 @@ describe('ModelParametersSheet', () => {
     expect(onRunAutotune).toHaveBeenCalledTimes(1);
   });
 
-  it('does not render legacy raw autotune diagnostics', () => {
+  it.each([
+    ['ru', russian, 'Не удалось запустить', 'Устройств — 2'],
+    ['en', english, 'Failed', 'Devices — 2'],
+  ] as const)('localizes autotune results in %s without rendering raw diagnostics', (language, locale, failed, devices) => {
+    reactI18nextMock.__setMockLanguage(language);
+    for (const key of ['benchmarkFailed', 'runtimeBackendDevices'] as const) {
+      reactI18nextMock.__setTranslationOverride(`chat.modelControls.${key}`, locale.chat.modelControls[key], language);
+    }
     const sentinel = 'hf_PRIVATE_LEGACY_AUTOTUNE_SENTINEL';
     const screen = renderSheet({
       autotuneResult: {
@@ -732,8 +882,8 @@ describe('ModelParametersSheet', () => {
 
     const serializedTree = JSON.stringify(screen.toJSON());
     expect(serializedTree).not.toContain(sentinel);
-    expect(screen.getByText(/Failed/)).toBeTruthy();
-    expect(screen.getByText(/devices: 2/)).toBeTruthy();
+    expect(screen.getByText(new RegExp(failed))).toBeTruthy();
+    expect(screen.getByText(devices)).toBeTruthy();
   });
 
   it('shows running autotune progress and allows cancelling', () => {

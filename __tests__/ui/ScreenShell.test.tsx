@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
 import { StyleSheet, Text, View } from 'react-native';
+import * as keyboard from '../../src/components/ui/ModalKeyboardBoundary';
 import { resolveTheme } from '../../src/design-system/themes/resolver';
 import { createMaterialEnvironment } from '../../src/design-system/materials/environment';
 import {
@@ -398,6 +399,23 @@ describe('ScreenShell semantic material contracts', () => {
     });
   });
 
+  it('keeps a full-height docked sheet below the status bar without a second bottom inset', () => {
+    mockSafeAreaInsets = { top: 34, right: 0, bottom: 18, left: 0 };
+    const docked = jest.spyOn(keyboard, 'useDockedModalKeyboard').mockReturnValue(true);
+    try {
+      const ui = <ScreenModalOverlay testID="overlay"><ScreenSheet testID="sheet">body</ScreenSheet></ScreenModalOverlay>;
+      const view = render(ui);
+      expect(StyleSheet.flatten(view.getByTestId('overlay').props.style)).toMatchObject({ paddingTop: 34 });
+      expect(StyleSheet.flatten(view.getByTestId('sheet').props.style)).toMatchObject({ maxHeight: '100%' });
+      expect(StyleSheet.flatten(view.getByTestId('sheet').children[0].props.style)).toMatchObject({ paddingBottom: 10 });
+      docked.mockReturnValue(false);
+      view.rerender(<ScreenModalOverlay testID="overlay">closed</ScreenModalOverlay>);
+      expect(StyleSheet.flatten(view.getByTestId('overlay').props.style)?.paddingTop).toBeUndefined();
+    } finally {
+      docked.mockRestore();
+    }
+  });
+
   it('maps header, sheet, and modal boundaries to semantic chrome and overlay recipes', () => {
     mockSafeAreaInsets = { top: 24, right: 0, bottom: 18, left: 0 };
     const screen = render(
@@ -517,6 +535,24 @@ describe('ScreenShell semantic material contracts', () => {
     expect(screen.getByText('Second').props.colorRole).toBe('onAccent');
     fireEvent.press(screen.getByText('First').parent as any);
     expect(onChange).toHaveBeenCalledWith('first');
+  });
+
+  it('wraps complete segment labels with independent touch targets when requested', () => {
+    const onChange = jest.fn();
+    const screen = render(<ScreenSegmentedControl wrap testID="options" activeKey="a" onChange={onChange}
+      options={[{ key: 'a', label: 'Высокий', testID: 'high' }, { key: 'b', label: 'Средний', testID: 'medium' }]}
+    />);
+    expect(StyleSheet.flatten(screen.getByTestId('options').props.style)).toMatchObject({ flexWrap: 'wrap' });
+    const high = screen.getByTestId('high');
+    const style = StyleSheet.flatten(high.props.style);
+    expect(style.minHeight).toBeGreaterThanOrEqual(44);
+    expect(style.flex).toBeUndefined();
+    expect(style.flexBasis).toBeUndefined();
+    expect(high.props.accessibilityState.selected).toBe(true);
+    expect(screen.getByText('Высокий').props.adjustsFontSizeToFit).toBe(false);
+    expect(screen.getByText('Высокий').props.numberOfLines).toBeUndefined();
+    fireEvent.press(screen.getByTestId('medium'));
+    expect(onChange).toHaveBeenCalledWith('b');
   });
 
   it('supports compact embedded segmented controls inside effect chrome', () => {

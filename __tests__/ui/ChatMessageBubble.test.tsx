@@ -602,6 +602,21 @@ describe('ChatMessageBubble', () => {
     expect(queryByText(/\n/)).toBeNull();
   });
 
+  it('wraps actions as a group and keeps them unavailable while telemetry is streaming', () => {
+    const props = {
+      id: 'measuring', isUser: false, tokensPerSec: 9, content: 'In progress',
+      canDelete: true, onDelete: jest.fn(), canSpeak: true, onSpeak: jest.fn(),
+    };
+    const view = render(<ChatMessageBubble {...props} isStreaming />);
+    expect(view.getByTestId('performance-label-measuring')).toBeTruthy();
+    expect(view.queryByTestId('copy-message-measuring')).toBeNull();
+    expect(view.queryByTestId('delete-message-measuring')).toBeNull();
+    view.rerender(<ChatMessageBubble {...props} content="Ready" messageState="complete" />);
+    const actions = within(view.getByTestId('message-actions-measuring'));
+    for (const id of ['copy', 'speak', 'delete']) expect(actions.getByTestId(`${id}-message-measuring`)).toBeTruthy();
+    expect(actions.queryByTestId('performance-label-measuring')).toBeNull();
+  });
+
   it('keeps the performance label in the metadata row after assistant generation completes', () => {
     const { getByTestId } = render(
       <ChatMessageBubble
@@ -889,6 +904,30 @@ describe('ChatMessageBubble', () => {
     expect(FileSystem.getInfoAsync).not.toHaveBeenCalled();
   });
 });
+
+it.each([
+  ['audio_decoder_memory_insufficient', 'common.errors.audioDecoderMemoryInsufficient', ru.common.errors.audioDecoderMemoryInsufficient],
+  ['video_decoder_busy', 'chat.attachments.videoBusy', ru.chat.attachments.videoBusy],
+  ['chat_attachment_missing', 'common.errors.chatAttachmentMissing', ru.common.errors.chatAttachmentMissing],
+  ['chat_model_mismatch', 'common.errors.chatModelMismatch', ru.common.errors.chatModelMismatch],
+])('translates the retained chat failure %s instead of showing a technical message', (code, key, localized) => {
+  reactI18nextMock.__setMockLanguage('ru');
+  reactI18nextMock.__setTranslationOverride(key, localized, 'ru');
+  try {
+    const view = render(<ChatMessageBubble id="failed-chat" isUser={false} content="" messageState="error"
+      errorCode={code} errorMessage="Technical fallback" />);
+    expect(view.getByText(localized)).toBeTruthy();
+    expect(view.queryByText('Technical fallback')).toBeNull();
+  } finally { reactI18nextMock.__resetTranslations(); }
+});
+
+it.each(['generation_failed', 'audio_decoder_unknown', 'constructor', 'toString', 'download_file_missing'])(
+  'keeps the saved fallback for non-chat code %s', code => {
+    const view = render(<ChatMessageBubble id="legacy" isUser={false} content="" messageState="error"
+      errorCode={code} errorMessage="Technical fallback" />);
+    expect(view.getByText('Technical fallback')).toBeTruthy();
+  },
+);
 
 it.each([['en', en.common.errors.localToolRoundLimit], ['ru', ru.common.errors.localToolRoundLimit]])(
   'renders a persisted tool termination in the active %s locale', (language, localized) => {

@@ -5978,6 +5978,20 @@ describe('useChatSession', () => {
     expect(llmEngineService.chatCompletion).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['audio_decoder_memory_insufficient', 'video_decoder_busy', 'chat_attachment_missing'] as const)(
+    'retains %s for translation when reopening the failed reply', async code => {
+      (llmEngineService.chatCompletion as jest.Mock).mockRejectedValueOnce(new AppError(code, 'Decoder unavailable.'));
+      const getSession = renderHookHarness();
+      await act(async () => {
+        await expect(getSession()?.appendUserMessage('Describe this clip')).rejects.toMatchObject({ code });
+      });
+      const thread = useChatStore.getState().getActiveThread();
+      const failed = { role: 'assistant', state: 'error', errorCode: code };
+      expect(thread?.messages.at(-1)).toMatchObject(failed);
+      expect(readPersistedThreadRecord(thread?.id).thread?.messages?.at(-1)).toMatchObject(failed);
+    },
+  );
+
   it('persists errored generation terminal state into bounded storage', async () => {
     const generationError = new Error('native generation failed');
     (llmEngineService.chatCompletion as jest.Mock).mockImplementationOnce(

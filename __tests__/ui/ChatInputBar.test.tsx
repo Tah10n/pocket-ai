@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, waitFor, within } from '@testing-library/react-native';
 import { AccessibilityInfo, Alert, Keyboard, Platform, Text as RNText } from 'react-native';
 import {
   ChatInputBar,
@@ -464,6 +464,30 @@ describe('ChatInputBar', () => {
     expect(getByTestId('chat-input-bar-attachments-tray')).toBeTruthy();
     expect(getByTestId('chat-input-bar-row').props.className).toContain('flex-row');
     expect(queryByText('arrow-upward')).toBeNull();
+  });
+
+  it('keeps the retained attachment notice inside edit mode and explains disabled actions in the menu', () => {
+    const imageReason = 'chat.visionReadiness.editingMessage';
+    const documentReason = 'chat.attachments.documentEditingDisabled';
+    const audioReason = 'chat.attachments.mediaEditingDisabled';
+    const view = render(
+      <ChatInputBar onSendMessage={jest.fn()} modeLabel="Edit message" modeDescription="Replace later replies"
+        onAttachImages={jest.fn()} onAttachDocuments={jest.fn()} onAttachAudio={jest.fn()}
+        imageAttachmentsEnabled={false} imageAttachmentsDisabledReason={imageReason}
+        documentAttachmentsEnabled={false} documentAttachmentsDisabledReason={documentReason}
+        audioAttachmentsSupported audioAttachmentsEnabled={false} audioAttachmentsDisabledReason={audioReason}
+        attachmentsTray={<RNText testID="retained">Reusing one attachment</RNText>} />,
+    );
+    expect(view.queryByTestId('chat-image-attachment-readiness-text')).toBeNull();
+    expect(view.queryByTestId('chat-input-bar-attachments-tray')).toBeNull();
+    expect(within(view.getByTestId('chat-regeneration-mode')).getByTestId('retained')).toBeTruthy();
+    fireEvent.press(view.getByTestId('chat-attach-menu-button'));
+    for (const [type, reason] of [['image', imageReason], ['document', documentReason], ['audio', audioReason]]) {
+      const action = view.getByTestId(`chat-attach-${type}-button`);
+      expect(action.props.accessibilityState.disabled).toBe(true);
+      expect(action.props.accessibilityHint).toBe(reason);
+      expect(view.getAllByText(reason).length).toBeGreaterThan(0);
+    }
   });
 
   it('collapses built-in attachment actions behind a single menu button', () => {

@@ -563,6 +563,7 @@ export const ChatInputBar = ({
         }
 
         const explainInMenu = imageAttachmentsDisabledReason === 'chat.visionReadiness.noModel'
+            || imageAttachmentsDisabledReason === 'chat.visionReadiness.editingMessage'
             || imageAttachmentsDisabledReason === 'chat.visionReadiness.unsupported';
         if (
             imageAttachmentDisabledReasonText
@@ -593,7 +594,9 @@ export const ChatInputBar = ({
             return t('chat.attachments.documentLimitReached', { count: MAX_CHAT_ATTACHMENTS_BY_KIND.document });
         }
 
-        if (!documentAttachmentsEnabled && documentAttachmentsDisabledReason) {
+        if (!documentAttachmentsEnabled && documentAttachmentsDisabledReason
+            && (documentAttachmentsDisabledReason !== 'chat.attachments.documentEditingDisabled'
+                || isAttachmentMenuVisible || documentAttachmentDrafts.length > 0)) {
             return t(documentAttachmentsDisabledReason);
         }
 
@@ -1180,10 +1183,11 @@ export const ChatInputBar = ({
                             {modeLabel}
                         </Text>
                         {modeDescription ? (
-                            <Text colorRole="accent" numberOfLines={2} className="mt-0.5 text-xs leading-4  ">
+                            <Text colorRole="accent" className="mt-0.5 text-xs leading-4">
                                 {modeDescription}
                             </Text>
                         ) : null}
+                        {attachmentsTray}
                     </Box>
                 </Box>
 
@@ -1203,10 +1207,13 @@ export const ChatInputBar = ({
             </Box>
         </Surface>
     ) : null;
-    const attachmentsContent = attachmentsTray || builtInAttachmentsTray ? (
+    // During editing the retained attachment notice belongs with the edit
+    // instructions. New drafts, including any errors, still have their own tray.
+    const standaloneTray = modeLabel ? null : attachmentsTray;
+    const attachmentsContent = standaloneTray || builtInAttachmentsTray ? (
         <Box testID="chat-input-bar-attachments-tray" className="mb-2">
             {builtInAttachmentsTray}
-            {attachmentsTray}
+            {standaloneTray}
         </Box>
     ) : null;
 

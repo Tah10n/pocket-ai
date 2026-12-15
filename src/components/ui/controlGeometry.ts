@@ -53,6 +53,18 @@ export const segmentedControlGeometry = {
   } as const satisfies Readonly<ViewStyle>,
 };
 
+// Fit complete labels before distributing leftover space on each line.
+// A single long option can still wrap within the available width.
+export const wrappingSegmentedControlGeometry = {
+  container: {
+    ...segmentedControlGeometry.container, flexWrap: 'wrap', gap: 4,
+  } as const satisfies Readonly<ViewStyle>,
+  item: {
+    minHeight: 44, flexGrow: 1, flexShrink: 1, maxWidth: '100%',
+    alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, paddingVertical: 6,
+  } as const satisfies Readonly<ViewStyle>,
+};
+
 export const compactSegmentedControlGeometry = {
   container: { padding: 4, flexDirection: 'row' } as const satisfies Readonly<ViewStyle>,
   item: {

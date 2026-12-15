@@ -652,7 +652,8 @@ jest.mock('@/components/ui/text', () => {
 
   return {
     composeTextRole: (_role: string, className?: string) => className ?? '',
-    Text: ({ children }: any) => mockReact.createElement(Text, null, children),
+    Text: ({ children, testID, accessibilityLiveRegion, role }: any) =>
+      mockReact.createElement(Text, { testID, accessibilityLiveRegion, role }, children),
   };
 });
 
@@ -6484,7 +6485,10 @@ describe('ChatScreen', () => {
     fireEvent.press(getByTestId('regenerate-message-message-image-only'));
     expect(lastChatInputBarProps.allowEmptyMessageSend).toBe(true);
     expect(lastChatInputBarProps.sendDisabled).toBe(false);
-    expect(getByTestId('chat-regenerate-retained-attachments')).toBeTruthy();
+    const notice = getByTestId('chat-regenerate-retained-attachments');
+    expect(notice.props.role).toBe('status');
+    expect(notice.props.accessibilityLiveRegion).toBe('polite');
+    expect(notice.props.children).toBe('chat.attachments.retainedForRegenerate');
     expect(lastChatInputBarProps.attachmentsTray).toBeTruthy();
 
     await act(async () => {

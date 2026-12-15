@@ -1719,34 +1719,19 @@ const ChatScreenContent = () => {
         })
         : undefined;
     const retainedRegenerateAttachmentsTray = retainedRegenerateAttachments.length > 0 ? (
-        <ScreenSurface
+        <Text
             testID="chat-regenerate-retained-attachments"
-            tone="accent"
-            withControlTint
-            className="rounded-2xl px-3 py-2"
+            role="status"
+            accessibilityLiveRegion="polite"
+            colorRole={retainedRegenerateAttachmentsSendBlocked ? 'danger' : 'accent'}
+            className="mt-0.5 text-xs font-semibold leading-4"
         >
-            <Box className="flex-row items-start gap-3">
-                <ScreenIconTile
-                    iconName="image"
-                    tone="accent"
-                    size="sm"
-                    iconSize="xs"
-                    className="mt-0.5 h-6 w-6"
-                />
-                <Box className="min-w-0 flex-1">
-                    <Text colorRole="accent" className="text-xs font-semibold leading-4  ">
-                        {t('chat.attachments.retainedForRegenerate', { count: retainedRegenerateAttachments.length })}
-                    </Text>
-                    <Text colorRole="accent" className="mt-0.5 text-xs leading-4  ">
-                        {retainedRegenerateAttachmentsSendBlocked
-                            ? t('chat.attachments.retainedForRegenerateBlockedDescription', {
-                                reason: t(retainedRegenerateAttachmentsBlockedReason ?? visionAttachmentReadinessReason),
-                            })
-                            : t('chat.attachments.retainedForRegenerateDescription')}
-                    </Text>
-                </Box>
-            </Box>
-        </ScreenSurface>
+            {retainedRegenerateAttachmentsSendBlocked
+                ? t('chat.attachments.retainedForRegenerateBlockedDescription', {
+                    reason: t(retainedRegenerateAttachmentsBlockedReason ?? visionAttachmentReadinessReason),
+                })
+                : t('chat.attachments.retainedForRegenerate', { count: retainedRegenerateAttachments.length })}
+        </Text>
     ) : undefined;
 
     const headerTitle = activeThread?.title ?? t('chat.newChatTitle');

@@ -12,7 +12,7 @@ import { prepareStructuredOutput, type StructuredOutputOptions } from '../../uti
 import { Box } from './box';
 import { Button, ButtonText } from './button';
 import { Text } from './text';
-import { ScreenCard, ScreenInlineInput, ScreenSegmentedControl } from './ScreenShell';
+import { ScreenCard, ScreenInlineInput, ScreenSegmentedControl, ScreenTextField } from './ScreenShell';
 
 type Props = {
   params: GenerationParameters;
@@ -77,10 +77,13 @@ function DraftField({ id, value, hint, disabled = false, multiline = false, maxL
     }
   };
   const label = t(`advancedGeneration.fields.${id}`);
+  const Field = multiline ? ScreenTextField : ScreenInlineInput;
   return <Box className="gap-2">
     <Text colorRole="primary" className="text-sm font-semibold">{label}</Text>
     <Text colorRole="secondary" className="text-xs">{hint}</Text>
-    <ScreenInlineInput testID={`generation-${id}`} accessibilityLabel={label}
+    <Field testID={`generation-${id}`} accessibilityLabel={label}
+      inputClassName={multiline ? 'font-mono' : undefined}
+      style={multiline ? { height: 160 } : undefined} scrollEnabled={multiline}
       accessibilityHint={hint} accessibilityState={{ disabled }} editable={!disabled}
       value={draft} placeholder={placeholder} multiline={multiline} maxLength={maxLength}
       autoCapitalize="none" autoCorrect={false}
@@ -106,7 +109,7 @@ function Choice({ id, value, options, disabled = false, onChange }: {
   const { t } = useTranslation();
   return <Box className="gap-2">
     <Text colorRole="primary" className="text-sm font-semibold">{t(`advancedGeneration.fields.${id}`)}</Text>
-    <ScreenSegmentedControl activeKey={value} disabled={disabled}
+    <ScreenSegmentedControl wrap activeKey={value} disabled={disabled}
       options={options.map(key => ({ key, label: t(`advancedGeneration.choices.${key}`),
         accessibilityLabel: `${t(`advancedGeneration.fields.${id}`)}: ${t(`advancedGeneration.choices.${key}`)}`,
         testID: `generation-${id}-${key}` }))} onChange={onChange} />

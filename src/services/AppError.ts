@@ -70,7 +70,7 @@ export type AppErrorCode =
   | 'chat_attachment_assets_skipped'
   | 'chat_attachment_context_truncated';
 
-const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
+const GENERAL_ERROR_MESSAGE_KEYS = {
   engine_not_ready: 'common.errors.engineNotReady',
   engine_busy: 'common.errors.engineBusy',
   engine_recovery_required: 'common.errors.engineRecoveryRequired',
@@ -90,9 +90,14 @@ const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
   storage_private_unavailable: 'common.errors.storagePrivateUnavailable',
   message_empty: 'common.errors.messageEmpty',
   message_too_long: 'common.errors.messageTooLong',
+  chat_history_busy: 'common.errors.chatHistoryBusy',
+} satisfies Partial<Record<AppErrorCode, string>>;
+
+// Save the reason, not the current language. Only known chat errors may
+// override the fallback message when rendering a restored conversation.
+const ASSISTANT_ERROR_MESSAGE_KEYS = {
   chat_model_not_loaded: 'common.errors.chatModelNotLoaded',
   chat_model_mismatch: 'common.errors.chatModelMismatch',
-  chat_history_busy: 'common.errors.chatHistoryBusy',
   local_tool_unsupported: 'common.errors.localToolUnsupported',
   local_tool_cancelled: 'common.errors.localToolCancelled',
   local_tool_timeout: 'common.errors.localToolTimeout',
@@ -129,6 +134,15 @@ const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
   chat_attachment_processing_cancelled: 'common.errors.chatAttachmentProcessingCancelled',
   chat_attachment_assets_skipped: 'common.errors.chatAttachmentAssetsSkipped',
   chat_attachment_context_truncated: 'common.errors.chatAttachmentContextTruncated',
+} satisfies Partial<Record<AppErrorCode, string>>;
+
+export function isAssistantErrorCode(code: unknown): code is keyof typeof ASSISTANT_ERROR_MESSAGE_KEYS {
+  return typeof code === 'string' && Object.prototype.hasOwnProperty.call(ASSISTANT_ERROR_MESSAGE_KEYS, code);
+}
+
+const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
+  ...GENERAL_ERROR_MESSAGE_KEYS,
+  ...ASSISTANT_ERROR_MESSAGE_KEYS,
 };
 
 const ERROR_PATTERNS: { pattern: RegExp; code: AppErrorCode }[] = [

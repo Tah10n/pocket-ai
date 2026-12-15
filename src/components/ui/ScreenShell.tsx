@@ -39,7 +39,7 @@ import { MaterialSymbols, type MaterialSymbolsProps } from './MaterialSymbols';
 import { Text, composeTextRole } from './text';
 import { setActiveAndroidBlurTarget, type AndroidBlurTargetRef } from '../../utils/androidBlur';
 import { KeyboardViewport, useDockedModalKeyboard } from './ModalKeyboardBoundary';
-import { getNativeBottomSafeAreaInset } from '../../utils/safeArea';
+import { getNativeBottomSafeAreaInset, getNativeSafeAreaInset } from '../../utils/safeArea';
 import { buttonLayoutTokens, screenChromeTokens, screenLayoutMetrics, screenLayoutTokens, type ThemeTone } from '../../utils/themeTokens';
 import { useTheme } from '../../providers/ThemeProvider';
 import {
@@ -48,6 +48,7 @@ import {
   screenInlineInputGeometryByVariant,
   screenTextFieldGeometryBySize,
   segmentedControlGeometry,
+  wrappingSegmentedControlGeometry,
 } from './controlGeometry';
 
 interface ScreenHeaderShellProps {
@@ -371,6 +372,7 @@ interface ScreenSegmentedControlProps {
   disabled?: boolean;
   density?: 'compact' | 'default';
   embedded?: boolean;
+  wrap?: boolean;
 }
 
 export function useScrollUnderCatalogControls() {
@@ -1415,20 +1417,20 @@ export function ScreenSegmentedControl({
   disabled = false,
   density = 'default',
   embedded = false,
+  wrap = false,
 }: ScreenSegmentedControlProps) {
-  const geometry = density === 'compact'
-    ? compactSegmentedControlGeometry
-    : segmentedControlGeometry;
+  const geometry = wrap ? wrappingSegmentedControlGeometry
+    : density === 'compact' ? compactSegmentedControlGeometry : segmentedControlGeometry;
   const renderLabel = (option: ScreenSegmentedControlOption, isActive: boolean) => {
     const labelKey = `${option.key}-${isActive ? 'active' : 'inactive'}-label`;
 
     return (
       <Text
         key={labelKey}
-        numberOfLines={1}
-        maxFontSizeMultiplier={density === 'compact' ? 1.6 : undefined}
-        adjustsFontSizeToFit
-        minimumFontScale={0.85}
+        numberOfLines={wrap ? undefined : 1}
+        maxFontSizeMultiplier={!wrap && density === 'compact' ? 1.6 : undefined}
+        adjustsFontSizeToFit={!wrap}
+        minimumFontScale={wrap ? undefined : 0.85}
         colorRole={isActive ? 'onAccent' : 'secondary'}
         className={composeTextRole('action', 'text-center')}
       >
@@ -1442,7 +1444,7 @@ export function ScreenSegmentedControl({
       testID={testID}
       accessibilityRole="tablist"
       material={embedded ? null : { role: 'control', variant: 'inline', tone: 'neutral' }}
-      shape="full"
+      shape={wrap ? 'md' : 'full'}
       className={joinClassNames(
         'flex-row',
         disabled ? 'opacity-60' : undefined,
@@ -1461,7 +1463,7 @@ export function ScreenSegmentedControl({
             }
           },
           disabled,
-          hitSlop: density === 'compact' ? 8 : undefined,
+          hitSlop: !wrap && density === 'compact' ? 8 : undefined,
           accessibilityRole: 'tab' as const,
           accessibilityLabel: option.accessibilityLabel || option.label,
           accessibilityState: { selected: isActive, disabled },
@@ -1545,9 +1547,12 @@ export function ScreenModalOverlay({
   className,
   testID,
 }: ScreenModalOverlayProps) {
+  const insets = useSafeAreaInsets();
+  const docked = useDockedModalKeyboard();
   return (
     <MaterialSurface
       testID={testID}
+      style={docked ? { paddingTop: getNativeSafeAreaInset(insets.top) } : undefined}
       material={{ role: 'overlay', variant: 'scrim' }}
       shape="none"
       className={joinClassNames(

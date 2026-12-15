@@ -139,7 +139,7 @@ export function AdvancedLoadControls({ value, onChange, disabled = false, mtpEna
   const flag = (field: 'noExtraBufts' | 'swaFull') => <Box className="gap-2">
     <Text colorRole="primary" className="text-sm font-semibold">{t(`advancedLoad.fields.${field}`)}</Text>
     <Text colorRole="secondary" className="text-xs">{t(`advancedLoad.hints.${field}`)} {t('advancedLoad.reload')}</Text>
-    <ScreenSegmentedControl activeKey={value[field] === undefined ? 'default' : value[field] ? 'on' : 'off'} disabled={disabled}
+    <ScreenSegmentedControl wrap activeKey={value[field] === undefined ? 'default' : value[field] ? 'on' : 'off'} disabled={disabled}
       options={['default', 'on', 'off'].map(key => ({ key, label: t(`advancedLoad.${key}`), testID: `load-${field}-${key}`,
         accessibilityLabel: `${t(`advancedLoad.fields.${field}`)}: ${t(`advancedLoad.${key}`)}` }))}
       onChange={key => onChange({ [field]: key === 'default' ? undefined : key === 'on' })} />{applied(field)}

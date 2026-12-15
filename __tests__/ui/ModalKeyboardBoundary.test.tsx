@@ -52,6 +52,47 @@ it('dismisses the dialog keyboard before closing, even when the keyboard floats'
   expect(stop).toHaveBeenCalledTimes(1);
 });
 
+it('recovers a silent pre-mount observer when the Android dialog opens without remounting the editor', () => {
+  const onShow = jest.fn();
+  const onRequestClose = jest.fn();
+  const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
+  const view = render(
+    <KeyboardAwareModal visible onShow={onShow} onRequestClose={onRequestClose}><Sheet /></KeyboardAwareModal>,
+  );
+  const boundary = view.getByTestId('modal-keyboard-boundary');
+  const modal = view.UNSAFE_getByType(Modal);
+  const first = observe.mock.calls[0][1];
+  fireEvent(boundary, 'layout', { nativeEvent: { layout: { height: 804 } } });
+  fireEvent(modal, 'show', {});
+  expect(onShow).toHaveBeenCalledTimes(1);
+  expect(observe).toHaveBeenCalledTimes(2);
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(view.getByTestId('modal-keyboard-boundary')).toBe(boundary);
+  const current = observe.mock.calls[1][1];
+  act(() => current(533));
+  act(() => first(null));
+  expect(boundary).toHaveStyle({ paddingBottom: 271 });
+  expect(view.getByText('docked')).toBeTruthy();
+  fireEvent(modal, 'requestClose', {});
+  expect(dismiss).toHaveBeenCalledTimes(1);
+  expect(onRequestClose).not.toHaveBeenCalled();
+  act(() => current(null));
+  expect(boundary).toHaveStyle({ paddingBottom: 0 });
+  view.unmount();
+  expect(stop).toHaveBeenCalledTimes(2);
+});
+
+it('keeps a working observer if the keyboard is hidden at dialog mount', () => {
+  const view = render(<KeyboardAwareModal visible><Sheet /></KeyboardAwareModal>);
+  const change = observe.mock.calls[0][1];
+  act(() => change(null));
+  fireEvent(view.UNSAFE_getByType(Modal), 'show', {});
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(stop).not.toHaveBeenCalled();
+  act(() => change(533));
+  expect(view.getByText('docked')).toBeTruthy();
+});
+
 it('shrinks the screen scroll area only by the covered part, independent of any dialog', () => {
   const view = render(<KeyboardViewport surface="screen"><Sheet /></KeyboardViewport>);
   const screen = view.getByTestId('screen-keyboard-boundary');

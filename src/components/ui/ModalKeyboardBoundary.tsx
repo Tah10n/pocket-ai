@@ -19,34 +19,46 @@ export function useDockedModalKeyboard() {
 }
 
 /** A React Native dialog can receive Back while its own keyboard is still open. */
-export function KeyboardAwareModal({ children, onRequestClose, ...props }: ModalProps) {
+export function KeyboardAwareModal({ children, onRequestClose, onShow, ...props }: ModalProps) {
   const visibleIme = useRef<boolean | null>(null);
+  const [windowRevision, setWindowRevision] = useState(0);
   return (
-    <Modal {...props} onRequestClose={event => {
+    <Modal {...props} onShow={event => {
+      // A heavy Fabric commit can outlast the native observer's initial
+      // lookup. Rebind to the mounted dialog only if it never reported
+      // insets. A hidden keyboard is a valid first report.
+      if (Platform.OS === 'android' && visibleIme.current === null) {
+        setWindowRevision(revision => revision + 1);
+      }
+      onShow?.(event);
+    }} onRequestClose={event => {
       if (Platform.OS === 'android' && (visibleIme.current ?? Keyboard.isVisible())) {
         Keyboard.dismiss();
         return;
       }
       onRequestClose?.(event);
     }}>
-      <ModalKeyboardBoundary visibleIme={visibleIme}>{children}</ModalKeyboardBoundary>
+      <ModalKeyboardBoundary visibleIme={visibleIme} windowRevision={windowRevision}>
+        {children}
+      </ModalKeyboardBoundary>
     </Modal>
   );
 }
 
-/** Mount directly under Modal. Its Android dialog owns a different root from the chat. */
-export function ModalKeyboardBoundary(props: {
+type BoundaryProps = {
   children: React.ReactNode;
   visibleIme?: React.RefObject<boolean | null>;
-}) {
+  windowRevision?: number;
+};
+
+/** Mount directly under Modal. Its Android dialog owns a different root from the chat. */
+export function ModalKeyboardBoundary(props: BoundaryProps) {
   return <KeyboardViewport {...props} surface="modal" />;
 }
 
 /** The boundary must span its React root, including the header above a scrolling form. */
-export function KeyboardViewport({ surface, children, visibleIme }: {
+export function KeyboardViewport({ surface, children, visibleIme, windowRevision }: BoundaryProps & {
   surface: 'screen' | 'modal';
-  children: React.ReactNode;
-  visibleIme?: React.RefObject<boolean | null>;
 }) {
   const testID = surface === 'modal' ? 'modal-keyboard-boundary' : 'screen-keyboard-boundary';
   const anchor = useRef<View>(null);
@@ -56,15 +68,18 @@ export function KeyboardViewport({ surface, children, visibleIme }: {
 
   useLayoutEffect(() => {
     if (!native) return;
+    let active = true;
     const stop = observeAndroidKeyboardInsets(anchor.current, (top, floating) => {
+      if (!active) return;
       if (visibleIme) visibleIme.current = top !== null || Boolean(floating);
       setKeyboardTop(top);
     });
     return () => {
+      active = false;
       stop?.();
       if (visibleIme) visibleIme.current = null;
     };
-  }, [native, visibleIme]);
+  }, [native, visibleIme, windowRevision]);
 
   if (!native) {
     return <KeyboardAvoidingView testID={testID} behavior="padding" style={{ flex: 1 }}>{children}</KeyboardAvoidingView>;

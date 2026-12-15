@@ -67,6 +67,7 @@ describe('ModelLoraControls', () => {
     applyMock.mockReturnValueOnce(pending.promise);
     const view = render(<ModelLoraControls model={model} onBusyChange={onBusy} />);
     fireEvent.press(view.getByTestId('lora-select-first'));
+    expect(view.getByTestId('lora-scale-first-frame')).toContainElement(view.getByTestId('lora-scale-first'));
     fireEvent.changeText(view.getByTestId('lora-scale-first'), '0');
     fireEvent.press(view.getByTestId('lora-select-second'));
     expect(applyMock).not.toHaveBeenCalled();

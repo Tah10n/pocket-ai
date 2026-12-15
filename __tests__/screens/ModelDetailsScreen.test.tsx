@@ -601,6 +601,12 @@ describe('ModelDetailsScreen', () => {
       const screen = render(<ModelDetailsScreen />);
       await act(async () => { await Promise.resolve(); });
       fireEvent.press(screen.getByTestId('model-resources-toggle'));
+      for (const name of ['url', 'size', 'checksum']) {
+        const id = `model-files-${name}-input`;
+        const frame = screen.getByTestId(`${id}-frame`);
+        expect(frame).toContainElement(screen.getByTestId(id));
+        expect(screen.getByTestId(id)).toHaveStyle({ minHeight: 44 });
+      }
       const field = screen.getByTestId('model-files-checksum-input');
       fireEvent.changeText(field, 'a1b2');
       for (const state of ['docked', 'short', 'normal'] as const) {

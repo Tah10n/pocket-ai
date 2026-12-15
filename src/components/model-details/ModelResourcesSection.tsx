@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Box } from '../ui/box';
 import { Text } from '../ui/text';
 import { Button, ButtonText } from '../ui/button';
-import { Input, InputField } from '../ui/input';
+import { ModelFileInput } from './ModelFileInput';
 import { ScreenCard } from '../ui/ScreenShell';
 import { MaterialSymbols } from '../ui/MaterialSymbols';
 import { Pressable } from '../ui/pressable';
@@ -241,18 +241,20 @@ function ModelResourceControls({ model, canChat, canBindCodec }: {
         <Text colorRole="secondary" className="text-sm">{t('resources.bindDescription')}</Text>
         <Box className="gap-1">
           <Text colorRole="primary" className="text-sm font-medium">{t('resources.url')}</Text>
-          <Input><InputField testID="model-files-url-input" value={url} onFocus={keepFormOpen} onChangeText={editField(setUrl)} autoCapitalize="none" autoCorrect={false}
-            keyboardType="url" accessibilityLabel={t('resources.url')} placeholder="https://…" /></Input>
+          <ModelFileInput testID="model-files-url-input" value={url} onFocus={keepFormOpen} onChangeText={editField(setUrl)} autoCapitalize="none" autoCorrect={false}
+            keyboardType="url" accessibilityLabel={t('resources.url')} placeholder="https://…" />
           {problem === 'invalidUrl' ? <Text colorRole="danger" accessibilityRole="alert" className="text-sm">{t('resources.invalidUrl')}</Text> : null}
         </Box>
         <Box className="gap-1">
           <Text colorRole="primary" className="text-sm font-medium">{t('resources.size')}</Text>
-          <Input><InputField testID="model-files-size-input" value={size} onFocus={keepFormOpen} onChangeText={editField(setSize)} keyboardType="numeric" accessibilityLabel={t('resources.size')} /></Input>
+          <ModelFileInput testID="model-files-size-input" value={size} onFocus={keepFormOpen} onChangeText={editField(setSize)}
+            keyboardType="numeric" accessibilityLabel={t('resources.size')} />
           {problem === 'invalidSize' ? <Text colorRole="danger" accessibilityRole="alert" className="text-sm">{t('resources.invalidSize')}</Text> : null}
         </Box>
         <Box className="gap-1">
           <Text colorRole="primary" className="text-sm font-medium">{t('resources.sha')}</Text>
-          <Input><InputField testID="model-files-checksum-input" value={sha256} onFocus={keepFormOpen} onChangeText={editField(setSha256)} autoCapitalize="none" autoCorrect={false} accessibilityLabel={t('resources.sha')} /></Input>
+          <ModelFileInput testID="model-files-checksum-input" value={sha256} onFocus={keepFormOpen} onChangeText={editField(setSha256)}
+            autoCapitalize="none" autoCorrect={false} accessibilityLabel={t('resources.sha')} />
           {problem === 'invalidSha' ? <Text colorRole="danger" accessibilityRole="alert" className="text-sm">{t('resources.invalidSha')}</Text> : null}
         </Box>
         <Box className="flex-row flex-wrap gap-2">

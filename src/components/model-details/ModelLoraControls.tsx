@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Box } from '../ui/box';
 import { Text } from '../ui/text';
 import { Button, ButtonText } from '../ui/button';
-import { ScreenInlineInput } from '../ui/ScreenShell';
+import { ModelFileInput } from './ModelFileInput';
 import type { ModelMetadata } from '../../types/models';
 import { EngineStatus } from '../../types/models';
 import { getCompanionBindingIdentity, getManagedCompanionArtifacts } from '../../utils/modelArtifacts';
@@ -97,7 +97,7 @@ export function ModelLoraControls({ model, disabled = false, onBusyChange }: {
         </Button>
         {selected ? <Box className="gap-1">
           <Text colorRole="primary" className="text-xs">{t('loraControls.scaleHint', { order: selection.indexOf(artifact.id) + 1 })}</Text>
-          <ScreenInlineInput testID={`lora-scale-${artifact.id}`} editable={!disabled && !busy} maxLength={24}
+          <ModelFileInput testID={`lora-scale-${artifact.id}`} editable={!disabled && !busy} maxLength={24}
             accessibilityLabel={t('loraControls.scaleLabel', { name: artifact.remoteFileName })}
             value={scales[artifact.id] ?? '1'} autoCapitalize="none" autoCorrect={false}
             onChangeText={text => setScales(current => ({ ...current, [artifact.id]: text }))} />

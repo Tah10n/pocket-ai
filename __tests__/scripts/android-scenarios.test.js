@@ -212,20 +212,38 @@ describe('chat keyboard geometry on the primary Android display', () => {
 
   it('requires the same complete model file field to move above the keyboard', () => {
     const id = 'model-files-checksum-input';
-    const before = row(id, 1990, 102);
-    const check = (bottom, height = 102, focused = true, initial = before) =>
-      measureModelFileKeyboard({ nodes: [{ ...row(id, bottom, height), focused }] }, frame, initial);
+    const outline = id + '-frame';
+    const before = row(id, 1990, 116);
+    const check = (bottom, height = 116, focused = true, initial = before, box = row(outline, bottom, height)) =>
+      measureModelFileKeyboard({ nodes: [{ ...row(id, bottom, height), focused }, box] }, frame, initial);
     expect(() => check(1990)).toThrow(/covered/u);
     const wrong = { ...before, resourceId: 'model-files-url-input' };
     expect(() => measureModelFileKeyboard({ nodes: [{ ...row(wrong.resourceId, 1480), focused: true }] }, frame, wrong))
       .toThrow(/checksum/u);
     expect(() => check(1517, 62)).toThrow(/clipped/u);
-    expect(() => check(1517, 102, false)).toThrow(/focused/u);
+    expect(() => check(1517, 116, false)).toThrow(/focused/u);
     expect(() => check(1517)).toThrow(/spacing/u);
     expect(() => check(1514)).toThrow(/spacing/u);
-    expect(() => check(1500, 102, true, row(id, 1410))).toThrow(/low model file/u);
+    expect(() => check(1501)).toThrow(/spacing/u);
+    expect(() => check(1497, 115)).not.toThrow();
+    expect(() => check(1496, 113)).toThrow(/clipped/u);
+    expect(() => check(1500, 116, true, row(id, 1410))).toThrow(/low model file/u);
     expect(() => measureModelFileKeyboard({ nodes: [] }, { ...frame, docked: false }, before)).toThrow(/docked/u);
-    expect(check(1496)).toEqual({ field: id, beforeBottomPx: 1990, afterBottomPx: 1496, topPx: 1517, gapDp: 8 });
+    expect(check(1496)).toEqual({
+      field: id, beforeBottomPx: 1990, afterBottomPx: 1496, topPx: 1517, gapDp: 8,
+      frameHeightPx: 116, fieldHeightPx: 116,
+    });
+  });
+
+  it('rejects a clipped model file outline even when the editable text has an 8 dp gap', () => {
+    const id = 'model-files-checksum-input';
+    const input = { ...row(id, 1496, 116), focused: true };
+    const check = (...boxes) => measureModelFileKeyboard({ nodes: [input, ...boxes] }, frame, row(id, 1990, 116));
+    expect(() => check()).toThrow(/outline/u);
+    expect(() => check(row(id + '-frame', 1496, 113))).toThrow(/outline/u);
+    expect(() => check(row(id + '-frame', 1499, 122))).toThrow(/outline/u);
+    expect(() => check(row(id + '-frame', 1493, 116))).toThrow(/outline/u);
+    expect(() => check(row(id + '-frame', 1496, 116))).not.toThrow();
   });
 
   it('uses frame rather than visibleFrame and respects an overridden display density', () => {

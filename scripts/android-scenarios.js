@@ -3270,6 +3270,18 @@ async function runKeyboardCheck(ctx) {
 }
 
 const MODEL_CHECKSUM_INPUT = "model-files-checksum-input";
+const MODEL_FILE_MIN_HEIGHT_DP = 44;
+const MODEL_FILE_KEYBOARD_GAP_DP = 8;
+
+function measureModelFileOutline(snapshot, field) {
+  const outline = findResourceIdInSnapshot(snapshot, MODEL_CHECKSUM_INPUT + "-frame", { visibleOnly: true })?.bounds;
+  // The focused input must include both edges of the visible frame. Allow one
+  // physical pixel for rounding when Android maps layouts to screen coordinates.
+  if (!outline || Math.abs(outline.top - field.top) > 1 || Math.abs(outline.bottom - field.bottom) > 1) {
+    throw new Error("The model file outline is missing, clipped or outside the focused field.");
+  }
+  return outline;
+}
 
 function measureModelFileKeyboard(snapshot, frame, before) {
   if (before.resourceId !== MODEL_CHECKSUM_INPUT) {
@@ -3281,15 +3293,18 @@ function measureModelFileKeyboard(snapshot, frame, before) {
   const field = findResourceIdInSnapshot(snapshot, before.resourceId, { visibleOnly: true });
   const bounds = field?.bounds;
   if (!field?.focused || !bounds || bounds.bottom > frame.top
-    || bounds.bottom - bounds.top < Math.max(32 * frame.density, before.bounds.bottom - before.bounds.top - 2 * frame.density)) {
+    || bounds.bottom - bounds.top < Math.max(MODEL_FILE_MIN_HEIGHT_DP * frame.density, before.bounds.bottom - before.bounds.top) - 1) {
     throw new Error("The focused model file field is clipped, missing or covered by the keyboard.");
   }
-  if (frame.top - bounds.bottom < 4 * frame.density) {
+  const outline = measureModelFileOutline(snapshot, bounds);
+  const gap = frame.top - outline.bottom;
+  if (gap < MODEL_FILE_KEYBOARD_GAP_DP * frame.density - 1) {
     throw new Error("The model file field needs visible spacing above the keyboard.");
   }
   return {
     field: before.resourceId, beforeBottomPx: before.bounds.bottom, afterBottomPx: bounds.bottom,
-    topPx: frame.top, gapDp: Number(((frame.top - bounds.bottom) / frame.density).toFixed(2)),
+    topPx: frame.top, gapDp: Number((gap / frame.density).toFixed(2)),
+    frameHeightPx: outline.bottom - outline.top, fieldHeightPx: bounds.bottom - bounds.top,
   };
 }
 
@@ -3318,7 +3333,9 @@ async function runModelFileKeyboardCheck(ctx) {
     if (!view || !view.height) throw new Error("Missing model details viewport.");
     const field = findResourceIdInSnapshot(snapshot, MODEL_CHECKSUM_INPUT, { visibleOnly: true });
     const position = field ? (field.bounds.centerY - view.top) / view.height : 1;
-    if (field?.enabled && field.bounds.height >= 32 * initial.density && position >= 0.76 && position <= 0.90) {
+    if (field?.enabled && field.bounds.height >= MODEL_FILE_MIN_HEIGHT_DP * initial.density - 1
+      && position >= 0.76 && position <= 0.90) {
+      measureModelFileOutline(snapshot, field.bounds);
       target = field;
       break;
     }

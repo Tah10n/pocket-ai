@@ -24,6 +24,8 @@ export function ChatComparisonPanel({ comparison, question, onStop, onChoose, on
   const [details, setDetails] = useState(false);
   const [fullQuestion, setFullQuestion] = useState(false);
   const truncate = Boolean(question && (question.length > 96 || question.includes('\n')));
+  const emptyFailure = !comparison.running && Boolean(comparison.errorCode)
+    && comparison.variants.every(variant => variant.state === 'error' && !variant.errorCode && !variant.content.trim());
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
       <ScreenModalOverlay>
@@ -49,17 +51,19 @@ export function ChatComparisonPanel({ comparison, question, onStop, onChoose, on
               ) : question ? (
                 <Text testID="chat-comparison-question" colorRole="primary" className="font-medium">{question}</Text>
               ) : null}
-              <Text colorRole="secondary">{t('comparison.description')}</Text>
               {comparison.errorCode ? <Text colorRole="danger" accessibilityLiveRegion="polite">
-                {getErrorMessage(new AppError(comparison.errorCode, comparison.errorCode), t)}
-              </Text> : null}
-              {comparison.variants.map((variant, offset) => {
+                {emptyFailure && comparison.errorCode === 'model_memory_insufficient'
+                  ? t('comparison.insufficientMemory')
+                  : getErrorMessage(new AppError(comparison.errorCode, comparison.errorCode), t)}
+              </Text> : <Text colorRole="secondary">{t('comparison.description')}</Text>}
+              {!emptyFailure && comparison.variants.map((variant, offset) => {
                 const index = offset === 0 ? 0 : 1;
                 const terminal = ['completed', 'cancelled', 'error'].includes(variant.state);
+                const format = variant.generation.output?.mode;
                 // Both format results arrive after slot completion and context restoration.
                 const awaitingResult = comparison.running && variant.state === 'completed';
                 const validation = variant.structuredOutput?.status
-                  ?? (terminal && !awaitingResult ? 'unavailable' : 'pending');
+                  ?? (awaitingResult ? 'pending' : 'unavailable');
                 const waiting = comparison.running && !terminal && variant.state !== 'cancelling'
                   && !variant.errorCode && !comparison.errorCode && !/\S/.test(variant.content);
                 return (
@@ -81,9 +85,11 @@ export function ChatComparisonPanel({ comparison, question, onStop, onChoose, on
                         {variant.content}
                       </Text>
                     ) : null}
-                    {variant.generation.output && variant.generation.output.mode !== 'text' ? (
+                    {format && format !== 'text' ? (
                       <Text colorRole="secondary" className="text-sm" accessibilityLiveRegion="polite">
-                        {t(`comparison.validation.${validation}`)}
+                        {terminal
+                          ? t(`comparison.validation.${validation}`)
+                          : t('structuredOutput.activeFormat', { format: t(`advancedGeneration.choices.${format}`) })}
                       </Text>
                     ) : null}
                     {!terminal && comparison.running ? (
@@ -103,14 +109,19 @@ export function ChatComparisonPanel({ comparison, question, onStop, onChoose, on
                   </ScreenCard>
                 );
               })}
-              {comparison.running ? <Text colorRole="secondary" accessibilityLiveRegion="polite">{t('comparison.drainHint')}</Text> : null}
-              <Pressable testID="chat-comparison-details" accessibilityRole="button"
-                className="min-h-12 flex-row items-center justify-between gap-3"
-                accessibilityState={{ expanded: details }} onPress={() => setDetails(value => !value)}>
-                <Text colorRole="secondary" className="flex-1">{t('comparison.details')}</Text>
-                <MaterialSymbols name={details ? 'expand-less' : 'expand-more'} colorRole="secondary" />
-              </Pressable>
-              {details ? <Box className="gap-2" testID="chat-comparison-settings">
+              {emptyFailure ? (
+                <Button testID="chat-comparison-back" onPress={onClose}>
+                  <ButtonText>{t('comparison.backToChat')}</ButtonText>
+                </Button>
+              ) : (
+                <Pressable testID="chat-comparison-details" accessibilityRole="button"
+                  className="min-h-12 flex-row items-center justify-between gap-3"
+                  accessibilityState={{ expanded: details }} onPress={() => setDetails(value => !value)}>
+                  <Text colorRole="secondary" className="flex-1">{t('comparison.details')}</Text>
+                  <MaterialSymbols name={details ? 'expand-less' : 'expand-more'} colorRole="secondary" />
+                </Pressable>
+              )}
+              {details && !emptyFailure ? <Box className="gap-2" testID="chat-comparison-settings">
                 <Text colorRole="secondary">{t('comparison.limits')}</Text>
                 {comparison.variants.map(({ generation }, index) => (
                   <Text key={index} colorRole="secondary">

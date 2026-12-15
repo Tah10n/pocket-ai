@@ -54,15 +54,57 @@ it('shows separate statuses, stops only the chosen slot, and waits for drain bef
   const choose = jest.fn();
   const close = jest.fn();
   const view = render(<ChatComparisonPanel comparison={comparison(true)} onStop={stop} onChoose={choose} onClose={close} />);
+  expect(view.getByText('comparison.description')).toBeTruthy();
+  expect(view.queryByText('comparison.drainHint')).toBeNull();
   fireEvent.press(view.getByTestId('chat-comparison-stop-0'));
   expect(stop).toHaveBeenCalledWith(0);
   fireEvent.press(view.getByTestId('chat-comparison-choose-1'));
   expect(choose).not.toHaveBeenCalled();
   view.rerender(<ChatComparisonPanel comparison={comparison(false)} onStop={stop} onChoose={choose} onClose={close} />);
+  expect(view.getByText('comparison.description')).toBeTruthy();
   fireEvent.press(view.getByTestId('chat-comparison-choose-1'));
   expect(choose).toHaveBeenCalledWith(1);
   fireEvent.press(view.getByTestId('chat-comparison-close'));
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('shows the comparison memory error once without empty cards or unrelated validation errors', () => {
+  const state = comparison(false);
+  state.errorCode = 'model_memory_insufficient';
+  state.variants.forEach(variant => {
+    variant.state = 'error';
+    variant.content = '';
+    variant.generation.output = { mode: 'gbnf', grammar: 'root ::= "OK"' };
+  });
+  const props = { onStop: jest.fn(), onChoose: jest.fn(), onClose: jest.fn() };
+  const view = render(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.getByText('comparison.insufficientMemory')).toBeTruthy();
+  expect(view.queryByText('comparison.description')).toBeNull();
+  expect(view.queryByText('comparison.validation.unavailable')).toBeNull();
+  expect(view.queryByTestId('chat-comparison-0')).toBeNull();
+  expect(view.queryByTestId('chat-comparison-1')).toBeNull();
+  expect(view.queryByTestId('chat-comparison-details')).toBeNull();
+  state.variants[0].thoughtContent = 'Internal reasoning without a visible answer';
+  state.variants[1].content = '  \n';
+  view.rerender(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.queryByTestId('chat-comparison-0')).toBeNull();
+  expect(view.queryByTestId('chat-comparison-1')).toBeNull();
+  fireEvent.press(view.getByTestId('chat-comparison-back'));
+  expect(props.onClose).toHaveBeenCalledTimes(1);
+  expect(props.onChoose).not.toHaveBeenCalled();
+});
+
+it('keeps partial answers visible on a shared failure and disables replacement', () => {
+  const state = comparison(false);
+  state.errorCode = 'engine_recovery_required';
+  state.variants[0].state = 'error';
+  state.variants[1].state = 'error';
+  state.variants[1].content = '';
+  const props = { onStop: jest.fn(), onChoose: jest.fn(), onClose: jest.fn() };
+  const view = render(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.getByTestId('chat-comparison-content-0').props.children).toBe('First');
+  fireEvent.press(view.getByTestId('chat-comparison-choose-0'));
+  expect(props.onChoose).not.toHaveBeenCalled();
 });
 
 it('localizes a slot failure without blocking selection of the successful answer', () => {
@@ -136,6 +178,17 @@ it('waits for final format details after both slots finish and before the model 
   expect(view.getAllByText('comparison.validation.not_applicable')).toHaveLength(2);
   fireEvent.press(view.getByTestId('chat-comparison-choose-1'));
   expect(props.onChoose).toHaveBeenCalledWith(1);
+});
+
+it('identifies the requested format without a second waiting message during generation', () => {
+  const state = comparison(true);
+  state.variants[0].generation.output = { mode: 'gbnf', grammar: 'root ::= "First"' };
+  state.variants[0].content = '';
+  const view = render(<ChatComparisonPanel comparison={state}
+    onStop={jest.fn()} onChoose={jest.fn()} onClose={jest.fn()} />);
+  expect(view.getByText('comparison.waiting')).toBeTruthy();
+  expect(view.getByText(/structuredOutput.activeFormat/)).toBeTruthy();
+  expect(view.queryByText('comparison.validation.pending')).toBeNull();
 });
 
 it('keeps missing format results unavailable after cancellation, failure or a failed restore', () => {

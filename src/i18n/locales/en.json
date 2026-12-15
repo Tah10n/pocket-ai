@@ -1,6 +1,6 @@
 {
   "comparison": {
-    "title": "Compare two answers", "description": "Your choice replaces the last reply in this chat.",
+    "title": "Compare two answers", "description": "Once the comparison finishes, you can replace the last reply in this chat with one of these answers.",
     "details": "Comparison settings", "limits": "Both answers use the same model and conversation. Each allows up to 256 answer tokens and 128 reasoning tokens.",
     "compatibility": "To compare answers, use a Llama, Qwen2 or Qwen3 text model on CPU without a projector, MTP or a draft model.",
     "noTurn": "Send a text question first, then compare two answers to it.",
@@ -8,7 +8,8 @@
     "variant": "Answer {{number}}", "parameters": "Temperature {{temperature}} · seed {{seed}}",
     "waiting": "Waiting for answer…", "stop": "Stop", "choose": "Use this answer",
     "stopVariant": "Stop answer {{number}}", "chooseVariant": "Use answer {{number}}",
-    "drainHint": "Choose an answer after both requests finish and the model is ready again.",
+    "insufficientMemory": "Could not reserve memory for two answers. Reduce the context length or try again later. Your chat is unchanged.",
+    "backToChat": "Back to chat",
     "validation": { "pending": "Waiting for format details…", "unavailable": "Could not confirm the format", "valid": "Format confirmed", "invalid": "Output does not satisfy its constraints", "incomplete": "Constrained output is incomplete", "not_applicable": "GBNF applied without a separate check" },
     "states": { "admitting": "Preparing", "queued": "Queued", "running": "Generating", "cancelling": "Stopping; waiting for native completion", "completed": "Complete", "cancelled": "Stopped", "error": "Failed" }
   },

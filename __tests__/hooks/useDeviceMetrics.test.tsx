@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { Text } from 'react-native';
 import { act, render, waitFor } from '@testing-library/react-native';
 import AccessibilityInfo from 'react-native/Libraries/Components/AccessibilityInfo/AccessibilityInfo';
 import DeviceInfo from 'react-native-device-info';
@@ -176,6 +177,55 @@ describe('useDeviceMetrics', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('samples immediately on re-entry and drops late storage replies from the prior focus', async () => {
+    let releaseOldDisk!: (free: number) => void;
+    (DeviceInfo.getFreeDiskStorage as jest.Mock).mockReturnValueOnce(new Promise<number>(resolve => {
+      releaseOldDisk = resolve;
+    }));
+    (getFreshMemorySnapshot as jest.Mock).mockResolvedValue(null);
+    const Harness = ({ enabled }: { enabled: boolean }) => {
+      const { metrics } = useDeviceMetrics({ enabled });
+      return <Text>{String(metrics?.ram.appUsedBytes ?? 'loading')}</Text>;
+    };
+    const view = render(<Harness enabled />);
+    await waitFor(() => expect(DeviceInfo.getFreeDiskStorage).toHaveBeenCalledTimes(1));
+    view.rerender(<Harness enabled={false} />);
+    (DeviceInfo.getUsedMemory as jest.Mock).mockResolvedValue(820_000_000);
+    view.rerender(<Harness enabled />);
+    await waitFor(() => expect(view.getByText('820000000')).toBeTruthy());
+    await act(async () => { releaseOldDisk(2 * GB); });
+    expect(view.getByText('820000000')).toBeTruthy();
+    expect((getFreshMemorySnapshot as jest.Mock).mock.calls).toEqual([
+      [0, { afterInFlight: true }], [0, { afterInFlight: true }],
+    ]);
+    view.rerender(<Harness enabled={false} />);
+    expect(view.getByText('loading')).toBeTruthy();
+  });
+
+  it('resamples when a model finishes loading while Settings remains open', async () => {
+    let endLoad!: (value: null) => void;
+    const memory = getFreshMemorySnapshot as jest.Mock;
+    memory.mockResolvedValue(null);
+    (DeviceInfo.getUsedMemory as jest.Mock).mockResolvedValue(900_000_000);
+    const Harness = ({ active }: { active?: string }) => {
+      const { metrics } = useDeviceMetrics({ loadedModelId: active });
+      return <Text>{String(metrics?.ram.appUsedBytes ?? 'loading')}</Text>;
+    };
+    const view = render(<Harness active="first" />);
+    await waitFor(() => expect(view.getByText('900000000')).toBeTruthy());
+    memory.mockReturnValueOnce(new Promise<null>(resolve => { endLoad = resolve; }));
+    view.rerender(<Harness />);
+    expect(view.getByText('loading')).toBeTruthy();
+    (DeviceInfo.getUsedMemory as jest.Mock).mockResolvedValue(1_800_000_000);
+    view.rerender(<Harness active="second" />);
+    await waitFor(() => expect(view.getByText('1800000000')).toBeTruthy());
+    (DeviceInfo.getUsedMemory as jest.Mock).mockResolvedValue(77);
+    await act(async () => { endLoad(null); });
+    expect(view.getByText('1800000000')).toBeTruthy();
+    expect(memory).toHaveBeenCalledTimes(3);
+    expect(DeviceInfo.getUsedMemory).toHaveBeenCalledTimes(2);
   });
 
   it('skips overlapping refresh calls while a load is already in flight', async () => {

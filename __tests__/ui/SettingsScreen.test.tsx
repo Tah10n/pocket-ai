@@ -313,7 +313,7 @@ describe('SettingsScreen', () => {
     (getAppStorageMetrics as jest.Mock).mockResolvedValue({
       activeModelId, appFilesBytes: 1_000_000_000,
       downloadedModels: [{
-        id: 'author/model', size,
+        id: 'author/model', name: 'Demo-GGUF', size,
         artifacts: [{ id: 'vision', kind: 'multimodal_projector', installState: 'installed', sizeBytes: 200_000_000 }],
       }],
     });
@@ -321,6 +321,8 @@ describe('SettingsScreen', () => {
     expect(view.getByText(label)).toBeTruthy();
     expect(view.getByText(value)).toBeTruthy();
     expect(view.getByText('≈ 875 MB')).toBeTruthy();
+    expect(view.getByTestId('settings-resource-model').props.children)
+      .toBe(activeModelId === 'author/model' && size === 560_000_000 ? 'Demo' : 'model');
   });
 
   it('refreshes files for the same loaded model and ignores an older storage response', async () => {
@@ -373,10 +375,13 @@ describe('SettingsScreen', () => {
     const view = await renderScreen();
     expect(mockTabNavigation.addListener).toHaveBeenCalledWith('tabPress', expect.any(Function));
     const onTabPress = (mockTabNavigation.addListener as jest.Mock).mock.calls[0][1];
+    mockDeviceMetricsResult.refresh.mockClear();
     onTabPress({ defaultPrevented: true });
     expect(mockScrollTo).not.toHaveBeenCalled();
+    expect(mockDeviceMetricsResult.refresh).not.toHaveBeenCalled();
     onTabPress({ defaultPrevented: false });
     expect(mockScrollTo).toHaveBeenCalledWith({ y: 0, animated: false });
+    expect(mockDeviceMetricsResult.refresh).toHaveBeenCalledTimes(1);
     const remove = mockTabNavigation.addListener.mock.results[0].value;
     view.unmount();
     expect(remove).toHaveBeenCalledTimes(1);

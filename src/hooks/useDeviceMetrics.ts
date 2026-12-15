@@ -1,5 +1,5 @@
 import { AccessibilityInfo } from 'react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Device from 'expo-device';
 import DeviceInfo from 'react-native-device-info';
 import { resolveConservativeAvailableMemoryBudget } from '../memory/budget';
@@ -41,6 +41,7 @@ export interface DeviceMetrics {
 interface UseDeviceMetricsOptions {
   enabled?: boolean;
   refreshIntervalMs?: number;
+  loadedModelId?: string;
 }
 
 export interface MotionPreferences {
@@ -81,19 +82,23 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
   const {
     enabled = true,
     refreshIntervalMs = 15000,
+    loadedModelId,
   } = options;
   const [metrics, setMetrics] = useState<DeviceMetrics | null>(null);
-  const isMountedRef = useRef(true);
-  const isLoadingRef = useRef(false);
+  const activeRequest = useRef<'disabled' | symbol | null>('disabled');
 
   const loadMetrics = useCallback(async () => {
-    if (isLoadingRef.current) {
+    if (activeRequest.current !== null) {
       return;
     }
 
-    isLoadingRef.current = true;
+    const request = Symbol();
+    activeRequest.current = request;
     try {
-      const systemMemorySnapshot = await getFreshMemorySnapshot(5000).catch(() => null);
+      // The shared cache may still describe the previous model or a short-lived
+      // allocation during loading. The visible meter already throttles its own polls.
+      const systemMemorySnapshot = await getFreshMemorySnapshot(0, { afterInFlight: true }).catch(() => null);
+      if (activeRequest.current !== request) return;
       const [
         totalMemoryBytes,
         usedMemoryBytes,
@@ -138,7 +143,7 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
         sum + Math.max(model.size ?? 0, 0)
       ), 0);
 
-      if (!isMountedRef.current) {
+      if (activeRequest.current !== request) {
         return;
       }
 
@@ -175,7 +180,7 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
     } catch (error) {
       console.warn('[useDeviceMetrics] Failed to load device metrics', error);
 
-      if (!isMountedRef.current) {
+      if (activeRequest.current !== request) {
         return;
       }
 
@@ -208,28 +213,26 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
         },
       });
     } finally {
-      isLoadingRef.current = false;
+      if (activeRequest.current === request) activeRequest.current = null;
     }
   }, []);
 
-  useEffect(() => {
-    isMountedRef.current = true;
-    if (!enabled) {
-      return () => {
-        isMountedRef.current = false;
-      };
-    }
+  useLayoutEffect(() => {
+    // Invalidate the previous reading before painting another model's name.
+    setMetrics(null);
+    if (!enabled) return;
 
+    activeRequest.current = null;
     void loadMetrics();
     const intervalId = setInterval(() => {
       void loadMetrics();
     }, refreshIntervalMs);
 
     return () => {
-      isMountedRef.current = false;
+      activeRequest.current = 'disabled';
       clearInterval(intervalId);
     };
-  }, [enabled, loadMetrics, refreshIntervalMs]);
+  }, [enabled, loadedModelId, loadMetrics, refreshIntervalMs]);
 
   return { metrics, refresh: loadMetrics };
 };

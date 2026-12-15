@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, type ScrollView as NativeScrollView } from 'react-native';
-import { useFocusEffect, useIsFocused, useNavigation, type ParamListBase } from '@react-navigation/native';
+import { useIsFocused, useNavigation, type ParamListBase } from '@react-navigation/native';
 import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
@@ -33,6 +33,7 @@ import { getErrorMessage } from '../../services/AppError';
 import { getAppStorageMetrics, subscribeStorageFileChanges, type AppStorageMetrics } from '../../services/StorageManagerService';
 import { getSettings, subscribeSettings, updateSettings } from '../../services/SettingsStore';
 import { formatDeviceBytes, getModelStoredArtifactsSizeBytes } from '../../utils/modelSize';
+import { getModelDisplayTitle, getShortModelLabel } from '../../utils/modelLabel';
 import { screenLayoutMetrics, semanticColorTokens, withAlpha, type ThemeTone } from '../../utils/themeTokens';
 
 function clampPercentage(value: number) {
@@ -220,14 +221,18 @@ const SettingsScreenContent = () => {
     const isFocused = useIsFocused();
     const navigation = useNavigation<BottomTabNavigationProp<ParamListBase>>();
     const scrollRef = React.useRef<NativeScrollView>(null);
+    const { state: engineState, isReady: isEngineReady } = useLLMEngine();
+    const loadedModelId = isEngineReady ? engineState.activeModelId ?? undefined : undefined;
+    const { metrics, refresh } = useDeviceMetrics({ enabled: isFocused, refreshIntervalMs: 5000, loadedModelId });
     // A tab press is a shortcut to the meters. Back from a nested page keeps its place.
     useEffect(() => navigation.addListener('tabPress', event => {
-        if (!event.defaultPrevented) scrollRef.current?.scrollTo({ y: 0, animated: false });
-    }), [navigation]);
+        if (event.defaultPrevented) return;
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+        // Entering this tab already samples on focus. A second tap refreshes now.
+        if (isFocused) void refresh();
+    }), [navigation, isFocused, refresh]);
     const { mode, themeId, resolvedMode, setTheme, setThemeId, colors } = useTheme();
     const { paddingTop: headerInset, paddingBottom, marginBottom } = useTabListInsets();
-    const { metrics, refresh } = useDeviceMetrics({ enabled: isFocused, refreshIntervalMs: 5000 });
-    const { state: engineState, isReady: isEngineReady } = useLLMEngine();
     const [settings, setSettings] = useState(() => getSettings());
     const [appStorageMetrics, setAppStorageMetrics] = useState<AppStorageMetrics | null>(null);
     const [hasHuggingFaceToken, setHasHuggingFaceToken] = useState(() => huggingFaceTokenService.getCachedState().hasToken);
@@ -247,12 +252,6 @@ const SettingsScreenContent = () => {
         });
     }, []);
 
-    useFocusEffect(
-        useCallback(() => {
-            void refresh();
-        }, [refresh]),
-    );
-
     useEffect(() => {
         if (!isFocused) return;
         let requestId = 0;
@@ -270,7 +269,7 @@ const SettingsScreenContent = () => {
             requestId += 1;
             unsubscribe();
         };
-    }, [isFocused, engineState.activeModelId]);
+    }, [isFocused, loadedModelId]);
 
     const handleLanguagePress = () => {
         const nextLang = settings.language === 'en' ? 'ru' : 'en';
@@ -343,6 +342,9 @@ const SettingsScreenContent = () => {
     const modelFilesBytes = storedModel
         ? getModelStoredArtifactsSizeBytes(storedModel, { partialsMeasured: true })
         : modelUsage?.fileBytes;
+    const activeModelTitle = modelUsage && engineState.activeModelId
+        ? getModelDisplayTitle({ id: getShortModelLabel(engineState.activeModelId), name: storedModel?.name })
+        : null;
     const formatSystemCapacity = (bytes: number) => formatDeviceBytes(bytes, i18n?.language);
     const ramAppUsageSummary = ramAppUsedBytes > 0 ? formatSystemCapacity(ramAppUsedBytes) : '—';
     const ramPrimaryValue = isSystemRamSource ? formatSystemCapacity(ramUsedBytes) : ramAppUsageSummary;
@@ -416,7 +418,20 @@ const SettingsScreenContent = () => {
                 >
                     <ScreenStack gap="default">
                         <Box>
-                            <ScreenSectionLabel>{t('settings.resources')}</ScreenSectionLabel>
+                            <Box className="flex-row flex-wrap items-center justify-between gap-2">
+                                <ScreenSectionLabel>{t('settings.resources')}</ScreenSectionLabel>
+                                {activeModelTitle ? (
+                                    <Text
+                                        testID="settings-resource-model"
+                                        numberOfLines={1}
+                                        ellipsizeMode="middle"
+                                        colorRole="accent"
+                                        className="min-w-0 shrink text-sm font-semibold"
+                                    >
+                                        {activeModelTitle}
+                                    </Text>
+                                ) : null}
+                            </Box>
                             <ScreenStack className="mt-2" gap="compact">
                                 <ScreenCard padding="compact">
                                     <Box className="flex-row items-start gap-3">

@@ -1,6 +1,7 @@
 import { NativeModules, Platform } from 'react-native';
 import {
   getAppCacheDirectorySizeBytes,
+  getFreshMemorySnapshot,
   getSystemMemorySnapshot,
   invalidateAppCacheDirectorySizeMeasurement,
 } from '../../src/services/SystemMetricsService';
@@ -34,6 +35,26 @@ describe('SystemMetricsService', () => {
 
   afterEach(() => {
     performanceMonitor.setEnabled(false);
+  });
+
+  it.each([false, true])('waits out an earlier model read and shares the new one (failed=%s)', async failed => {
+    const read = NativeModules.SystemMetrics.getMemorySnapshot as jest.Mock;
+    const initial = createDeferred<unknown>();
+    const snapshot = { totalBytes: 8e9, availableBytes: 4e9, usedBytes: 4e9, appUsedBytes: 400e6 };
+    read.mockReturnValueOnce(initial.promise).mockResolvedValueOnce({ ...snapshot, appUsedBytes: 800e6 });
+    const old = getSystemMemorySnapshot().catch(() => null);
+    const options = { afterInFlight: true };
+    const fresh = Promise.allSettled([getFreshMemorySnapshot(0, options), getFreshMemorySnapshot(0, options)]);
+    expect(read).toHaveBeenCalledTimes(1);
+    if (failed) initial.reject(new Error('stale'));
+    else initial.resolve(snapshot);
+    await old;
+    for (const next of await fresh) {
+      expect(next).toMatchObject({ status: 'fulfilled', value: { appUsedBytes: 800e6 } });
+    }
+    expect(read).toHaveBeenCalledTimes(2);
+    await expect(getFreshMemorySnapshot(5000)).resolves.toMatchObject({ appUsedBytes: 800e6 });
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('prefers Android app PSS for app memory when the native snapshot provides it', async () => {

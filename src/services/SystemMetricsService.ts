@@ -158,7 +158,16 @@ async function readNativeSnapshot(): Promise<SystemMemorySnapshot | null> {
   };
 }
 
-export async function getFreshMemorySnapshot(maxAgeMs: number): Promise<SystemMemorySnapshot | null> {
+export async function getFreshMemorySnapshot(
+  maxAgeMs: number,
+  options?: { afterInFlight?: boolean },
+): Promise<SystemMemorySnapshot | null> {
+  // A model swap or focus change can happen during a sample. Wait for that
+  // request to settle, then let all waiting callers share the next one.
+  if (options?.afterInFlight && inflightSnapshotPromise) {
+    await inflightSnapshotPromise.catch(() => null);
+    return getFreshMemorySnapshot(0);
+  }
   const now = Date.now();
 
   if (cachedSnapshot && Number.isFinite(maxAgeMs) && maxAgeMs > 0 && now - cachedSnapshot.timestampMs <= maxAgeMs) {

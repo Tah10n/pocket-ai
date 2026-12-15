@@ -56,6 +56,10 @@ export function ChatComparisonPanel({ comparison, question, onStop, onChoose, on
               {comparison.variants.map((variant, offset) => {
                 const index = offset === 0 ? 0 : 1;
                 const terminal = ['completed', 'cancelled', 'error'].includes(variant.state);
+                // Both format results arrive after slot completion and context restoration.
+                const awaitingResult = comparison.running && variant.state === 'completed';
+                const validation = variant.structuredOutput?.status
+                  ?? (terminal && !awaitingResult ? 'unavailable' : 'pending');
                 const waiting = comparison.running && !terminal && variant.state !== 'cancelling'
                   && !variant.errorCode && !comparison.errorCode && !/\S/.test(variant.content);
                 return (
@@ -79,7 +83,7 @@ export function ChatComparisonPanel({ comparison, question, onStop, onChoose, on
                     ) : null}
                     {variant.generation.output && variant.generation.output.mode !== 'text' ? (
                       <Text colorRole="secondary" className="text-sm" accessibilityLiveRegion="polite">
-                        {t(`comparison.validation.${variant.structuredOutput?.status ?? (terminal ? 'unavailable' : 'pending')}`)}
+                        {t(`comparison.validation.${validation}`)}
                       </Text>
                     ) : null}
                     {!terminal && comparison.running ? (

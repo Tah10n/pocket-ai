@@ -113,6 +113,51 @@ it('replaces the activity indicator independently for each first visible answer'
   expect(view.getByTestId('chat-comparison-content-1').props.children).toBe('Answer');
 });
 
+it('waits for final format details after both slots finish and before the model is restored', () => {
+  const state = comparison(true);
+  state.variants.forEach(variant => {
+    variant.state = 'completed';
+    variant.generation.output = { mode: 'gbnf', grammar: 'root ::= "First" | "Second"' };
+  });
+  const props = { onStop: jest.fn(), onChoose: jest.fn(), onClose: jest.fn() };
+  const view = render(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.getAllByText('comparison.validation.pending')).toHaveLength(2);
+  expect(view.queryByText('comparison.validation.unavailable')).toBeNull();
+  expect(view.queryByText('comparison.waiting')).toBeNull();
+  fireEvent.press(view.getByTestId('chat-comparison-choose-1'));
+  expect(props.onChoose).not.toHaveBeenCalled();
+
+  state.running = false;
+  state.variants.forEach(variant => {
+    variant.structuredOutput = { mode: 'gbnf', status: 'not_applicable' };
+  });
+  view.rerender(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.queryByText('comparison.validation.pending')).toBeNull();
+  expect(view.getAllByText('comparison.validation.not_applicable')).toHaveLength(2);
+  fireEvent.press(view.getByTestId('chat-comparison-choose-1'));
+  expect(props.onChoose).toHaveBeenCalledWith(1);
+});
+
+it('keeps missing format results unavailable after cancellation, failure or a failed restore', () => {
+  const state = comparison(true);
+  state.variants.forEach(variant => {
+    variant.generation.output = { mode: 'json_object' };
+  });
+  state.variants[0].state = 'cancelled';
+  state.variants[1].state = 'error';
+  const props = { onStop: jest.fn(), onChoose: jest.fn(), onClose: jest.fn() };
+  const view = render(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.getAllByText('comparison.validation.unavailable')).toHaveLength(2);
+
+  state.running = false;
+  state.variants[1].state = 'completed';
+  state.errorCode = 'action_failed';
+  view.rerender(<ChatComparisonPanel comparison={state} {...props} />);
+  expect(view.getAllByText('comparison.validation.unavailable')).toHaveLength(2);
+  fireEvent.press(view.getByTestId('chat-comparison-choose-1'));
+  expect(props.onChoose).not.toHaveBeenCalled();
+});
+
 it('shows validation failures and prevents selecting constrained incomplete output', () => {
   const state = comparison(false);
   state.variants[1].generation.output = { mode: 'gbnf', grammar: 'root ::= "OK"' };

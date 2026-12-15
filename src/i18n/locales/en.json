@@ -9,7 +9,7 @@
     "waiting": "Waiting for answer…", "stop": "Stop", "choose": "Use this answer",
     "stopVariant": "Stop answer {{number}}", "chooseVariant": "Use answer {{number}}",
     "drainHint": "Choose an answer after both requests finish and the model is ready again.",
-    "validation": { "pending": "Output validation pending", "unavailable": "No complete validated output", "valid": "Output constraints validated", "invalid": "Output does not satisfy its constraints", "incomplete": "Constrained output is incomplete", "not_applicable": "Grammar enforced by native generation; no separate grammar validator" },
+    "validation": { "pending": "Waiting for format details…", "unavailable": "Could not confirm the format", "valid": "Format confirmed", "invalid": "Output does not satisfy its constraints", "incomplete": "Constrained output is incomplete", "not_applicable": "GBNF applied without a separate check" },
     "states": { "admitting": "Preparing", "queued": "Queued", "running": "Generating", "cancelling": "Stopping; waiting for native completion", "completed": "Complete", "cancelled": "Stopped", "error": "Failed" }
   },
   "advancedLoad": {

@@ -141,6 +141,7 @@ const {
   ScenarioPreconditionFailureError,
   ScenarioSkipFailureError,
   serializeReportResults,
+  writeScenarioReportAtomically,
   setCatalogFilterPanelOpen,
   shouldPrepareMetroForScenarioLaunch,
   shouldAppendRunnerFailure,
@@ -6715,6 +6716,49 @@ describe('android-scenarios skip signaling', () => {
       'release',
     ]));
     expect(() => parseCliOptions(['--apk-variant', 'profile'])).toThrow(/Unsupported Android APK variant/);
+  });
+});
+
+describe('android-scenarios atomic report replacement', () => {
+  let dir;
+  let destination;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-atomic-report-'));
+    destination = path.join(dir, 'latest-report.json');
+    fs.writeFileSync(destination, 'old');
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('retries the same rename when the last report is briefly locked on Windows', () => {
+    const pause = jest.fn();
+    const rename = jest.fn()
+      .mockImplementationOnce(() => { throw Object.assign(new Error('busy'), { code: 'EPERM' }); })
+      .mockImplementationOnce((source, target) => {
+        expect(fs.readFileSync(target, 'utf8')).toBe('old');
+        fs.renameSync(source, target);
+      });
+    writeScenarioReportAtomically(destination, 'new', { platform: 'win32', rename, pause });
+    expect(rename.mock.calls[0]).toEqual(rename.mock.calls[1]);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(fs.readdirSync(dir)).toEqual(['latest-report.json']);
+    expect(fs.readFileSync(destination, 'utf8')).toBe('new');
+  });
+
+  it.each([
+    ['win32', 'EBUSY', 5],
+    ['win32', 'EACCES', 5],
+    ['win32', 'ENOENT', 0],
+    ['linux', 'EPERM', 0],
+  ])('keeps the previous report after %s %s and removes only its own temp file', (platform, code, retries) => {
+    const error = Object.assign(new Error('rename failed'), { code });
+    const rename = jest.fn(() => { throw error; });
+    const pause = jest.fn();
+    fs.writeFileSync(path.join(dir, 'unrelated.tmp'), 'keep');
+    expect(() => writeScenarioReportAtomically(destination, 'new', { platform, rename, pause })).toThrow(error);
+    expect(rename).toHaveBeenCalledTimes(retries + 1);
+    expect(pause).toHaveBeenCalledTimes(retries);
+    expect(fs.readdirSync(dir).sort()).toEqual(['latest-report.json', 'unrelated.tmp']);
+    expect(fs.readFileSync(destination, 'utf8')).toBe('old');
   });
 });
 

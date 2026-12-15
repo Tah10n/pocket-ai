@@ -11466,10 +11466,41 @@ function writeReport(results) {
       null,
       2
     );
-  const temporaryPath = `${reportPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(temporaryPath, report);
-  fs.renameSync(temporaryPath, reportPath);
+  writeScenarioReportAtomically(reportPath, report);
   log("Wrote machine-readable Android scenario report.");
+}
+
+function writeScenarioReportAtomically(reportPath, report, options = {}) {
+  const { platform = process.platform, rename = fs.renameSync, pause = sleepSync } = options;
+  const temporaryPath = `${reportPath}.${process.pid}.${Date.now()}.tmp`;
+  const file = fs.openSync(temporaryPath, "wx");
+  try {
+    try {
+      fs.writeFileSync(file, report);
+    } finally {
+      fs.closeSync(file);
+    }
+    // Windows readers can briefly block replacement. Retry only the rename so
+    // readers always have one complete report and a scenario cannot run twice.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        rename(temporaryPath, reportPath);
+        return;
+      } catch (error) {
+        if (platform !== "win32" || attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(error?.code)) {
+          throw error;
+        }
+        pause(25 * 2 ** attempt);
+      }
+    }
+  } catch (error) {
+    try {
+      fs.unlinkSync(temporaryPath);
+    } catch {
+      // Preserve the publication failure.
+    }
+    throw error;
+  }
 }
 
 function serializeReportResults(results, roots = {}) {
@@ -12259,6 +12290,7 @@ module.exports = {
   ScenarioSkipError,
   ScenarioSkipFailureError,
   serializeReportResults,
+  writeScenarioReportAtomically,
   stageDocumentQaFixtures,
   startAndroidLogcatCollector,
   stopAndroidLogcatCollector,

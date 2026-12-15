@@ -330,6 +330,9 @@ Pocket AI automatically recognizes compatible multi-token prediction (MTP) metad
 
 - Embedded-MTP GGUFs are selectable model variants. When a repository also offers a conventional GGUF, the conventional variant remains the automatic default and MTP can be selected explicitly.
 - Gemma models can publish a separate MTP draft GGUF. The draft is treated as an optional companion artifact and is included in download, verification, storage, and RAM estimates when enabled.
+  The memory check includes the draft's KV cache and working buffers even with default f16 caches.
+  Settings estimates the loaded draft at the actual context size and GPU layer count, excluding the safety reserve.
+  If draft metadata cannot be read, the app can still load the base model without MTP.
 - Eligible text generation uses `draft-mtp` speculative decoding. Requests containing an image, audio or a prepared video clip disable speculation. Live prompt reuse also requires speculation to be off.
 - If the draft is missing, its download fails, or MTP initialization fails, the base model stays available and Pocket AI falls back to ordinary generation.
 - Model Controls shows an `Off / On` MTP control only for MTP-capable models. The preference is stored in the model's load profile and never leaks to another model.

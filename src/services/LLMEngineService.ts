@@ -75,7 +75,7 @@ import {
   FITS_IN_RAM_HEADROOM_RATIO,
   resolveConservativeAvailableMemoryBudget,
 } from '../memory/budget';
-import { estimateAccurateMemoryFit, estimateLoadedProfileBytes } from '../memory/estimator';
+import { estimateAccurateMemoryFit, estimateLoadedProfileBytes, estimateResidentBytes } from '../memory/estimator';
 import type { EstimatorInput, MemoryFitResult, MemoryMetadataTrust } from '../memory/types';
 import {
   applyFailedCalibrationObservation,
@@ -7745,8 +7745,13 @@ class LLMEngineService {
       let speculativeDraftPath: string | undefined;
       let speculativeDraftCacheTypeK = advancedLoadParams.specDraftCacheTypeK ?? 'f16';
       let speculativeDraftCacheTypeV = advancedLoadParams.specDraftCacheTypeV ?? 'f16';
-      let speculativeDraftExtraMemoryBytes = 0;
-      let speculativeDraftMarginBytes = 0;
+      let draftProfile: EstimatorInput | null = null;
+      let draftAdmissionBytes = 0;
+      const draftGpuLayersFor = (layers: number) => {
+        const limit = advancedLoadParams.specDraftNGpuLayers;
+        const target = Math.max(0, Math.round(layers));
+        return limit === undefined || limit === -1 ? target : Math.max(0, Math.min(target, limit));
+      };
       const configuredDraftArtifact = cachedModel && speculativeDecodingForLoad?.mode === 'draft_model'
         ? getConfiguredMtpDraftArtifact(cachedModel)
         : undefined;
@@ -7768,33 +7773,37 @@ class LLMEngineService {
               modelId,
               artifact: draftArtifact,
             });
-            speculativeDraftPath = resolvedDraft.artifactPath;
-            if (advancedLoadParams.specDraftCacheTypeK !== undefined || advancedLoadParams.specDraftCacheTypeV !== undefined) {
-              const draftMetadata = await loadLlamaModelInfo(resolvedDraft.artifactPath);
-              const { headDimK, headDimV } = resolveKvCacheHeadDims(draftMetadata);
-              const unsafeCache = (type: string, dimension: number | null) => type !== 'f16' && type !== 'f32'
-                && (dimension === null || dimension % 32 !== 0);
-              if (unsafeCache(speculativeDraftCacheTypeK, headDimK)) speculativeDraftCacheTypeK = 'f16';
-              if (unsafeCache(speculativeDraftCacheTypeV, headDimV)) speculativeDraftCacheTypeV = 'f16';
-              // Quantized draft V requires FA; this runtime does not expose a draft FA policy.
-              if (speculativeDraftCacheTypeV !== 'f16' && speculativeDraftCacheTypeV !== 'f32') speculativeDraftCacheTypeV = 'f16';
-              const draftFit = estimateAccurateMemoryFit({ input: {
-                modelSizeBytes: resolvedDraft.fileInfo.size ?? null,
-                verifiedFileSizeBytes: resolvedDraft.fileInfo.size ?? undefined,
-                metadataTrust: 'verified_local', ggufMetadata: draftMetadata,
-                runtimeParams: { n_ctx: loadParams.contextSize, cache_type_k: speculativeDraftCacheTypeK,
-                  cache_type_v: speculativeDraftCacheTypeV },
-              }, totalMemoryBytes: resolvedTotalMemoryBytes });
-              speculativeDraftExtraMemoryBytes = draftFit.breakdown.kvCacheBytes + draftFit.breakdown.computeBytes
-                + draftFit.breakdown.overheadBytes + draftFit.breakdown.safetyMarginBytes;
-              speculativeDraftMarginBytes = draftFit.breakdown.safetyMarginBytes;
-              if (speculativeDraftExtraMemoryBytes <= 0) throw new Error('Draft allocation is unknown');
+            // A restore makes the f16 defaults explicit. Both paths need the same draft allocation.
+            const draftMetadata = await loadLlamaModelInfo(resolvedDraft.artifactPath);
+            const { headDimK } = resolveKvCacheHeadDims(draftMetadata);
+            if (speculativeDraftCacheTypeK !== 'f16' && speculativeDraftCacheTypeK !== 'f32'
+              && (headDimK === null || headDimK % 32 !== 0)) {
+              speculativeDraftCacheTypeK = 'f16';
             }
+            // Quantized draft V requires FA; this runtime does not expose a draft FA policy.
+            if (speculativeDraftCacheTypeV !== 'f16' && speculativeDraftCacheTypeV !== 'f32') speculativeDraftCacheTypeV = 'f16';
             speculativeDraftSizeBytes = typeof resolvedDraft.fileInfo.size === 'number'
               && Number.isFinite(resolvedDraft.fileInfo.size)
               && resolvedDraft.fileInfo.size > 0
               ? Math.round(resolvedDraft.fileInfo.size)
               : draftArtifact.sizeBytes;
+            const draftContext = typeof modelMaxContextTokens === 'number' && modelMaxContextTokens > 0
+              ? Math.min(loadParams.contextSize, modelMaxContextTokens)
+              : loadParams.contextSize;
+            draftProfile = {
+              modelSizeBytes: speculativeDraftSizeBytes,
+              verifiedFileSizeBytes: resolvedDraft.fileInfo.size ?? undefined,
+              metadataTrust: 'verified_local', ggufMetadata: draftMetadata,
+              runtimeParams: {
+                contextTokens: draftContext,
+                gpuLayers: draftGpuLayersFor(loadParams.backendPolicy === 'cpu' ? 0 : loadParams.gpuLayers ?? 0),
+                cacheTypeK: speculativeDraftCacheTypeK, cacheTypeV: speculativeDraftCacheTypeV,
+              },
+            };
+            const { breakdown } = estimateAccurateMemoryFit({ input: draftProfile, totalMemoryBytes: resolvedTotalMemoryBytes });
+            if (breakdown.weightsBytes <= 0 || breakdown.safetyMarginBytes <= 0) throw new Error('Draft allocation is unknown');
+            draftAdmissionBytes = estimateResidentBytes(breakdown) + breakdown.safetyMarginBytes;
+            speculativeDraftPath = resolvedDraft.artifactPath;
             speculativeDraftDownloadMarker = this.resolvePersistedCompanionDownloadMarker({
               modificationTime: resolvedDraft.fileInfo.modificationTime,
               integrity: draftArtifact.integrity,
@@ -7836,7 +7845,7 @@ class LLMEngineService {
       );
       const loadTimeProjectorSizeBytes = loadTimeProjectorMemory?.memoryFitSizeBytes;
       let loadTimeCompanionSizeBytes = (loadTimeProjectorSizeBytes ?? 0)
-        + (speculativeDecodingForLoad?.mode === 'draft_model' ? (speculativeDraftSizeBytes ?? 0) + speculativeDraftExtraMemoryBytes : 0);
+        + (speculativeDecodingForLoad?.mode === 'draft_model' ? draftAdmissionBytes : 0);
       const hasLoadTimeMmproj = loadTimeProjectorMemory !== null;
       const shouldDisableContextShiftForMultimodal = hasLoadTimeMmproj;
       const ggufMetadata = modelInfo !== null || cachedModel?.gguf
@@ -8894,8 +8903,7 @@ class LLMEngineService {
                         // llama.rn defaults separate draft models to -1 (all GPU layers).
                         // Keep the optional drafter inside the same backend/safe-load plan as
                         // the target model instead of allowing an implicit full offload.
-                        spec_draft_n_gpu_layers: Math.max(0, Math.min(Math.round(layers), advancedLoadParams.specDraftNGpuLayers === undefined
-                          || advancedLoadParams.specDraftNGpuLayers === -1 ? Math.round(layers) : advancedLoadParams.specDraftNGpuLayers)),
+                        spec_draft_n_gpu_layers: draftGpuLayersFor(layers),
                         // Explicit draft cache formats were checked against the draft metadata.
                         spec_draft_cache_type_k: speculativeDraftCacheTypeK,
                         spec_draft_cache_type_v: speculativeDraftCacheTypeV,
@@ -9825,17 +9833,24 @@ class LLMEngineService {
 
       if (calibrationKeyForLoad && predictedFitForLoad) {
         const draftActive = this.activeSpeculativeDecoding?.mode === 'draft_model';
-        const draftBytes = draftActive ? (speculativeDraftSizeBytes ?? 0) + speculativeDraftExtraMemoryBytes : 0;
+        const draftBytes = draftActive && draftProfile
+          ? estimateLoadedProfileBytes({
+              ...draftProfile,
+              runtimeParams: {
+                ...draftProfile.runtimeParams, contextTokens: finalContextSize, gpuLayers: draftGpuLayersFor(resolvedGpuLayers),
+              },
+            })
+          : 0;
         const { breakdown } = predictedFitForLoad;
-        const companions = (loadTimeProjectorSizeBytes ?? 0) + draftBytes;
+        const admittedCompanions = (loadTimeProjectorSizeBytes ?? 0) + (draftActive ? draftAdmissionBytes : 0);
         // Restoring the same allocation after speech or retrieval can select a different
         // calibration record. Drop the draft reserve before computing companion overhead.
         const bytesWithoutLora = resolvedInitProfile && resolvedPromptStateCachePolicy
-          && breakdown.multimodalBytes === companions
+          && breakdown.multimodalBytes === admittedCompanions && (!draftActive || draftBytes > 0)
           ? estimateLoadedProfileBytes({
               ...requestedEstimatorInput,
               runtimeParams: loadedRuntimeParams(resolvedInitProfile, resolvedGpuLayers, resolvedPromptStateCachePolicy.budgetMb),
-              multimodalSizeBytes: companions - (draftActive ? speculativeDraftMarginBytes : 0),
+              multimodalSizeBytes: (loadTimeProjectorSizeBytes ?? 0) + draftBytes,
               loraSizeBytes: 0,
             })
           : 0;
@@ -9882,9 +9897,7 @@ class LLMEngineService {
         noExtraBufts: resolvedInitProfile ? profileUsesNoExtraBufts(resolvedInitProfile) : advancedLoadParams.noExtraBufts,
         mtpEnabled: this.activeSpeculativeDecoding !== null,
         ...(this.activeSpeculativeDecoding?.mode === 'draft_model' ? {
-          specDraftNGpuLayers: Math.max(0, Math.min(resolvedInitGpuLayers ?? 0,
-            advancedLoadParams.specDraftNGpuLayers === undefined || advancedLoadParams.specDraftNGpuLayers === -1
-              ? resolvedInitGpuLayers ?? 0 : advancedLoadParams.specDraftNGpuLayers)),
+          specDraftNGpuLayers: draftGpuLayersFor(resolvedInitGpuLayers ?? 0),
           specDraftCacheTypeK: speculativeDraftCacheTypeK, specDraftCacheTypeV: speculativeDraftCacheTypeV,
         } : {}),
         flashAttention: this.initFlashAttnType ?? undefined,

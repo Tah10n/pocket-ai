@@ -7019,8 +7019,12 @@ describe('LLMEngineService', () => {
     expect(getFreshMemorySnapshot).toHaveBeenCalledWith(0, { afterInFlight: true });
   });
 
-  it('excludes the separate draft reserve before estimating companion overhead', async () => {
-    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
+  it.each([
+    ['implicit defaults', {}, 2048],
+    ['explicit f16', { specDraftCacheTypeK: 'f16' }, 2048],
+    ['reduced context', { specDraftCacheTypeV: 'f16' }, 8192],
+  ] as const)('estimates the same active draft across restores with %s, excluding its reserve', async (_, params, contextSize) => {
+    (registry.getModel as jest.Mock).mockReturnValue({ ...createDownloadedGemmaMtpModel(), maxContextTokens: 2048 });
     const ggufMetadata = {
       'general.architecture': 'llama',
       'general.type': 'model',
@@ -7032,11 +7036,14 @@ describe('LLMEngineService', () => {
     await llmEngineService.load('test/model', {
       forceReload: true,
       loadParamsOverride: {
-        backendPolicy: 'cpu', contextSize: 2048, kvCacheType: 'f16', specDraftCacheTypeK: 'f16',
+        backendPolicy: 'cpu', contextSize, kvCacheType: 'f16', ...params,
       },
     });
     expect(llamaRn.initLlama).toHaveBeenCalledWith(expect.objectContaining({
       model_draft: 'test-dir/models/gemma-mtp-draft.gguf',
+      n_ctx: 2048,
+      spec_draft_cache_type_k: 'f16',
+      spec_draft_cache_type_v: 'f16',
     }), expect.any(Function));
     // The fixture uses the same file size and attention dimensions for both contexts.
     const profile = {
@@ -7044,9 +7051,30 @@ describe('LLMEngineService', () => {
       runtimeParams: { contextTokens: 2048, gpuLayers: 0, cacheTypeK: 'f16', cacheTypeV: 'f16' },
     };
     const draft = estimateLoadedProfileBytes(profile);
-    expect(llmEngineService.getActiveModelUsage('test/model')?.estimatedRamBytes).toBe(
-      estimateLoadedProfileBytes({ ...profile, multimodalSizeBytes: draft }),
-    );
+    const expected = estimateLoadedProfileBytes({ ...profile, multimodalSizeBytes: draft });
+    const usage = () => llmEngineService.getActiveModelUsage('test/model');
+    const before = usage();
+    await llmEngineService.runWithAuxiliaryContext({
+      modelId: 'test/auxiliary', isCurrent: () => true,
+      initParams: { model: '/mock/auxiliary.gguf', embedding: true, n_ctx: 512, n_gpu_layers: 0 },
+    }, async () => { expect(usage()).toBeNull(); });
+    expect(usage()?.estimatedRamBytes).toBe(expected);
+    expect(before?.estimatedRamBytes).toBe(expected);
+  });
+
+  it('keeps the base model available when metadata for a default draft cannot be read', async () => {
+    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
+    (llamaRn.loadLlamaModelInfo as jest.Mock).mockImplementation(async (path: string) => {
+      if (path.endsWith('gemma-mtp-draft.gguf')) throw new Error('Unreadable draft');
+      return { 'general.architecture': 'llama' };
+    });
+    await llmEngineService.load('test/model', { forceReload: true });
+    expect(llamaRn.initLlama).toHaveBeenCalledTimes(1);
+    expect((llamaRn.initLlama as jest.Mock).mock.calls[0][0]).not.toHaveProperty('model_draft');
+    expect(llmEngineService.getState().diagnostics?.speculativeDecoding).toEqual(expect.objectContaining({
+      active: false, fallbackReason: 'draft_artifact_unavailable',
+    }));
+    expect(llmEngineService.getActiveModelUsage('test/model')?.estimatedRamBytes).toBeGreaterThan(0);
   });
 
   it('loads a Gemma MTP companion as model_draft and enables text speculative decoding', async () => {
@@ -7082,6 +7110,8 @@ describe('LLMEngineService', () => {
   it.each([
     ['CPU policy', { contextSize: 2048, backendPolicy: 'cpu', gpuLayers: null }, 0],
     ['reduced GPU profile', { contextSize: 2048, backendPolicy: 'gpu', gpuLayers: 4 }, 4],
+    ['draft limit', { contextSize: 2048, backendPolicy: 'gpu', gpuLayers: 4, specDraftNGpuLayers: 2 }, 2],
+    ['CPU draft', { contextSize: 2048, backendPolicy: 'gpu', gpuLayers: 4, specDraftNGpuLayers: 0 }, 0],
   ] as const)('pins Gemma MTP draft layers to the %s target profile', async (_label, loadParams, expectedLayers) => {
     (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
     (getModelLoadParametersForModel as jest.Mock).mockReturnValueOnce(loadParams);
@@ -7090,13 +7120,14 @@ describe('LLMEngineService', () => {
 
     expect(llamaRn.initLlama).toHaveBeenCalledWith(
       expect.objectContaining({
-        n_gpu_layers: expectedLayers,
+        n_gpu_layers: loadParams.gpuLayers ?? 0,
         spec_draft_n_gpu_layers: expectedLayers,
         spec_draft_cache_type_k: 'f16',
         spec_draft_cache_type_v: 'f16',
       }),
       expect.any(Function),
     );
+    expect(llmEngineService.getEffectiveLoadParameters()?.specDraftNGpuLayers).toBe(expectedLayers);
   });
 
   it('reloads an active base-only context when its Gemma MTP draft becomes installed', async () => {

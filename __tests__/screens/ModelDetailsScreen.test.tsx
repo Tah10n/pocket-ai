@@ -1,6 +1,7 @@
 import React from 'react';
-import { act, fireEvent, render } from '@testing-library/react-native';
-import { Alert, Linking } from 'react-native';
+import { act, fireEvent, render, within } from '@testing-library/react-native';
+import { Alert, Linking, StyleSheet } from 'react-native';
+import { Input } from '../../src/components/ui/input';
 import * as KeyboardBoundary from '../../src/components/ui/ModalKeyboardBoundary';
 import { ModelDetailsScreen } from '../../src/ui/screens/ModelDetailsScreen';
 import { useDownloadStore } from '../../src/store/downloadStore';
@@ -604,6 +605,11 @@ describe('ModelDetailsScreen', () => {
       for (const name of ['url', 'size', 'checksum']) {
         const id = `model-files-${name}-input`;
         const frame = screen.getByTestId(`${id}-frame`);
+        // Android measures the frame. Its decorative surface must cover the
+        // same bounds without intercepting touches intended for the field.
+        const outline = within(frame).UNSAFE_getByType(Input);
+        expect(StyleSheet.flatten(outline.props.style)).toMatchObject(StyleSheet.absoluteFill);
+        expect(outline.props.pointerEvents).toBe('none');
         expect(frame).toContainElement(screen.getByTestId(id));
         expect(screen.getByTestId(id)).toHaveStyle({ minHeight: 44 });
       }

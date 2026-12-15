@@ -60,6 +60,7 @@ const {
   clearFocusedTextInput,
   DEFAULT_CLEAR_TEXT_INPUT_MAX_DELETE_COUNT,
   dumpRetrievalUiHierarchy,
+  dumpStreamingUiHierarchy,
   dumpUiHierarchy,
   dismissTransientSurfaceWithBack,
   findCatalogRiskModelCard,
@@ -3104,6 +3105,7 @@ describe('android-scenarios UI hierarchy capture', () => {
   it.each([
     ['ordinary', dumpUiHierarchy, 5000],
     ['retrieval', dumpRetrievalUiHierarchy, 15000],
+    ['speech and document generation', dumpStreamingUiHierarchy, 15000],
   ])('uses the %s budget from the first dump and retries without an intermediate file', (_name, dump, budgetMs) => {
     const sleepSync = jest.fn();
     const spawnSync = jest.fn().mockReturnValueOnce(timeout).mockReturnValueOnce(success);

@@ -22,7 +22,7 @@ const {
   buildScenarios,
   createDocumentUiSnapshot,
   describeDocumentScenarioConsoleError,
-  dumpDocumentUiHierarchy,
+  dumpStreamingUiHierarchy,
   enterDocumentQaPickerDirectory,
   matchesPreparedDocumentTurn,
   parseUiSnapshot,
@@ -157,7 +157,7 @@ describe('document Android scenario packs', () => {
       .mockReturnValueOnce({ status: 1, stderr: 'java.lang.IllegalStateException: UiAutomation' })
       .mockReturnValueOnce({ status: 0, stdout: xml });
     const sleepSync = jest.fn();
-    expect(dumpDocumentUiHierarchy('adb', 'device-1', { spawnSync, sleepSync })).toBe(xml);
+    expect(dumpStreamingUiHierarchy('adb', 'device-1', { spawnSync, sleepSync })).toBe(xml);
     expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([
       ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'],
       ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'],
@@ -172,7 +172,7 @@ describe('document Android scenario packs', () => {
     { error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }), stdout: '<hierarchy></hierarchy>' },
   ])('does not turn an unavailable document snapshot into a negative assertion %#', failure => {
     const spawnSync = jest.fn(() => failure);
-    expect(() => dumpDocumentUiHierarchy('adb', 'device-1', { spawnSync, sleepSync: jest.fn() }))
+    expect(() => dumpStreamingUiHierarchy('adb', 'device-1', { spawnSync, sleepSync: jest.fn() }))
       .toThrow(/Failed to dump Android UI hierarchy/);
     expect(spawnSync).toHaveBeenCalledTimes(2);
   });

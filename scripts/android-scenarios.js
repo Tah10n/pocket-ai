@@ -6337,7 +6337,9 @@ async function runTtsPlaybackAcceptanceScenario(ctx) {
     if (result.error || result.status !== 0 || !digest) throw new Error('Could not verify the retained private clip identity.');
     return digest;
   };
-  const rawSnapshot = () => readTtsPublicSnapshot(createUiSnapshot(adbPath, ctx.serial));
+  const rawSnapshot = () => readTtsPublicSnapshot(createUiSnapshot(adbPath, ctx.serial, {
+    dumpUiHierarchy: dumpStreamingUiHierarchy,
+  }));
   const readSnapshot = createTtsPublicSnapshotReader({ readSnapshot: rawSnapshot,
     bringControlsIntoView: () => scrollTtsPublicControlsIntoView(ctx) });
   const tap = point => runChecked(adbPath, ['-s', ctx.serial, 'shell', 'input', 'tap', `${point.x}`, `${point.y}`], { stdio: 'ignore' });
@@ -6471,7 +6473,9 @@ async function runTtsPublicControlsAndColdRestart(ctx) {
   await waitForResourceId(adbPath, ctx.serial, 'tts-preview-sheet', { timeoutMs: 30000, visibleOnly: true });
   await tapVisibleResource(ctx, 'tts-synthesize', { timeoutMs: 30000 });
   const readSnapshot = createTtsPublicSnapshotReader({
-    readSnapshot: () => readTtsPublicSnapshot(createUiSnapshot(adbPath, ctx.serial)),
+    readSnapshot: () => readTtsPublicSnapshot(createUiSnapshot(adbPath, ctx.serial, {
+      dumpUiHierarchy: dumpStreamingUiHierarchy,
+    })),
     bringControlsIntoView: () => scrollTtsPublicControlsIntoView(ctx),
   });
   const publicControls = await runTtsPublicControls({
@@ -9673,17 +9677,17 @@ function dumpRetrievalUiHierarchy(adbPath, serial, options = {}) {
   return dumpUiHierarchy(adbPath, serial, { ...options, retrievalPoll: true });
 }
 
-function dumpDocumentUiHierarchy(adbPath, serial, options = {}) {
-  // During streaming the device can still own UiAutomation after a short
+function dumpStreamingUiHierarchy(adbPath, serial, options = {}) {
+  // During synthesis or streaming the device can still own UiAutomation after a short
   // host-side timeout. Let its idle wait finish before starting a new dump.
   return dumpUiHierarchy(adbPath, serial, {
-    ...options, documentProbe: true, retrievalPoll: false, maxAttempts: 2,
+    ...options, streamingProbe: true, retrievalPoll: false, maxAttempts: 2,
   });
 }
 
 function createDocumentUiSnapshot(adbPath, serial, options = {}) {
   const snapshot = createUiSnapshot(adbPath, serial, {
-    ...options, dumpUiHierarchy: options.dumpUiHierarchy ?? dumpDocumentUiHierarchy,
+    ...options, dumpUiHierarchy: options.dumpUiHierarchy ?? dumpStreamingUiHierarchy,
   });
   if (!snapshot.nodes.some((node) => node.packageName === appPackageName && hasPositiveBounds(node.bounds))) {
     throw new Error("Document QA could not observe the app.");
@@ -9700,7 +9704,7 @@ function dumpUiHierarchy(adbPath, serial, options = {}) {
   let timeouts = 0;
   // Use the full probe budget from the start. Killing the first local ADB client
   // while ranking is busy can leave the device-side dump competing with retries.
-  const commandTimeoutMs = options.documentProbe || options.retrievalPoll
+  const commandTimeoutMs = options.streamingProbe || options.retrievalPoll
     ? ADB_COMMAND_TIMEOUT_MS : UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -12166,7 +12170,7 @@ module.exports = {
   clearFocusedTextInput,
   CLEAR_TEXT_INPUT_FALLBACK_TOTAL_TIMEOUT_MS,
   DEFAULT_CLEAR_TEXT_INPUT_MAX_DELETE_COUNT,
-  dumpDocumentUiHierarchy,
+  dumpStreamingUiHierarchy,
   dumpRetrievalUiHierarchy,
   matchesPreparedDocumentTurn,
   dumpUiHierarchy,

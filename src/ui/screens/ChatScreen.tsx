@@ -46,6 +46,7 @@ import { ChatActionBar, type ChatActionPanel } from '@/components/ui/ChatActionB
 import { ScrollView } from '@/components/ui/scroll-view';
 import { ChatHeader } from '@/components/ui/ChatHeader';
 import { ChatStatusBanner } from '@/components/ui/ChatStatusBanner';
+import { StoppedReplyNotice } from '@/components/ui/StoppedReplyNotice';
 import { ChatMessageBubble } from '@/components/ui/ChatMessageBubble';
 import { TtsPreviewSheet, getTtsQaPlaybackMarker } from '@/components/ui/TtsPreviewSheet';
 import { AudioRecordingSheet } from '@/components/ui/AudioRecordingSheet';
@@ -1522,11 +1523,7 @@ const ChatScreenContent = () => {
         if (isModelInitializing || isPendingModelSelectionForCurrentThread) return t('chat.inputStarting');
         return undefined;
     })();
-    const statusLabel = activeThread?.status === 'stopped'
-        ? t('chat.statusStopped')
-        : activeThread?.status === 'error'
-            ? t('chat.statusError')
-            : undefined;
+    const statusLabel = activeThread?.status === 'error' ? t('chat.statusError') : undefined;
     const statusTone = activeThread?.status === 'error'
             ? 'warning'
             : 'neutral';
@@ -1782,6 +1779,12 @@ const ChatScreenContent = () => {
     const displayMessages = messages;
     const hasMessages = displayMessages.length > 0;
     const lastMessage = messages[messages.length - 1];
+    const lastStoppedTurn = activeThread?.status === 'stopped'
+        ? messages.findLast(message => message.kind !== 'model_switch')
+        : undefined;
+    const stoppedReplyId = lastStoppedTurn?.role === 'assistant' && lastStoppedTurn.state === 'stopped'
+        ? lastStoppedTurn.id
+        : undefined;
     const lastMessageSignature = lastMessage
         ? `${lastMessage.id}:${lastMessage.state}:${lastMessage.content.length}:${lastMessage.tokensPerSec ?? -1}:${messageListRevision}`
         : `empty:${messageListRevision}`;
@@ -3663,6 +3666,7 @@ const ChatScreenContent = () => {
                 toolRun={msg.toolRun}
                 isStreaming={msg.state === 'streaming'}
                 messageState={msg.state}
+                isCurrentStop={msg.id === stoppedReplyId}
                 tokensPerSec={settings.showAdvancedInferenceControls ? msg.tokensPerSec : undefined}
                 inferenceMetrics={settings.showAdvancedInferenceControls ? msg.inferenceMetrics : undefined}
                 canDelete={msg.state !== 'streaming' && !isGenerationBusy}
@@ -3691,6 +3695,7 @@ const ChatScreenContent = () => {
         openSpeechPreview,
         settings.showAdvancedInferenceControls,
         speechCleanupPending,
+        stoppedReplyId,
     ]);
 
     const canConfigureSearch = () => {
@@ -3903,15 +3908,9 @@ const ChatScreenContent = () => {
                         </Box>
                     ) : null}
 
-                    {activeThread?.status === 'stopped' ? (
-                        <Box className="mb-3">
-                            <ChatStatusBanner
-                                testID="chat-stopped-banner"
-                                title={t('chat.statusStopped')}
-                                description={t('chat.generationStopped')}
-                                tone="info"
-                                iconName="pause-circle-outline"
-                            />
+                    {activeThread?.status === 'stopped' && !stoppedReplyId ? (
+                        <Box className="mb-2 px-1">
+                            <StoppedReplyNotice current />
                         </Box>
                     ) : null}
 

@@ -668,6 +668,36 @@ describe('ChatMessageBubble', () => {
     expect(view.queryByTestId('streaming-cursor')).toBeNull();
   });
 
+  it.each(['', '  \n '])('replaces the waiting row with a hint when stopped before output (%p)', content => {
+    const view = render(<ChatMessageBubble id="cancelled" isUser={false} content={content}
+      messageState="stopped" isCurrentStop canDelete onDelete={jest.fn()} tokensPerSec={0}
+      inferenceMetrics={{ tokensPredicted: 0, tokensEvaluated: 32, timeToFirstTokenMs: 0,
+        mtp: { requested: true, attempted: false, fallbackUsed: false, draftTokens: 0, draftTokensAccepted: 0 } }}
+    />);
+    const bubble = within(view.getByTestId('message-bubble-shell-cancelled'));
+    expect(bubble.getByText('chat.generationStopped')).toBeTruthy();
+    expect(bubble.getByTestId('chat-stopped-banner').props.accessibilityLiveRegion).toBe('polite');
+    expect(bubble.queryByText('chat.statusStopped')).toBeNull();
+    for (const prefix of ['assistant-waiting', 'performance-label', 'mtp-telemetry', 'ttft-telemetry', 'copy-message']) {
+      expect(view.queryByTestId(prefix + '-cancelled')).toBeNull();
+    }
+    expect(view.getByTestId('delete-message-cancelled')).toBeTruthy();
+  });
+
+  it('keeps a single quiet stop label with the saved partial text when the conversation continues', () => {
+    const props = { id: 'part', isUser: false, content: 'Partial answer', messageState: 'stopped' as const };
+    const view = render(<ChatMessageBubble {...props} isCurrentStop />);
+    expect(view.getByTestId('chat-stopped-banner')).toBeTruthy();
+    expect(view.getByText('Partial answer')).toBeTruthy();
+    expect(view.queryByText('chat.generationStopped')).toBeNull();
+    view.rerender(<ChatMessageBubble {...props} />);
+    expect(view.queryByTestId('chat-stopped-banner')).toBeNull();
+    expect(view.getByText('chat.statusStopped').props.accessibilityLiveRegion).toBe('none');
+    expect(view.getByTestId('copy-message-part')).toBeTruthy();
+    view.rerender(<ChatMessageBubble {...props} messageState="complete" />);
+    expect(view.queryByText('chat.statusStopped')).toBeNull();
+  });
+
   it('treats leading blank lines as empty visible content while streaming', () => {
     const { getByTestId, queryByText } = render(
       <ChatMessageBubble id="assistant-blank-lines" isUser={false} content={'\n\n'} isStreaming />,

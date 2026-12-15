@@ -5913,7 +5913,6 @@ function buildBranchRegenerationScenarios() {
       async (ctx) => {
         requireBranchFixtureState(state, 11);
         await ensureBranchThreadOpen(ctx, state.threadId);
-        await assertTargetAttachmentVisible(ctx, state.targets.image, "image");
         const completed = await completeBranchRegeneration(ctx, state.targets.image);
         const topology = completed.topology;
         assertTargetAttachment(topology, state.targets.image, "image");
@@ -5941,7 +5940,6 @@ function buildBranchRegenerationScenarios() {
       async (ctx) => {
         requireBranchFixtureState(state, 12);
         await ensureBranchThreadOpen(ctx, state.threadId);
-        await assertTargetAttachmentVisible(ctx, state.targets.document, "document");
         const completed = await completeBranchRegeneration(ctx, state.targets.document);
         const topology = completed.topology;
         assertTargetAttachment(topology, state.targets.document, "document");
@@ -5984,7 +5982,6 @@ function buildBranchRegenerationScenarios() {
           );
         }
         await ensureBranchThreadOpen(ctx, state.threadId);
-        await assertTargetAttachmentVisible(ctx, state.targets.audio, "audio");
         const completed = await completeBranchRegeneration(ctx, state.targets.audio);
         const topology = completed.topology;
         assertTargetAttachment(topology, state.targets.audio, "audio");
@@ -7647,9 +7644,21 @@ function assertAuthoritativeThoughtClear({
   };
 }
 
-async function completeBranchRegeneration(ctx, target) {
-  const beforeTopology = await scanConversationTopology(ctx);
+async function prepareBranchRegeneration(ctx, target, options = {}) {
+  // Scan from the latest turn. Locating an old attachment can scroll its reply
+  // below the viewport, and the history scan only reads towards older turns.
+  const scan = options.scan || scanConversationTopology;
+  const beforeTopology = await scan(ctx);
   const baseline = createBranchRegenerationBaseline(beforeTopology, target.userId);
+  if (target.attachmentKind) {
+    const verifyVisible = options.verifyVisible || assertTargetAttachmentVisible;
+    await verifyVisible(ctx, target, target.attachmentKind);
+  }
+  return { beforeTopology, baseline };
+}
+
+async function completeBranchRegeneration(ctx, target) {
+  const { beforeTopology, baseline } = await prepareBranchRegeneration(ctx, target);
   await startBranchRegeneration(ctx, target);
   await waitForRegenerationModeToClose(ctx, {
     timeoutMs: BRANCH_GENERATION_TIMEOUT_MS,
@@ -12200,6 +12209,7 @@ module.exports = {
   createDocumentUiSnapshot,
   createUiSnapshot,
   createBranchRegenerationBaseline,
+  prepareBranchRegeneration,
   captureAndroidScreenshot,
   captureSettledScenarioScreenshot,
   getScenarioOutcomeScreenshotPath,

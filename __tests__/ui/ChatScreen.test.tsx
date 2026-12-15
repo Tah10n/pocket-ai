@@ -520,10 +520,10 @@ jest.mock('../../src/components/ui/ChatMessageBubble', () => {
   const { Pressable, Text, View } = require('react-native');
 
   return {
-    ChatMessageBubble: ({ id, content, canDelete, canRegenerate, onRegenerate, onDelete, canSpeak, onSpeak }: any) =>
+    ChatMessageBubble: ({ id, content, canDelete, canRegenerate, onRegenerate, onDelete, canSpeak, onSpeak, isCurrentStop }: any) =>
       mockReact.createElement(
         View,
-        null,
+        { testID: isCurrentStop ? `current-stop-${id}` : undefined },
         mockReact.createElement(Text, null, content),
         canSpeak && onSpeak
           ? mockReact.createElement(Pressable, { testID: `speak-message-${id}`, onPress: () => onSpeak(id) })
@@ -1946,7 +1946,7 @@ describe('ChatScreen', () => {
     expect(mockEffectiveLoadParams?.loraAdapters).toEqual([adapter]);
   });
 
-  it('exposes a stable stopped-thread banner for relaunch verification', () => {
+  it('keeps the retry hint when a stopped thread has no corresponding assistant row', () => {
     const current = useChatStore.getState();
     useChatStore.setState({
       threads: {
@@ -1958,9 +1958,33 @@ describe('ChatScreen', () => {
       },
     });
 
-    const { getByTestId } = render(React.createElement(ChatScreen));
+    const { getByTestId, getByText } = render(React.createElement(ChatScreen));
 
     expect(getByTestId('chat-stopped-banner')).toBeTruthy();
+    expect(getByText('chat.generationStopped')).toBeTruthy();
+    expect(lastChatHeaderProps.statusLabel).toBeUndefined();
+  });
+
+  it('marks only the stopped reply even if a model switch follows it', () => {
+    const thread = useChatStore.getState().threads['thread-1'];
+    useChatStore.setState({
+      threads: {
+        'thread-1': {
+          ...thread,
+          status: 'stopped',
+          messages: [
+            thread.messages[0],
+            { ...thread.messages[1], state: 'stopped' },
+            { id: 'switch', role: 'system', kind: 'model_switch', content: '', state: 'complete', createdAt: 3,
+              switchFromModelId: 'author/model-q4', switchToModelId: 'author/model-q8' },
+          ],
+        },
+      },
+    });
+    const view = render(React.createElement(ChatScreen));
+    expect(view.getByTestId('current-stop-message-2')).toBeTruthy();
+    expect(view.queryByTestId('chat-stopped-banner')).toBeNull();
+    expect(lastChatHeaderProps.statusLabel).toBeUndefined();
   });
 
   it('exposes a stable history-start anchor when Android QA evidence is enabled', () => {

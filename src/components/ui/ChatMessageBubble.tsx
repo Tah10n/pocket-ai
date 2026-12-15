@@ -18,6 +18,7 @@ import { Surface } from '../../design-system/materials/Surface';
 import { useTheme } from '../../providers/ThemeProvider';
 import { StreamingCursor } from './StreamingCursor';
 import { ReplyActivity } from './ReplyActivity';
+import { StoppedReplyNotice } from './StoppedReplyNotice';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ThinkingPulse } from './ThinkingPulse';
 import { getAssistantPresentation } from '../../utils/chatPresentation';
@@ -39,6 +40,7 @@ export interface ChatMessageBubbleProps {
   errorMessage?: string;
   isStreaming?: boolean;
   messageState?: ChatMessageState;
+  isCurrentStop?: boolean;
   tokensPerSec?: number;
   inferenceMetrics?: InferenceCompletionTelemetry;
   structuredOutput?: ChatMessage['structuredOutput'];
@@ -152,6 +154,7 @@ function areChatMessageBubblePropsEqual(prev: ChatMessageBubbleProps, next: Chat
     && prev.errorMessage === next.errorMessage
     && prev.isStreaming === next.isStreaming
     && prev.messageState === next.messageState
+    && prev.isCurrentStop === next.isCurrentStop
     && prev.tokensPerSec === next.tokensPerSec
     && prev.inferenceMetrics === next.inferenceMetrics
     && prev.structuredOutput === next.structuredOutput
@@ -205,6 +208,7 @@ const ChatMessageBubbleComponent = ({
   errorMessage,
   isStreaming,
   messageState,
+  isCurrentStop = false,
   tokensPerSec,
   inferenceMetrics,
   structuredOutput,
@@ -251,9 +255,11 @@ const ChatMessageBubbleComponent = ({
     ? sanitizedExplicitAssistantContent
     : assistantPresentation?.finalContent ?? content;
   const awaitingAnswer = isAssistantStreaming && !/\S/.test(finalContent);
+  const stopped = !isUser && assistantMessageState === 'stopped';
+  const stoppedBeforeOutput = stopped && !hasThought && !/\S/.test(finalContent);
   const shouldAnimateThought = awaitingAnswer && hasThought && !errorMessage;
   const displayedTokensPerSecond = getDisplayGenerationSpeed(inferenceMetrics, tokensPerSec);
-  const showPerformanceLabel = !isUser && displayedTokensPerSecond !== undefined;
+  const showPerformanceLabel = !isUser && !stoppedBeforeOutput && displayedTokensPerSecond !== undefined;
   const mtpTelemetryLabel = (() => {
     const mtp = inferenceMetrics?.mtp;
     if (!mtp) {
@@ -292,7 +298,7 @@ const ChatMessageBubbleComponent = ({
       percent: acceptancePercent,
     });
   })();
-  const showInferenceTelemetry = !isUser && (
+  const showInferenceTelemetry = !isUser && !stoppedBeforeOutput && (
     mtpTelemetryLabel !== null
     || typeof inferenceMetrics?.timeToFirstTokenMs === 'number'
   );
@@ -605,7 +611,7 @@ const ChatMessageBubbleComponent = ({
             </>
           ) : shouldShowStreamingPlaceholder ? (
             <ReplyActivity testID={`assistant-waiting-${id}`} label={t('chat.preparingReply')} startedAt={createdAt} />
-          ) : isJsonOutput ? (
+          ) : stoppedBeforeOutput ? null : isJsonOutput ? (
             <Box className="gap-2" testID={`assistant-message-content-${id}`}>
               <Text testID={`structured-output-status-${id}`} accessibilityRole="text"
                 colorRole={jsonStatus === 'invalid' ? 'danger' : jsonStatus === 'valid' ? 'success' : 'secondary'}
@@ -638,6 +644,9 @@ const ChatMessageBubbleComponent = ({
             </Box>
           ) : null}
 
+          {stopped && !hasErrorMessage ? (
+            <StoppedReplyNotice current={isCurrentStop} hasOutput={!stoppedBeforeOutput || Boolean(toolRun)} />
+          ) : null}
           {hasErrorMessage ? (
             <Surface
               material={ERROR_CONTENT_MATERIAL}
@@ -669,7 +678,7 @@ const ChatMessageBubbleComponent = ({
               })}
             </ScreenBadge>
           ) : null}
-          {mtpTelemetryLabel ? (
+          {showInferenceTelemetry && mtpTelemetryLabel ? (
             <ScreenBadge
               testID={`mtp-telemetry-${id}`}
               size="micro"
@@ -678,7 +687,7 @@ const ChatMessageBubbleComponent = ({
               {mtpTelemetryLabel}
             </ScreenBadge>
           ) : null}
-          {typeof inferenceMetrics?.timeToFirstTokenMs === 'number' ? (
+          {showInferenceTelemetry && typeof inferenceMetrics?.timeToFirstTokenMs === 'number' ? (
             <ScreenBadge
               testID={`ttft-telemetry-${id}`}
               size="micro"

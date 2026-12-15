@@ -53,6 +53,7 @@ const {
   configureScenarioBuildEnvironment,
   createUiSnapshot,
   createBranchRegenerationBaseline,
+  prepareBranchRegeneration,
   activateClearedCatalogFilterOption,
   appPrivatePathExists,
   CLEAR_TEXT_INPUT_FALLBACK_TOTAL_TIMEOUT_MS,
@@ -5599,6 +5600,37 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
 
     expect(() => resolveReasoningAuthoritativeClearConfiguration(snapshot))
       .toThrow(/reasoning-effort-off is not visible/);
+  });
+
+  it.each(['image', 'document', 'audio'])('captures the full turn before scrolling to the %s', async attachmentKind => {
+    const ctx = {};
+    const target = { userId: 'question', attachmentKind, attachmentResourceIds: ['original'] };
+    const question = conversationToken('user', target.userId);
+    const reply = conversationToken('assistant', 'original-reply');
+    let atAttachment = false;
+    const scan = () => topologyFromOrder(atAttachment ? [question] : [question, reply]);
+    const verifyVisible = jest.fn(async () => { atAttachment = true; });
+    const result = await prepareBranchRegeneration(ctx, target, { scan, verifyVisible });
+    expect(verifyVisible).toHaveBeenCalledWith(ctx, target, attachmentKind);
+    expect(result.baseline.previousAssistantId).toBe(reply.id);
+    expect(result.beforeTopology.order).toEqual([question, reply]);
+    expect(scan().order).toEqual([question]);
+  });
+
+  it('rejects broken attachment adjacency and missing visible attachments before a retry', async () => {
+    const target = { userId: 'question', attachmentKind: 'image', attachmentResourceIds: ['original'] };
+    const question = conversationToken('user', target.userId);
+    const reply = conversationToken('assistant', 'original-reply');
+    const verifyVisible = jest.fn().mockRejectedValue(new Error('Missing attachment'));
+    for (const order of [[question], [question, conversationToken('model_switch', 'change'), reply]]) {
+      const scan = () => topologyFromOrder(order);
+      await expect(prepareBranchRegeneration({}, target, { scan, verifyVisible }))
+        .rejects.toThrow(/no directly adjacent assistant/);
+    }
+    expect(verifyVisible).not.toHaveBeenCalled();
+    const scan = () => topologyFromOrder([question, reply]);
+    await expect(prepareBranchRegeneration({}, target, { scan, verifyVisible }))
+      .rejects.toThrow('Missing attachment');
   });
 
   it('requires a new completed assistant directly adjacent to the target user', () => {

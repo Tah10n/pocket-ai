@@ -40,6 +40,25 @@ static std::vector<unsigned char> wav(unsigned rate, unsigned channels, unsigned
     return v;
 }
 static int failures = 0;
+static void check_stack_layout() {
+    // Whisper emits 1500 positions per chunk. UltraVox needs 188 rows of 1280 * 8.
+    for (int32_t n_embed : { 1280, 1024, 768, 80 }) {
+        for (int32_t stack_factor : { 8, 4, 3 }) {
+            for (int64_t positions : { 1, 7, 8, 9, 1499, 1500, 1504, 1505 }) {
+                const int64_t total_elements = positions * n_embed;
+                // AUDIO_STACK_LAYOUT
+                const int64_t rows = (positions + stack_factor - 1) / stack_factor;
+                if (stride != int64_t(n_embed) * stack_factor || pad < 0 || pad >= stride ||
+                    total_elements + pad != rows * stride || padded_len != rows * stride) {
+                    ++failures;
+                    std::cerr << "FAIL audio stack " << n_embed << " x " << stack_factor << " at " << positions << "\n";
+                    return;
+                }
+            }
+        }
+    }
+    std::cout << "PASS audio stack layout including UltraVox 1500 -> 188\n";
+}
 static void accepted(const char * name, const std::vector<unsigned char> & input, int rate, size_t expected, float expectedSignal = 1000.0f / 32768.0f) {
     try {
         std::vector<float> out;
@@ -64,6 +83,7 @@ static void rejected(const char * name, const std::vector<unsigned char> & input
     }
 }
 int main(int argc, char ** argv) {
+    check_stack_layout();
     const auto stereo = wav(48000, 2, 24 * 48000);
     accepted("48k-stereo-over-4MiB-to-16k", stereo, 16000, 24 * 16000, 2000.0f / 32768.0f);
     accepted("48k-stereo-same-rate", stereo, 48000, 24 * 48000, 2000.0f / 32768.0f);

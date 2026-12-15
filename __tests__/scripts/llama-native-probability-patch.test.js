@@ -187,6 +187,32 @@ describe('pinned llama.rn bridge and native runtime', () => {
       .toBe(original.slice(0, original.indexOf('static enum codec_status codec_dac_decode_tokens_graph(')));
   });
 
+  it('aligns stacked audio to whole tokens for arbitrary embedding widths, including UltraVox', () => {
+    patchLlamaBridge(root);
+    const mtmd = 'vendor/llama.cpp/tools/mtmd/';
+    const graph = read(mtmd + 'mtmd-graph.cpp');
+    const stack = graph.slice(graph.indexOf('mtmd_graph::build_stack('), graph.indexOf('mtmd_graph::build_suffix('));
+    expectInOrder(stack, 'int64_t(n_embed) * stack_factor', 'MTMD_ALIGN(total_elements, stride)',
+      'pad = padded_len - total_elements', 'ggml_pad(ctx0, cur, pad', 'padded_len / stride');
+    expect(stack).not.toContain('GGML_PAD');
+    expect(read(mtmd + 'mtmd-model.cpp')).toContain('MTMD_ALIGN(n_patches, proj_stack_factor)');
+    expect(read(mtmd + 'models/whisper-enc.cpp')).toContain('build_stack(cur, hparams.proj_stack_factor, n_embd)');
+  });
+
+  it('returns media shape errors before reading back an incompatible embedding tensor', () => {
+    patchLlamaBridge(root);
+    const sub = read('vendor/llama.cpp/tools/mtmd/mtmd-subcontext.cpp');
+    const encode = sub.slice(sub.indexOf('if (n_tokens_out != expected_n_tokens_out)'));
+    const copy = 'ggml_backend_tensor_get(embeddings, out_batch_embd.data()';
+    expectInOrder(encode, 'expected output %d tokens', 'return false;',
+      'out_batch_embd.size() != (size_t)ggml_nelements(embeddings)', 'return false;', copy);
+    expect(encode.slice(0, encode.indexOf(copy))).not.toContain('GGML_ABORT');
+    expectInOrder(read('vendor/llama.cpp/tools/mtmd/mtmd-helper.cpp'), 'ret = mtmd_encode_chunk(ctx, chunk);',
+      'if (ret != 0)', 'return ret;', 'mtmd_get_output_embd(ctx)');
+    expectInOrder(read('cpp/rn-mtmd.hpp'), 'mtmd_helper_eval_chunk_single(', 'if (res != 0)',
+      'mtmd_input_chunks_free(chunks);', 'throw std::runtime_error("Failed to evaluate chunks")');
+  });
+
   it('bounds actual input decoder allocations and rejects truncated/nonfinite PCM before bitmap publication', () => {
     patchLlamaBridge(root);
     const source = fs.readFileSync(path.join(root, 'node_modules/llama.rn/vendor/llama.cpp/tools/mtmd/mtmd-helper.cpp'), 'utf8');

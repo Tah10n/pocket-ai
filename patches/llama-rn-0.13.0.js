@@ -6,6 +6,9 @@ const path = require('node:path');
 
 const VERSION = '0.13.0';
 const BUILD_FILES = {
+  "vendor/llama.cpp/tools/mtmd/mtmd-impl.h": "1b50f1127d7572bdc5d5b760e3917eef2fbd9fd2c613619491b017e108dfea07",
+  "vendor/llama.cpp/tools/mtmd/mtmd-model.cpp": "64900bf0c6d31cf68bb7fd800db236c1df18e546b0c5b51a9be9367141c53320",
+  "vendor/llama.cpp/tools/mtmd/models/whisper-enc.cpp": "9f0558d970436d21cd5f212ab67bea23d759252abaffe657e4f3b84b44dcb57e",
   "vendor/llama.cpp/src/llama-sampler.cpp": "4ebee0f29e27d356433811f6724959d4d96b89d968f6e38faa3747972bab00d2",
   "android/src/main/CMakeLists.txt": "130696a69c382ccf95d19e2e248854b8a0ec16e780a32229d84066d41e6144f9",
   "android/build.gradle": "f7c74a65e4df9f7a920b40b747d540029247d58ff02b8e87a9694eba0ef738f2",
@@ -84,6 +87,31 @@ const SOURCE_PATCHES = [
         std::max(1, dac.hop_size),
         dac.sample_rate,
         params.n_threads);`],
+    ],
+  },
+  // Align stacked Whisper frames exactly as the projector counts them. UltraVox uses 1280 × 8.
+  {
+    source: "vendor/llama.cpp/tools/mtmd/mtmd-graph.cpp",
+    beforeSha256: "a2c2d5b5e2c8aea911cb942bd96d8edf2e9365c4163e685e4ab7cd2bf9b41762",
+    afterSha256: "35995147b8918eaa923596dbae5699f1fe15d8cdba73759abfae5231fe3c1354",
+    replacements: [
+      ["    int64_t stride = n_embed * stack_factor;", "    const int64_t stride = int64_t(n_embed) * stack_factor;"],
+      ["    int64_t padded_len = GGML_PAD(total_elements, stride);", `    // Match n_output_tokens for every embedding width, including non-power-of-two strides.
+    const int64_t padded_len = MTMD_ALIGN(total_elements, stride);`],
+    ],
+  },
+  // Reject a shape mismatch before copying. The encoder caller propagates false as a media error.
+  {
+    source: "vendor/llama.cpp/tools/mtmd/mtmd-subcontext.cpp",
+    beforeSha256: "f16398bc79718e6a68b53812dcf45cffdb29acc59a73bb3b7c5a54990b7ce61c",
+    afterSha256: "aca51453b5002e7c51ca67b733807706b8b3e5b87218bedbb6cd51b56ea648f0",
+    replacements: [
+      [`            LOG_ERR("%s: expected output %d tokens, got %d\\n", __func__, expected_n_tokens_out, n_tokens_out);
+            GGML_ABORT("Invalid number of output tokens");`, `            LOG_ERR("%s: expected output %d tokens, got %d\\n", __func__, expected_n_tokens_out, n_tokens_out);
+            return false;`],
+      [`                LOG_ERR("%s: output buffer has %zu elements but expected %zu\\n", __func__, out_batch_embd.size(), (size_t)ggml_nelements(embeddings));
+                GGML_ABORT("Output buffer size mismatch");`, `                LOG_ERR("%s: output buffer has %zu elements but expected %zu\\n", __func__, out_batch_embd.size(), (size_t)ggml_nelements(embeddings));
+                return false;`],
     ],
   },
   // Bound audio before allocation. Only allow video through the silent, locally prepared clip path.

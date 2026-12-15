@@ -1173,12 +1173,51 @@ void llama_rn_context_tts::collectGeneration() {`],
         LOG_ERR("%s: multimodal operation failed\\n", __func__);`],
     ],
   },
-  // Redact attachment prompts.
+  // Avoid single-core inheritance by the Android MTMD pool and redact attachment prompts.
   {
     source: "cpp/rn-mtmd.hpp",
     beforeSha256: "275758d15dd9ee57717f204ac8482e6fe0608d86dfc09adfa3a6e881640e3424",
-    afterSha256: "f9ffba3e58f25b0612b391ce913fdda214d549b48c7accdc4adfa167ab479c97",
+    afterSha256: "bed90df8e38f412325286776c0d4107fe8821cd25a8a44acb3c8dbb7abd8df2a",
     replacements: [
+      [`#include <functional>`, `#include <functional>
+#if defined(__ANDROID__)
+#include <sched.h>
+#endif`],
+      [`// MTMD context structure`, `#if defined(__ANDROID__)
+// ggml pins its caller to one core in strict mode. The persistent MTMD
+// pool inherits that mask when mtmd_init_from_file creates its workers.
+// Use only the context's selected cores and leave text decoding pinned.
+class mtmd_pool_affinity_scope {
+    cpu_set_t saved {};
+    bool restore = false;
+public:
+    explicit mtmd_pool_affinity_scope(const common_cpu_params & cpu) {
+        if (!cpu.strict_cpu || !cpu.mask_valid || cpu.n_threads < 2) return;
+        cpu_set_t requested;
+        CPU_ZERO(&requested);
+        for (int i = 0; i < GGML_MAX_N_THREADS && i < CPU_SETSIZE; ++i) {
+            if (cpu.cpumask[i]) CPU_SET(i, &requested);
+        }
+        if (CPU_COUNT(&requested) < 2 || sched_getaffinity(0, sizeof(saved), &saved) != 0
+            || CPU_COUNT(&saved) != 1) return;
+        restore = sched_setaffinity(0, sizeof(requested), &requested) == 0;
+    }
+    ~mtmd_pool_affinity_scope() {
+        if (restore) sched_setaffinity(0, sizeof(saved), &saved);
+    }
+    mtmd_pool_affinity_scope(const mtmd_pool_affinity_scope &) = delete;
+    mtmd_pool_affinity_scope & operator=(const mtmd_pool_affinity_scope &) = delete;
+};
+#endif
+
+// MTMD context structure`],
+      [`    auto mtmd_ctx = mtmd_init_from_file(mmproj_path.c_str(), model, mtmd_params);`, `    mtmd_context * mtmd_ctx = nullptr;
+    {
+#if defined(__ANDROID__)
+        mtmd_pool_affinity_scope pool_affinity(params.cpuparams);
+#endif
+        mtmd_ctx = mtmd_init_from_file(mmproj_path.c_str(), model, mtmd_params);
+    }`],
       ["    LOG_INFO(\"[DEBUG] Processing message with role=user, content=%s\", full_prompt.c_str());", "    LOG_INFO(\"[DEBUG] Processing message with role=user\");"],
       ["    LOG_INFO(\"[DEBUG] Processing %zu media with prompt: %s\", media_paths.size(), prompt.c_str());", "    LOG_INFO(\"[DEBUG] Processing %zu media\", media_paths.size());"],
       [`        LOG_INFO("[DEBUG] Loading media: %s",

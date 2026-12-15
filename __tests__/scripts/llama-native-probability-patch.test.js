@@ -187,6 +187,28 @@ describe('pinned llama.rn bridge and native runtime', () => {
       .toBe(original.slice(0, original.indexOf('static enum codec_status codec_dac_decode_tokens_graph(')));
   });
 
+  it('gives persistent Android media workers the selected cores without unpinning text decoding', () => {
+    patchLlamaBridge(root);
+    const wrapper = read('cpp/rn-mtmd.hpp');
+    const guard = wrapper.slice(wrapper.indexOf('class mtmd_pool_affinity_scope'), wrapper.indexOf('// MTMD context structure'));
+    expectInOrder(guard,
+      '!cpu.strict_cpu || !cpu.mask_valid || cpu.n_threads < 2',
+      'i < GGML_MAX_N_THREADS && i < CPU_SETSIZE', 'if (cpu.cpumask[i]) CPU_SET(i, &requested);',
+      'CPU_COUNT(&requested) < 2', 'sched_getaffinity(0, sizeof(saved), &saved) != 0', 'CPU_COUNT(&saved) != 1',
+      'restore = sched_setaffinity(0, sizeof(requested), &requested) == 0;',
+      '~mtmd_pool_affinity_scope()', 'if (restore) sched_setaffinity(0, sizeof(saved), &saved);', '#endif');
+    expect(wrapper).toContain([
+      '    {',
+      '#if defined(__ANDROID__)',
+      '        mtmd_pool_affinity_scope pool_affinity(params.cpuparams);',
+      '#endif',
+      '        mtmd_ctx = mtmd_init_from_file(mmproj_path.c_str(), model, mtmd_params);',
+      '    }',
+      '    if (mtmd_ctx == nullptr) {',
+    ].join('\n'));
+    expect(wrapper.match(/mtmd_pool_affinity_scope pool_affinity/g)).toHaveLength(1);
+  });
+
   it('aligns stacked audio to whole tokens for arbitrary embedding widths, including UltraVox', () => {
     patchLlamaBridge(root);
     const mtmd = 'vendor/llama.cpp/tools/mtmd/';

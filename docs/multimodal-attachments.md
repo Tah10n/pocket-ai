@@ -117,6 +117,15 @@ awaits native finalization before a file becomes available. Attach creates an or
 audio draft; sending remains an explicit action and requires the active model/projector's confirmed
 audio capability. The flow never selects or loads another chat model.
 
+For a valid audio draft, the attachment menu explains why another audio file or recording
+cannot be added. An audio-only model explains unavailable image support in that menu.
+Problems with selected files stay visible next to the draft.
+
+For stacked audio encoders, the graph pads to a whole number of rows even when the row width
+is not a power of two. A token count or output size mismatch stops encoding before the copy.
+Run `node scripts/check-audio-input-decoder.js` with a C++17 compiler to check the installed
+decoder and stack layout, then verify an audio reply on a device with a compatible projector.
+
 The one local preparation module checks actual container bytes, decodes supported PCM WAV,
 AAC/M4A or MP3, downmixes at most two channels and resamples bounded frames into real mono
 PCM16 WAV. It streams work off the UI thread. A renamed compressed file is decoded according

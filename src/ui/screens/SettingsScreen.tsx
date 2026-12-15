@@ -333,6 +333,7 @@ const SettingsScreenContent = () => {
     const modelUsage = isEngineReady && engineState.activeModelId
         ? llmEngineService.getActiveModelUsage(engineState.activeModelId)
         : null;
+    const modelRamBytes = modelUsage?.ramIncreaseBytes ?? modelUsage?.estimatedRamBytes;
     // Keep the loaded file visible until storage has measured this model.
     // A snapshot from a previous load must not add the wrong companion files.
     const storedModel = modelUsage?.fileBytes && appStorageMetrics?.activeModelId === engineState.activeModelId
@@ -424,11 +425,11 @@ const SettingsScreenContent = () => {
                                             <Text colorRole="primary" className="text-base font-semibold  ">
                                                 {t('settings.memoryTitle')}
                                             </Text>
-                                            {modelUsage?.ramIncreaseBytes ? (
+                                            {modelUsage ? (
                                                 <ResourceValue
                                                     testID="settings-model-memory"
-                                                    label={t('settings.modelMemoryIncrease')}
-                                                    value={`≈ ${formatSystemCapacity(modelUsage.ramIncreaseBytes)}`}
+                                                    label={t(modelUsage.ramIncreaseBytes ? 'settings.modelMemoryIncrease' : 'settings.modelMemoryEstimate')}
+                                                    value={modelRamBytes ? `≈ ${formatSystemCapacity(modelRamBytes)}` : '—'}
                                                 />
                                             ) : (
                                                 <Text colorRole="tertiary" className="mt-1 text-sm leading-5">

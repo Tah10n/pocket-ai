@@ -76,6 +76,12 @@ Pocket AI displays storage, memory, and model sizes using decimal units (base-10
 
 Use `DECIMAL_GIGABYTE` from [`src/utils/modelSize.ts`](../src/utils/modelSize.ts) for UI-facing conversions, and keep labels consistent (`GB`, not `GiB`).
 
+Keep **Memory and storage** first in Settings. Opening or reselecting this tab should make
+the active model's figures visible without scrolling. Show the increase in app memory during
+loading separately from total app memory and the size of downloaded files. After a model
+switch, memory can decrease. If there is no measured increase, label the estimate for the
+active configuration clearly and show a dash when no matching estimate is available.
+
 ## NativeWind and interop notes
 
 - Shared primitives should support the project's NativeWind interop expectations.

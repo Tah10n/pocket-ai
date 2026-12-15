@@ -667,7 +667,7 @@
       "failed": "Vision support could not start. Text chat is still available.",
       "noModel": "Load a vision model to attach images.",
       "editingMessage": "Image attachments are disabled while editing an earlier message.",
-      "unsupported": "Vision chat is not supported by this runtime."
+      "unsupported": "Images are unavailable with this model."
     },
     "sendErrorTitle": "Cannot send message",
     "stop": "Stop",
@@ -1044,6 +1044,7 @@
     "resources": "Memory and storage",
     "memoryTitle": "Memory (RAM)",
     "modelMemoryIncrease": "Increase on model load",
+    "modelMemoryEstimate": "Estimated model RAM",
     "activeModelFile": "Active model file",
     "activeModelFiles": "Active model files",
     "memoryDescription": "Available memory includes cache that Android can free up.",

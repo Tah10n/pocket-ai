@@ -621,11 +621,15 @@ describe('ChatInputBar', () => {
     expect(view.queryByText(/draft-doc|audio-1/)).toBeNull();
   });
 
-  it('explains the one-audio limit for both import and recording', () => {
+  it('explains the one-audio limit on import and recording without cluttering a valid audio draft', () => {
     const record = jest.fn();
     const view = render(<ChatInputBar onSendMessage={jest.fn()} onAttachAudio={jest.fn()} onRecordAudio={record}
+      onAttachImages={jest.fn()} imageAttachmentsDisabledReason="chat.visionReadiness.unsupported"
       audioAttachmentsSupported audioAttachmentsEnabled mediaAttachmentDrafts={[copiedAudioDraft()]} />);
+    expect(view.queryByText('chat.visionReadiness.unsupported')).toBeNull();
+    expect(view.queryByText('chat.attachments.audioLimitReached')).toBeNull();
     fireEvent.press(view.getByTestId('chat-attach-menu-button'));
+    expect(view.getAllByText('chat.attachments.audioLimitReached').length).toBeGreaterThan(0);
     for (const id of ['chat-attach-audio-button', 'chat-record-audio-button']) {
       expect(view.getByTestId(id).props.accessibilityState.disabled).toBe(true);
       expect(view.getByTestId(id).props.accessibilityHint).toBe('chat.attachments.audioLimitReached');
@@ -1106,20 +1110,23 @@ describe('ChatInputBar', () => {
     }
   });
 
-  it('defers no-model image advice until the attachment menu opens', () => {
+  it.each([
+    'chat.visionReadiness.noModel',
+    'chat.visionReadiness.unsupported',
+  ])('defers %s advice until the attachment menu opens', (reason) => {
     const screen = render(
       <ChatInputBar
         onSendMessage={jest.fn()}
         onAttachImages={jest.fn()}
         imageAttachmentsEnabled={false}
-        imageAttachmentsDisabledReason="chat.visionReadiness.noModel"
+        imageAttachmentsDisabledReason={reason}
       />,
     );
-    expect(screen.queryByText('chat.visionReadiness.noModel')).toBeNull();
+    expect(screen.queryByText(reason)).toBeNull();
     fireEvent.press(screen.getByTestId('chat-attach-menu-button'));
     expect(screen.getByLabelText('chat.attachments.attachImageAccessibilityLabel').props.accessibilityHint)
-      .toBe('chat.visionReadiness.noModel');
-    expect(screen.getAllByText('chat.visionReadiness.noModel').length).toBeGreaterThan(0);
+      .toBe(reason);
+    expect(screen.getAllByText(reason).length).toBeGreaterThan(0);
   });
 
   it('keeps attachment controls disabled with every non-ready readiness explanation', () => {
@@ -1187,14 +1194,17 @@ describe('ChatInputBar', () => {
       .toBe(readinessKey);
   });
 
-  it('keeps the vision startup warning visible for a selected image', () => {
+  it.each([
+    'chat.visionReadiness.initializing',
+    'chat.visionReadiness.unsupported',
+  ])('keeps the %s warning visible for a selected image', (reason) => {
     const screen = render(
       <ChatInputBar onSendMessage={jest.fn()} onAttachImages={jest.fn()}
         attachmentDrafts={[{ id: 'selected', pickerUri: 'file:///a.jpg', previewUri: 'file:///a.jpg', copyStatus: 'copied' }]}
-        imageAttachmentsEnabled={false} imageAttachmentsDisabledReason="chat.visionReadiness.initializing" />,
+        imageAttachmentsEnabled={false} imageAttachmentsDisabledReason={reason} />,
     );
     expect(screen.getByTestId('chat-image-attachment-readiness-text').props.children)
-      .toBe('chat.visionReadiness.initializing');
+      .toBe(reason);
   });
 
   it.each([

@@ -1991,6 +1991,10 @@ describe('LLMEngineService', () => {
     await llmEngineService.load('test/model');
 
     expect(llmEngineService.getState().status).toBe(EngineStatus.READY);
+    // With no RSS samples the planned projector must not count as loaded.
+    expect(llmEngineService.getActiveModelUsage('test/model')).toEqual({
+      ramIncreaseBytes: null, estimatedRamBytes: null, fileBytes: 1024,
+    });
     expect(registry.updateModel).toHaveBeenCalledWith(expect.objectContaining({
       multimodalReadiness: expect.objectContaining({
         status: 'failed',
@@ -1999,6 +2003,14 @@ describe('LLMEngineService', () => {
         requestedSupport: ['vision'],
       }),
     }));
+  });
+
+  it('uses the planned estimate without RSS readings when the matching projector is active', async () => {
+    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedVisionModel());
+    await llmEngineService.load('test/model');
+    const usage = llmEngineService.getActiveModelUsage('test/model');
+    expect(usage?.ramIncreaseBytes).toBeNull();
+    expect(usage?.estimatedRamBytes).toBeGreaterThan(0);
   });
 
   it('sanitizes multimodal runtime failure reasons before persistence', async () => {
@@ -10346,11 +10358,15 @@ describe('LLMEngineService', () => {
 
     await expect(llmEngineService.load('test/old-model', { forceReload: true })).resolves.toBeUndefined();
     expect(llmEngineService.getActiveModelUsage('test/old-model')).toEqual({
-      ramIncreaseBytes: 2_000_000_000, fileBytes: oldModelSizeBytes,
+      ramIncreaseBytes: 2_000_000_000, estimatedRamBytes: null, fileBytes: oldModelSizeBytes,
     });
     expect(llmEngineService.getActiveModelUsage('test/new-model')).toBeNull();
     await expect(llmEngineService.load('test/new-model')).resolves.toBeUndefined();
     expect(llmEngineService.getActiveModelUsage('test/old-model')).toBeNull();
+    const nextUsage = llmEngineService.getActiveModelUsage('test/new-model');
+    expect(nextUsage?.fileBytes).toBe(newModelSizeBytes);
+    expect(nextUsage?.ramIncreaseBytes).toBeNull();
+    expect(nextUsage?.estimatedRamBytes).toBeGreaterThan(0);
 
     expect(llamaRn.releaseAllLlama).toHaveBeenCalledTimes(1);
     expect(llamaRn.initLlama).toHaveBeenLastCalledWith(

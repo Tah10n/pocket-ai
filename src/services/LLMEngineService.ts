@@ -337,6 +337,8 @@ type CompletionStopWordsResolution = {
 type CalibrationSession = {
   modelId: string;
   calibrationKey: string;
+  predictedProjectorId: string | null;
+  activeDraftMemoryBytes: number;
   predictedFit: MemoryFitResult | null;
   observedRawBudgetBytes: number | null;
   beforeLoadSnapshot: SystemMemorySnapshot | null;
@@ -6012,12 +6014,24 @@ class LLMEngineService {
   public getActiveModelUsage(modelId: string) {
     if (!modelId || this.state.activeModelId !== modelId || this.state.status !== EngineStatus.READY
       || !this.context || this.isUnloading || this.autotuneReserved || this.auxiliaryOperation) return null;
-    const session = this.activeCalibrationSession ?? this.speculativeMemorySession;
+    const calibration = this.activeCalibrationSession;
+    const session = calibration ?? this.speculativeMemorySession;
     // Mapped weights may first become resident on the first decode.
     const ramIncreaseBytes = session?.modelId === modelId
       ? getModelLoadRamIncrease(session.beforeLoadSnapshot, session.afterModelInitSnapshot, session.afterFirstTokenSnapshot)
       : null;
-    return { ramIncreaseBytes, fileBytes: this.loadedArtifactIdentity?.sizeBytes ?? null };
+    // RSS can decrease when replacing a larger model. Keep the estimate for this
+    // load profile distinct from a measured increase and exclude the safety margin.
+    // The plan may still include an optional projector or draft that failed
+    // to initialize. Its memory is not part of the active text-only context.
+    const projector = this.activeMultimodalContext;
+    const estimatedRamBytes = ramIncreaseBytes === null && calibration?.modelId === modelId
+      && calibration.predictedProjectorId === (projector?.projectorId ?? null)
+      && calibration.predictedFit?.breakdown.multimodalBytes ===
+        (projector?.projectorSizeBytes ?? 0) + calibration.activeDraftMemoryBytes
+      ? this.resolvePredictedLoadResidentBytes(calibration.predictedFit)
+      : null;
+    return { ramIncreaseBytes, estimatedRamBytes, fileBytes: this.loadedArtifactIdentity?.sizeBytes ?? null };
   }
 
   /**
@@ -9783,6 +9797,9 @@ class LLMEngineService {
         this.activeCalibrationSession = {
           modelId,
           calibrationKey: calibrationKeyForLoad,
+          predictedProjectorId: loadTimeProjectorMemory?.projectorId ?? null,
+          activeDraftMemoryBytes: this.activeSpeculativeDecoding?.mode === 'draft_model'
+            ? (speculativeDraftSizeBytes ?? 0) + speculativeDraftExtraMemoryBytes : 0,
           predictedFit: predictedFitForLoad,
           observedRawBudgetBytes,
           beforeLoadSnapshot: systemMemorySnapshot,

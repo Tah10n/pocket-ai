@@ -562,10 +562,11 @@ export const ChatInputBar = ({
             return t('chat.attachments.limitReached', { count: MAX_CHAT_IMAGE_ATTACHMENTS });
         }
 
+        const explainInMenu = imageAttachmentsDisabledReason === 'chat.visionReadiness.noModel'
+            || imageAttachmentsDisabledReason === 'chat.visionReadiness.unsupported';
         if (
             imageAttachmentDisabledReasonText
-            && (imageAttachmentsDisabledReason !== 'chat.visionReadiness.noModel'
-                || isAttachmentMenuVisible || attachmentDrafts.length > 0)
+            && (!explainInMenu || isAttachmentMenuVisible || attachmentDrafts.length > 0)
             && imageAttachmentsDisabledReason !== 'chat.visionReadiness.ready'
             && imageAttachmentsDisabledReason !== 'chat.visionReadiness.textOnly'
             && (attachmentDrafts.length > 0 || imageAttachmentsDisabledReason !== 'chat.visionReadiness.initializing')
@@ -611,15 +612,15 @@ export const ChatInputBar = ({
             return t('chat.attachments.audioCopyFailed');
         }
 
-        if (audioAttachmentLimitReached) {
-            return t('chat.attachments.audioLimitReached', { count: MAX_CHAT_ATTACHMENTS_BY_KIND.audio });
-        }
-
         return null;
     })();
     const audioAttachmentHelperText = (() => {
         if (audioAttachmentIssueText) {
             return audioAttachmentIssueText;
+        }
+
+        if (audioAttachmentLimitReached) {
+            return t('chat.attachments.audioLimitReached', { count: MAX_CHAT_ATTACHMENTS_BY_KIND.audio });
         }
 
         if (audioAttachmentsSupported && !audioAttachmentsEnabled && audioAttachmentsDisabledReason) {

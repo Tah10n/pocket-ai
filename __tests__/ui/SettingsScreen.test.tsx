@@ -382,12 +382,29 @@ describe('SettingsScreen', () => {
     expect(remove).toHaveBeenCalledTimes(1);
   });
 
+  it('labels a calculated footprint separately when switching to a smaller model leaves no measurable increase', async () => {
+    mockEngineState = { activeModelId: 'author/small' };
+    mockEngineIsReady = true;
+    (llmEngineService.getActiveModelUsage as jest.Mock).mockReturnValue({
+      ramIncreaseBytes: null, estimatedRamBytes: 337_000_000, fileBytes: 150_000_000,
+    });
+    const view = await renderScreen();
+    expect(view.getByTestId('settings-model-memory')).toBeTruthy();
+    expect(view.getByText('settings.modelMemoryEstimate')).toBeTruthy();
+    expect(view.getByText('≈ 337 MB')).toBeTruthy();
+    expect(view.queryByText('settings.modelMemoryIncrease')).toBeNull();
+    expect(view.getByText('2.0 GB')).toBeTruthy();
+    expect(view.getByText('150 MB')).toBeTruthy();
+  });
+
   it('keeps live app RAM visible when no comparable model measurements exist', async () => {
     mockEngineState = { activeModelId: 'author/model' };
     mockEngineIsReady = true;
     (llmEngineService.getActiveModelUsage as jest.Mock).mockReturnValue({ ramIncreaseBytes: null, fileBytes: 200_000_000 });
     const view = await renderScreen();
     expect(view.queryByText('settings.modelMemoryIncrease')).toBeNull();
+    expect(view.getByText('settings.modelMemoryEstimate')).toBeTruthy();
+    expect(view.getByTestId('settings-model-memory')).toHaveTextContent(/—$/u);
     expect(view.getByText('2.0 GB')).toBeTruthy();
     expect(view.getByText('200 MB')).toBeTruthy();
     expect(view.queryByText('0 MB')).toBeNull();
@@ -398,6 +415,7 @@ describe('SettingsScreen', () => {
     mockEngineIsReady = false;
     const view = await renderScreen();
     expect(view.queryByText('settings.modelMemoryIncrease')).toBeNull();
+    expect(view.queryByTestId('settings-model-memory')).toBeNull();
     expect(view.queryByText('settings.activeModelFile')).toBeNull();
     expect(llmEngineService.getActiveModelUsage).not.toHaveBeenCalled();
   });

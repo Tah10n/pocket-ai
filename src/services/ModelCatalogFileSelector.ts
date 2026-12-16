@@ -15,7 +15,7 @@ import {
   isMtpGgufFileName,
 } from '../utils/modelSpeculativeDecoding';
 import { normalizeSha256Digest } from '../utils/sha256';
-import { hasNonStandaloneGgufSelection, isSplitGgufFileName } from '../utils/ggufSelection';
+import { hasNonStandaloneGgufSelection, isSplitGgufFileName, isUnsupportedMtpDraft } from '../utils/ggufSelection';
 
 export { isProjectorFileName } from '../utils/modelProjectors';
 
@@ -425,15 +425,15 @@ export function isMtpDraftCompanionEntry<T extends HuggingFaceSibling | HuggingF
   entries: readonly T[],
 ): boolean {
   const fileName = getFileName(entry).trim();
-  if (!fileName.toLowerCase().endsWith('.gguf') || isSplitGgufFileName(fileName)) {
+  if (!fileName.toLowerCase().endsWith('.gguf')) {
     return false;
   }
-  if (isMtpDraftCompanionFileName(fileName)) {
-    return true;
-  }
-  if (!isMtpGgufFileName(fileName)) {
+  const explicitDraft = isMtpDraftCompanionFileName(fileName);
+  if (!explicitDraft && !isMtpGgufFileName(fileName)) {
     return false;
   }
+  if (isUnsupportedMtpDraft({ remoteFileName: fileName })) return false;
+  if (explicitDraft) return true;
 
   const nonMtpMainSizes = entries.flatMap((candidate) => {
     const candidateFileName = getFileName(candidate);

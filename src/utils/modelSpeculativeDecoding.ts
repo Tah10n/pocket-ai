@@ -4,6 +4,7 @@ import type {
   ModelSpeculativeDecodingConfig,
 } from '../types/models';
 import { resolveActiveModelVariant } from './activeModelVariant';
+import { isUnsupportedMtpDraft } from './ggufSelection';
 
 const MTP_SIGNAL_PATTERNS = [
   /(?:^|[^a-z0-9])mtp(?:$|[^a-z0-9])/iu,
@@ -211,6 +212,9 @@ export function resolveEffectiveSpeculativeDecoding(
     ? activeVariant.speculativeDecoding
     : model.speculativeDecoding;
   if (explicitConfig) {
+    if (explicitConfig.mode === 'draft_model' && model.artifacts?.some(artifact => (
+      artifact.kind === 'speculative_draft' && artifact.id === explicitConfig.draftArtifactId && isUnsupportedMtpDraft(artifact)
+    ))) return undefined;
     return explicitConfig;
   }
 
@@ -219,7 +223,9 @@ export function resolveEffectiveSpeculativeDecoding(
   // is already an explicit capability signal, so reconstruct the derived config
   // instead of hiding a companion that the runtime can load. Do not guess when
   // corrupt or future metadata contains more than one unassociated draft.
-  const draftArtifacts = model.artifacts?.filter((artifact) => artifact.kind === 'speculative_draft') ?? [];
+  const draftArtifacts = model.artifacts?.filter(artifact => (
+    artifact.kind === 'speculative_draft' && !isUnsupportedMtpDraft(artifact)
+  )) ?? [];
   if (draftArtifacts.length !== 1) {
     return undefined;
   }

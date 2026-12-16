@@ -131,6 +131,9 @@ export const SearchHeader: React.FC<SearchHeaderProps> = ({
               style={styles.transparentInlineInput}
               accessibilityLabel={searchPlaceholder}
               placeholder={searchPlaceholder}
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
               value={searchQuery}
               onChangeText={onSearchChange}
               leadingAccessory={<MaterialSymbols colorRole="tertiary" name="search" size="sm" className=" " />}

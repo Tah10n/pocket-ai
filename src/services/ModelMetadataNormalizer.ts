@@ -70,7 +70,7 @@ import {
   isSupportedGgufFileName,
 } from './ModelCatalogFileSelector';
 import {
-  hasSplitOrManagedGgufSelection, isSplitGgufDownloadUrl, isSplitGgufFileName, isSplitOrManagedGgufFileName,
+  hasSplitOrManagedGgufSelection, isSplitGgufDownloadUrl, isSplitGgufFileName, isSplitOrManagedGgufFileName, isUnsupportedMtpDraft,
 } from '../utils/ggufSelection';
 
 type PersistedModelMetadata = Partial<ModelMetadata> & {
@@ -785,7 +785,9 @@ export function normalizePersistedModelMetadata(
   const normalizedPersistedArtifacts = normalizePersistedModelArtifacts(
     (model as PersistedModelMetadata & { artifacts?: unknown }).artifacts,
   )?.filter(artifact => artifact.localPath || artifact.resumeData
-    || (!isSplitGgufFileName(artifact.remoteFileName) && !isSplitGgufDownloadUrl(artifact.downloadUrl)));
+    || (artifact.kind === 'speculative_draft'
+      ? !isUnsupportedMtpDraft(artifact)
+      : !isSplitGgufFileName(artifact.remoteFileName) && !isSplitGgufDownloadUrl(artifact.downloadUrl)));
   const normalizedAllProjectorCandidates = [
     ...(normalizedModelProjectorCandidates ?? []),
     ...(normalizedVariantsBeforeProjectorCanonicalization ?? []).flatMap((variant) => (
@@ -1145,7 +1147,7 @@ export function normalizePersistedModelMetadata(
   const isSpeculativeConfigBackedByArtifact = (
     config: NonNullable<ModelMetadata['speculativeDecoding']>,
   ): boolean => config.mode === 'embedded' || reconciledPersistedArtifacts?.some((artifact) => (
-    artifact.kind === 'speculative_draft' && artifact.id === config.draftArtifactId
+    artifact.kind === 'speculative_draft' && artifact.id === config.draftArtifactId && !isUnsupportedMtpDraft(artifact)
   )) === true;
   const variantsWithValidSpeculativeDecoding = variants?.map((variant) => {
     if (!variant.speculativeDecoding || isSpeculativeConfigBackedByArtifact(variant.speculativeDecoding)) {

@@ -100,6 +100,16 @@ jest.mock('../../../src/components/ui/MaterialSymbols', () => {
 });
 
 describe('SearchHeader', () => {
+  it.each(['all', 'downloaded'] as const)('preserves exact model identifiers in %s search', activeTab => {
+    const { getByTestId } = render(
+      <SearchHeader searchQuery="" activeTab={activeTab} onTabChange={jest.fn()} onSearchChange={jest.fn()} />,
+    );
+    const { autoCapitalize, autoCorrect, spellCheck } = getByTestId('models-search-input').props;
+    expect({ autoCapitalize, autoCorrect, spellCheck }).toEqual({
+      autoCapitalize: 'none', autoCorrect: false, spellCheck: false,
+    });
+  });
+
   it('labels the downloaded search as local, including for screen readers', () => {
     const { getByTestId } = render(
       <SearchHeader searchQuery="" activeTab="downloaded" onTabChange={jest.fn()} onSearchChange={jest.fn()} />,

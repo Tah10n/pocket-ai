@@ -2132,6 +2132,25 @@ describe('ModelCatalogCacheStore', () => {
     }
   });
 
+  it('does not republish a cached DFlash file as an MTP download', () => {
+    const id = 'team/flash-gguf';
+    const remoteFileName = 'MTP/dflash-Flash-Q8_0.gguf';
+    const model = buildModel({
+      id, hfRevision: 'main', resolvedFileName: 'Flash-Q4_K_M.gguf',
+      downloadUrl: buildHuggingFaceResolveUrl(id, 'Flash-Q4_K_M.gguf', 'main'),
+      artifacts: [{
+        id: 'stale', kind: 'speculative_draft', requiredFor: ['text'], hfRevision: 'main',
+        remoteFileName, downloadUrl: buildHuggingFaceResolveUrl(id, remoteFileName, 'main'),
+        sizeBytes: 431_124_544, localPath: 'old-draft.gguf', installState: 'installed',
+      }],
+      speculativeDecoding: { type: 'mtp', mode: 'draft_model', enabled: true, maxDraftTokens: 3, draftArtifactId: 'stale' },
+    });
+    for (const cached of roundTripAnonymousModel(model)) {
+      expect(cached.artifacts?.some(file => file.kind === 'speculative_draft')).toBeFalsy();
+      expect(cached.speculativeDecoding).toBeUndefined();
+    }
+  });
+
   it('keeps an explicit same-repository draft directory as remote anonymous MTP metadata', () => {
     const id = 'unsloth/gemma-4-12b-it-GGUF';
     const draftArtifactId = 'mtp-draft-gemma';

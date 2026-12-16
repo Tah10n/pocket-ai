@@ -1,5 +1,5 @@
 import { estimateFastMemoryFit } from '../memory/estimator';
-import { getAdapterGguf, hasNonStandaloneGgufSelection, isSplitGgufFileName } from '../utils/ggufSelection';
+import { getAdapterGguf, hasNonStandaloneGgufSelection, isSplitGgufFileName, isUnsupportedMtpDraft } from '../utils/ggufSelection';
 import { filterModelRoleEvidenceForFile, getDecisionOnlyGguf, getModelFileIdentity, hasStaleModelGgufRoleEvidence, inferModelRoleEvidence, mergeModelRoleEvidence, withoutModelGgufRoleMetadata } from '../utils/modelRoles';
 import {
   LifecycleStatus,
@@ -1183,6 +1183,7 @@ export function buildModelMetadataFromPayload(
     ?? (canPreserveFallbackSpeculativeDecoding ? fallbackModel.artifacts?.find((artifact) => (
       artifact.kind === 'speculative_draft'
       && artifact.id === speculativeDecoding?.draftArtifactId
+      && !isUnsupportedMtpDraft(artifact)
     )) : undefined);
   const speculativeDraftSizeBytes = resolveMtpDraftSizeForConfig(
     speculativeDecoding,

@@ -9,6 +9,7 @@ import { normalizePersistedModelMetadata } from '../../src/services/ModelMetadat
 import { LifecycleStatus } from '../../src/types/models';
 import { getChatCatalogModel } from '../../src/utils/chatCatalog';
 import { isSplitGgufDownloadUrl, isSplitGgufFileName } from '../../src/utils/ggufSelection';
+import { buildDraftModelMtpConfig, getConfiguredMtpDraftArtifact, resolveEffectiveSpeculativeDecoding } from '../../src/utils/modelSpeculativeDecoding';
 
 const id = 'org/flash-gguf';
 const first = 'UD-IQ4_XS/Flash-UD-IQ4_XS-00001-of-00004.gguf';
@@ -98,6 +99,115 @@ describe('numbered GGUF split files', () => {
       lifecycleStatus: LifecycleStatus.DOWNLOADED, downloadProgress: 1 });
     expect(local).toMatchObject({ localPath: 'downloaded.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED, size: stale.size });
     expect(getChatCatalogModel(local)).toBeUndefined();
+  });
+});
+
+describe('auxiliary GGUF files in chat repositories', () => {
+  const matrix = { rfilename: 'imatrix-swiftfn-v1mix.gguf', size: 580_038_816 };
+  const cached = {
+    ...stale, resolvedFileName: matrix.rfilename, activeVariantId: matrix.rfilename,
+    size: matrix.size, downloadUrl: 'https://cdn.example/aux%2Fimatrix%2Dswiftfn-v1mix.gguf?download=1',
+  };
+
+  it('never substitutes a calibration matrix for split weights, even with a projector and chat tags', () => {
+    const siblings = [...split, matrix, companions[1]];
+    const payload = { id, siblings, tags: ['gguf', 'imatrix', 'conversational'], pipeline_tag: 'image-text-to-text' };
+    expect(transformHFResponse([payload], null, null)).toEqual([]);
+    expect(transformHFResponse([{ ...payload, gated: true, gguf: { total: matrix.size } }], null, null)).toEqual([]);
+    expect(buildCatalogModelVariants(siblings)).toEqual([]);
+    expect(selectTreeEntryForModel(cached, siblings)).toBeUndefined();
+    expect(buildModelMetadataFromPayload(payload, null, null, cached)).toMatchObject({
+      size: null, fitsInRam: null, resolvedFileName: undefined, requiresTreeProbe: true, allowUnknownSizeDownload: false,
+    });
+  });
+
+  it('removes a stale fit claim but keeps the original local file available in storage', () => {
+    for (const record of [cached, { ...cached, resolvedFileName: undefined, activeVariantId: undefined }]) {
+      const model = normalizePersistedModelMetadata(record);
+      expect(model).toMatchObject({ size: null, fitsInRam: null, allowUnknownSizeDownload: false });
+      expect(getChatCatalogModel(model)).toBeUndefined();
+    }
+    const local = normalizePersistedModelMetadata({ ...cached, localPath: 'owned.gguf',
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, downloadProgress: 1 });
+    expect(local).toMatchObject({ localPath: 'owned.gguf', size: matrix.size, lifecycleStatus: LifecycleStatus.DOWNLOADED });
+    expect(getChatCatalogModel(local)).toBeUndefined();
+  });
+
+  it('does not pair a DFlash draft or calibration file with a model as a native MTP draft', () => {
+    const mtp = { rfilename: 'MTP/mtp-Flash-Q4_K.gguf', size: 1_250_000_000 };
+    const files = [
+      { rfilename: 'MTP/dflash-Flash-Q8_0.gguf', size: 431_124_544 },
+      { rfilename: 'MTP/imatrix-mtp.gguf', size: 129_900_000 },
+      mtp, { rfilename: complete, size: 3_000_000_000 },
+    ];
+    expect(getMtpDraftCompanionEntries(files)).toEqual([mtp]);
+    expect(buildCatalogModelVariants(files).map(v => v.fileName)).toEqual([complete]);
+  });
+
+  it.each(['MTP/dflash-Flash-Q8_0.gguf', 'MTP/imatrix-mtp.gguf'])(
+    'ignores a previously auto-selected %s on restart and same-revision refresh', remoteFileName => {
+      const payload = { id, sha: 'version-a', siblings: [
+        { rfilename: complete, size: 3_000_000_000 }, { rfilename: remoteFileName, size: 420_000_000 },
+      ] };
+      const [model] = transformHFResponse([payload], null, null);
+      const artifact = {
+        id: 'old-draft', kind: 'speculative_draft' as const, requiredFor: ['text' as const],
+        remoteFileName, downloadUrl: 'https://cdn.example/' + encodeURIComponent(remoteFileName),
+        installState: 'remote' as const, sizeBytes: 420_000_000,
+      };
+      const config = buildDraftModelMtpConfig(artifact);
+      const previous = { ...model, artifacts: [artifact], speculativeDecoding: config,
+        variants: model.variants?.map(variant => ({ ...variant, speculativeDecoding: config })) };
+      const refreshed = buildModelMetadataFromPayload(payload, { totalMemoryBytes: 12_000_000_000 }, null, {
+        ...previous, artifacts: [{ ...artifact, sizeBytes: 17_000_000_000 }],
+      });
+      expect(refreshed.fitsInRam).toBe(true);
+      expect(refreshed.memoryFitDecision).toBe(refreshed.variants?.[0].ramFit);
+      expect(resolveEffectiveSpeculativeDecoding(previous)).toBeUndefined();
+      expect(resolveEffectiveSpeculativeDecoding({ artifacts: [artifact] })).toBeUndefined();
+      expect(getConfiguredMtpDraftArtifact({ ...previous, artifacts: [{ ...artifact, remoteFileName: 'generic.gguf' }] })).toBeUndefined();
+      for (const current of [
+        normalizePersistedModelMetadata(previous),
+        buildModelMetadataFromPayload(payload, null, null, previous),
+      ]) {
+        expect(current.resolvedFileName).toBe(complete);
+        expect(current.artifacts?.some(file => file.kind === 'speculative_draft')).toBeFalsy();
+        expect(current.speculativeDecoding).toBeUndefined();
+        expect(current.variants?.[0].speculativeDecoding).toBeUndefined();
+        expect(resolveEffectiveSpeculativeDecoding(current)).toBeUndefined();
+      }
+      const installed = normalizePersistedModelMetadata({ ...previous, artifacts: [
+        { ...artifact, localPath: 'owned-draft.gguf', installState: 'installed' },
+      ] });
+      expect(installed.artifacts?.find(file => file.id === artifact.id)?.localPath).toBe('owned-draft.gguf');
+      expect(installed.speculativeDecoding).toBeUndefined();
+      expect(resolveEffectiveSpeculativeDecoding(installed)).toBeUndefined();
+    });
+
+  it.each([
+    'imatrix.gguf', 'imatrix_unsloth.gguf', 'aux/Model.IMATRIX.GGUF', 'folder\\imatrix-prev-0.gguf',
+    'vision/Flash-vocab.gguf', 'ggml-vocab-model.gguf', 'vision/Flash-Vision-Encoder.gguf',
+    'aux/Model-patch-all-5.gguf', 'Model-refusal-direction.gguf', 'Model-control-vector.gguf',
+    'dflash-Model-Q8_0.gguf', 'DFlash2/Flash-DFlash2-Q4_K_M.gguf', 'Flash-draft-Q4_0.gguf',
+  ])('skips %s in both the variant picker and tree lookup', rfilename => {
+    const aux = { rfilename, size: matrix.size };
+    const whole = { rfilename: complete, size: 3_000_000_000 };
+    expect(isEligibleGgufEntry(aux)).toBe(false);
+    expect(buildCatalogModelVariants([aux, whole]).map(v => v.fileName)).toEqual([complete]);
+    expect(selectTreeEntryForModel({ ...cached, resolvedFileName: rfilename }, [aux, whole])).toBe(whole);
+  });
+
+  it.each([
+    'Model-Q4_K_M-imatrix.gguf', 'Model-iMatrix-NVFP4-MTP.gguf', 'imatrix-Model-IQ3_XXS.gguf',
+    'Model-IQ2XXS-w2Q2K-chat-imatrix.gguf', 'Model-imatrix-Q4_0.gguf', 'imatrix/model.gguf',
+    'Imatrixed.gguf', 'Model-extended-vocab-Q4_K_M.gguf', 'Model-patched-Q5_K_M.gguf',
+  ])('retains full weights quantized with a matrix and unrelated filenames (%s)', rfilename => {
+    const whole = { rfilename, size: 3_000_000_000 };
+    const siblings = [matrix, whole];
+    const [model] = transformHFResponse([{ id, tags: ['gguf', 'imatrix'], siblings }], null, null);
+    expect(getChatCatalogModel(model)?.resolvedFileName).toBe(rfilename);
+    expect(model.variants?.map(variant => variant.fileName)).toEqual([rfilename]);
+    expect(selectTreeEntryForModel(cached, siblings)).toBe(whole);
   });
 });
 

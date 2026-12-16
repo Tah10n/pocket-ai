@@ -29,9 +29,12 @@ The **Chat models** catalog, its file picker and the chat switcher hide dedicate
 embedding, reranking, speech synthesis and transcription files. Audio chat
 models can still appear with their matching projectors. The catalog also excludes
 confirmed decision-only models, LoRA adapters with rank suffixes such as
-**LoRA-r2-F16**, and numbered parts of multi-file GGUFs. A single part cannot represent a
-complete model or its memory requirements. Previously downloaded parts can still
-be removed from storage. File-specific declarations can distinguish
+**LoRA-r2-F16**, and numbered parts of multi-file GGUFs. The file picker skips
+recognizable support files such as calibration matrices, vocabulary files,
+patches and DFlash drafts. A quantized model can still include **imatrix**
+in its name. Only standalone weights qualify for a chat download and a memory
+estimate. Previously downloaded files can still be removed from storage.
+File-specific declarations can distinguish
 chat variants inside a mixed repository. Older files without purpose metadata
 remain available for chat. **Settings → Chat features** groups **Document search**
 and **Read aloud**. Each has its own selection and downloads.

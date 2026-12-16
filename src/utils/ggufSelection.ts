@@ -1,5 +1,5 @@
-import type { ModelGgufMetadata } from '../types/models';
-import { isManagedCompanionFileName } from './modelProjectors';
+import type { ModelArtifactMetadata, ModelGgufMetadata } from '../types/models';
+import { isManagedCompanionFileName, isProjectorFileName } from './modelProjectors';
 
 // The downloader manages one file per artifact. A numbered llama.cpp split
 // cannot be loaded independently, even when its first part contains metadata.
@@ -26,6 +26,17 @@ function downloadPath(value: string | undefined): string | undefined {
 
 export function isSplitGgufDownloadUrl(value: string | undefined): boolean {
   return isSplitGgufFileName(downloadPath(value));
+}
+
+// A draft directory can contain projectors, calibration data or a different
+// draft architecture. Reject contradictory evidence even on older cached URLs.
+export function isUnsupportedMtpDraft(
+  artifact: Partial<Pick<ModelArtifactMetadata, 'remoteFileName' | 'downloadUrl'>>,
+): boolean {
+  return [artifact.remoteFileName, downloadPath(artifact.downloadUrl)].some(name => (
+    typeof name === 'string' && (isSplitGgufFileName(name) || isProjectorFileName(name)
+      || isManagedCompanionFileName(name, { allowDraft: true }))
+  ));
 }
 
 export function isSplitOrManagedGgufFileName(name: string | undefined): boolean {

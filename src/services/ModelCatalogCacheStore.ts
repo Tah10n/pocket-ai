@@ -12,7 +12,7 @@ import type {
   ModelInputCapabilitySnapshot,
   NativeInputModality,
 } from '../types/modelInputCapabilities';
-import { getAdapterGguf } from '../utils/ggufSelection';
+import { getAdapterGguf, isUnsupportedMtpDraft } from '../utils/ggufSelection';
 import { getDecisionOnlyGguf } from '../utils/modelRoles';
 import type { ProjectorArtifact, ProjectorMatchStatus, VisionCapabilitySource } from '../types/multimodal';
 import {
@@ -912,6 +912,7 @@ function sanitizeCatalogModelArtifacts(
       continue;
     }
     if (artifact.kind === 'speculative_draft') {
+      if (isUnsupportedMtpDraft(artifact)) continue;
       const artifactIdentity = resolveCatalogProjectorArtifactIdentity(artifact);
       const owningRepoId = normalizeHuggingFaceRepoId(model.id);
       const owningRevision = resolveHuggingFaceRevision(model.hfRevision);

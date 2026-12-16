@@ -1454,6 +1454,53 @@ function createScenarioContext(adbPath, serial) {
   };
 }
 
+function settingsViewport(snapshot) {
+  const route = resolveSelectedBottomTabDestination(snapshot, "bottom-tab-settings", "settings-screen-content");
+  const header = findResourceIdInSnapshot(snapshot, "settings-header", { visibleOnly: true });
+  const viewport = snapshot.viewportBounds;
+  if (!route || !header || !viewport
+    || findResourceIdInSnapshot(snapshot, THEME_STYLE_SHEET_RESOURCE_ID, { visibleOnly: true })) {
+    return null;
+  }
+  const content = route.destination.bounds;
+  const scroll = findResourceIdInSnapshot(snapshot, "settings-scroll", { visibleOnly: true })?.bounds ?? content;
+  return {
+    top: Math.max(content.top, scroll.top, viewport.top, header.bounds.bottom),
+    bottom: Math.min(content.bottom, scroll.bottom, route.tab.bounds.top,
+      viewport.bottom - resolveTapSafeBottomInsetPx(viewport)),
+    left: Math.max(content.left, scroll.left, viewport.left),
+    right: Math.min(content.right, scroll.right, viewport.right),
+  };
+}
+
+function resolveSettingsSwipe(snapshot, direction, maxDistancePx) {
+  const area = settingsViewport(snapshot);
+  if (!area) throw new Error("Settings swipe requires its selected tab, destination and header bounds.");
+  const { top, bottom, left, right } = area;
+  if (bottom - top < 320 || right - left < 80) {
+    throw new Error("Settings viewport cannot provide a safe swipe distance.");
+  }
+  const inset = Math.min(120, Math.floor((bottom - top) * 0.2));
+  const upper = top + inset;
+  const lower = bottom - inset;
+  const distance = Math.min(lower - upper, maxDistancePx);
+  // On a busy emulator a short input swipe can register as a tap. Keep both
+  // endpoints clear of actions, including the search and speech cards.
+  const actions = snapshot.nodes.filter((n) => n.clickable && n.enabled && hasPositiveBounds(n.bounds));
+  const margin = Math.max(4, Math.round((right - left) / 120));
+  const safe = (x, y) => !actions.some(({ bounds }) => x >= bounds.left - margin && x <= bounds.right + margin
+    && y >= bounds.top - margin && y <= bounds.bottom + margin);
+  for (let offset = 0; offset <= lower - upper - distance; offset += margin) {
+    const startY = direction === "up" ? lower - offset : upper + offset;
+    const endY = direction === "up" ? startY - distance : startY + distance;
+    for (const ratio of [0.5, 0.02, 0.98, 0.25, 0.75]) {
+      const x = Math.round(left + (right - left) * ratio);
+      if (safe(x, startY) && safe(x, endY)) return { startX: x, endX: x, startY, endY };
+    }
+  }
+  throw new Error("No safe Settings swipe outside clickable controls.");
+}
+
 function resolveScenarioVerticalSwipeGesture(snapshot, direction, options = {}) {
   if (direction !== "up" && direction !== "down") {
     throw new Error(`Unsupported scenario swipe direction "${direction}".`);
@@ -1472,28 +1519,7 @@ function resolveScenarioVerticalSwipeGesture(snapshot, direction, options = {}) 
   const settingsHeader = findResourceIdInSnapshot(snapshot, "settings-header", { visibleOnly: true });
   const settingsContent = findResourceIdInSnapshot(snapshot, "settings-screen-content", { visibleOnly: true });
   if (settingsHeader || settingsContent) {
-    const destination = resolveSelectedBottomTabDestination(snapshot, "bottom-tab-settings", "settings-screen-content");
-    if (!destination || !settingsHeader?.bounds || !snapshot.viewportBounds) {
-      throw new Error("Settings swipe requires its selected tab, destination and header bounds.");
-    }
-    const bounds = settingsContent.bounds;
-    const viewport = snapshot.viewportBounds;
-    const top = Math.max(bounds.top, viewport.top, settingsHeader.bounds.bottom);
-    const bottom = Math.min(bounds.bottom, destination.tab.bounds.top,
-      viewport.bottom - resolveTapSafeBottomInsetPx(viewport));
-    const left = Math.max(bounds.left, viewport.left);
-    const right = Math.min(bounds.right, viewport.right);
-    if (bottom - top < 320 || right - left < 80) {
-      throw new Error("Settings viewport cannot provide a safe swipe distance.");
-    }
-    const inset = Math.min(120, Math.floor((bottom - top) * 0.2));
-    const upper = top + inset;
-    const lower = bottom - inset;
-    const distance = Math.min(lower - upper, options.maxDistancePx ?? 480);
-    const x = Math.round((left + right) / 2);
-    return { startX: x, endX: x,
-      startY: direction === "up" ? lower : upper,
-      endY: direction === "up" ? lower - distance : upper + distance };
+    return resolveSettingsSwipe(snapshot, direction, options.maxDistancePx ?? 480);
   }
 
   const viewport = findResourceIdInSnapshot(snapshot, CHAT_LIST_VIEWPORT_RESOURCE_ID, {
@@ -2711,95 +2737,102 @@ async function waitForQaForegroundServiceStartOutcome(adbPath, serial) {
   return outcome;
 }
 
-function findSelectedResourceKey(snapshot, resourcesByKey, label) {
-  for (const [key, resourceId] of Object.entries(resourcesByKey)) {
-    const node = findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly: true });
-    if (node?.selected) {
-      return key;
-    }
-  }
-  throw new Error(`Could not resolve the selected ${label}.`);
+function findThemeAction(snapshot, resourceId, parentId, area) {
+  if (!area) return null;
+  const parent = findResourceIdInSnapshot(snapshot, parentId, { visibleOnly: true });
+  const node = findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly: true });
+  if (!parent || !node?.enabled || !node.clickable) return null;
+  // UIAutomator clips the reported bounds. A sliver can have a center outside
+  // the actual button even though the parent is visible.
+  const b = node.bounds;
+  const minSize = Math.ceil(Math.min(snapshot.viewportBounds.width, snapshot.viewportBounds.height) / 24);
+  return b.width >= minSize && b.height >= minSize && containsBounds(parent.bounds, b)
+    && b.top >= area.top && b.bottom <= area.bottom && b.left >= area.left && b.right <= area.right
+    ? node : null;
 }
 
-function findReadyThemeModeOption(snapshot, mode) {
-  const header = findResourceIdInSnapshot(snapshot, "settings-header", { visibleOnly: true });
-  const content = findResourceIdInSnapshot(snapshot, "settings-screen-content", { visibleOnly: true });
-  const top = Math.max(snapshot.viewportBounds.top, header?.bounds?.bottom ?? 0,
-    content?.bounds?.top ?? 0);
-  const bottom = Math.min(snapshot.viewportBounds.bottom - resolveTapSafeBottomInsetPx(snapshot.viewportBounds),
-    content?.bounds?.bottom ?? snapshot.viewportBounds.bottom);
-  for (const [key, resourceId] of Object.entries(THEME_MODE_RESOURCE_IDS)) {
-    if (mode && key !== mode) continue;
-    const node = findResourceIdClearOfOverlays(snapshot, resourceId);
-    if (node && (mode || node.selected) && node.bounds.top >= top && node.bounds.bottom <= bottom
-      && node.bounds.left >= snapshot.viewportBounds.left && node.bounds.right <= snapshot.viewportBounds.right) {
-      return { key, node };
-    }
+function findThemeOption(snapshot, ids, parentId, area, requested) {
+  for (const [key, id] of Object.entries(ids)) {
+    if (requested && requested !== key) continue;
+    const node = findThemeAction(snapshot, id, parentId, area);
+    if (node && (requested || node.selected)) return { key, node };
   }
   return null;
 }
 
-async function readSelectedThemeMode(ctx, options = {}) {
-  await (options.goToSettings ?? goToSettings)(ctx);
-  let selected;
-  await scrollToResourceId(ctx, THEME_MODE_CONTROL_RESOURCE_ID, {
-    ...options,
+function findReadyThemeModeOption(snapshot, mode) {
+  return findThemeOption(snapshot, THEME_MODE_RESOURCE_IDS, THEME_MODE_CONTROL_RESOURCE_ID,
+    settingsViewport(snapshot), mode);
+}
+
+function findThemeStyleControl(snapshot) {
+  return findThemeAction(snapshot, THEME_STYLE_CONTROL_RESOURCE_ID, THEME_STYLE_CONTAINER_RESOURCE_ID,
+    settingsViewport(snapshot));
+}
+
+async function revealThemeControl(ctx, parentId, findControl, options) {
+  const adbPath = options.adbPath ?? resolveAdbPath();
+  // Reopening the Settings tab scrolls to the top. Keep the current position
+  // when the previous theme step already left this screen visible.
+  const snapshot = (options.createSnapshot ?? createUiSnapshot)(adbPath, ctx.serial);
+  const onSettings = Boolean(settingsViewport(snapshot));
+  if (!onSettings) await (options.goToSettings ?? goToSettings)(ctx);
+  // At a retained position the mode can be just above the style picker.
+  const belowTarget = onSettings && (
+    (parentId === THEME_MODE_CONTROL_RESOURCE_ID
+      && findResourceIdInSnapshot(snapshot, THEME_STYLE_CONTAINER_RESOURCE_ID, { visibleOnly: true }))
+    || findAnyNodeInSnapshot(snapshot, LANGUAGE_ROW_LABELS, { visibleOnly: true })
+  );
+  let control;
+  await scrollToResourceId(ctx, parentId, {
+    adbPath,
+    createSnapshot: options.createSnapshot,
+    initialSnapshot: onSettings ? snapshot : null,
+    initialDirection: belowTarget ? "down" : "up",
     timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-    isReady: (snapshot) => {
-      selected = findReadyThemeModeOption(snapshot);
-      return Boolean(selected);
+    isReady: (current) => {
+      control = findControl(current);
+      return Boolean(control);
     },
   });
-  // Read the selection from the same settled snapshot that satisfied readiness.
+  return control;
+}
+
+async function readSelectedThemeMode(ctx, options = {}) {
+  const selected = await revealThemeControl(ctx, THEME_MODE_CONTROL_RESOURCE_ID, findReadyThemeModeOption, options);
   return selected.key;
 }
 
-async function selectThemeMode(ctx, mode) {
-  const resourceId = THEME_MODE_RESOURCE_IDS[mode];
-  if (!resourceId) {
-    throw new Error(`Unsupported theme mode ${mode}.`);
-  }
-  await goToSettings(ctx);
-  await scrollToResourceId(ctx, THEME_MODE_CONTROL_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-    isReady: (snapshot) => Boolean(findReadyThemeModeOption(snapshot, mode)),
-  });
-  await tapVisibleResource(ctx, resourceId, { timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS });
+async function waitForThemeTarget(ctx, findTarget, message, options) {
   const { match, snapshot } = await waitForSnapshotMatch(
-    resolveAdbPath(),
-    ctx.serial,
-    { timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS, pollIntervalMs: 250 },
-    (snapshot) => {
-      const candidate = findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly: true });
-      return candidate?.selected ? candidate : null;
-    }
+    options.adbPath ?? resolveAdbPath(), ctx.serial,
+    { timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS, pollIntervalMs: 250, createSnapshot: options.createSnapshot },
+    findTarget
   );
   if (!match) {
-    throw new Error(withUiSnapshotSummary(snapshot, `Theme mode ${mode} did not become selected.`));
+    const error = new Error(withUiSnapshotSummary(snapshot, message));
+    error.uiSnapshot = snapshot;
+    throw error;
   }
+  return match;
+}
+
+async function selectThemeMode(ctx, mode, options = {}) {
+  if (!THEME_MODE_RESOURCE_IDS[mode]) throw new Error(`Unsupported theme mode ${mode}.`);
+  const option = await revealThemeControl(ctx, THEME_MODE_CONTROL_RESOURCE_ID,
+    (snapshot) => findReadyThemeModeOption(snapshot, mode), options);
+  (options.tapBounds ?? tapBounds)(options.adbPath ?? resolveAdbPath(), ctx.serial, option.node.bounds);
+  await waitForThemeTarget(ctx, (snapshot) => findReadyThemeModeOption(snapshot, mode)?.node.selected,
+    `Theme mode ${mode} did not become selected.`, options);
 }
 
 async function openThemeStyleSheet(ctx, options = {}) {
-  const navigateToSettings = options.goToSettings ?? goToSettings;
-  const scrollToResource = options.scrollToResourceId ?? scrollToResourceId;
-  const tapResource = options.tapVisibleResource ?? tapVisibleResource;
-  const waitForResource = options.waitForResourceId ?? waitForResourceId;
-  const adbPath = options.adbPath ?? resolveAdbPath();
-
-  await navigateToSettings(ctx);
-  await scrollToResource(ctx, THEME_STYLE_CONTAINER_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-  });
-  await scrollToResource(ctx, THEME_STYLE_CONTROL_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-  });
-  await tapResource(ctx, THEME_STYLE_CONTROL_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-  });
-  await waitForResource(adbPath, ctx.serial, THEME_STYLE_SHEET_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-    visibleOnly: true,
-  });
+  const control = await revealThemeControl(ctx, THEME_STYLE_CONTAINER_RESOURCE_ID, findThemeStyleControl, options);
+  (options.tapBounds ?? tapBounds)(options.adbPath ?? resolveAdbPath(), ctx.serial, control.bounds);
+  return waitForThemeTarget(ctx,
+    (snapshot) => findThemeOption(snapshot, THEME_STYLE_RESOURCE_IDS, THEME_STYLE_SHEET_RESOURCE_ID,
+      snapshot.viewportBounds, options.themeStyle),
+    `Could not resolve the ${options.themeStyle ?? "selected"} theme style in the picker.`, options);
 }
 
 function findResourceIdClearOfOverlays(snapshot, resourceId) {
@@ -2845,7 +2878,7 @@ async function scrollToSettingsItem(ctx, description, findTarget, options) {
   const exhausted = new Set();
   let direction = options.initialDirection === "up" ? "up" : "down";
   let unchanged = 0;
-  let snapshot = createSnapshot(adbPath, ctx.serial);
+  let snapshot = options.initialSnapshot ?? createSnapshot(adbPath, ctx.serial);
   // Live memory and disk meters change width even at the top of the list.
   // Only movement along the scroll axis is evidence of vertical progress.
   const fingerprint = (value) => JSON.stringify(value.nodes
@@ -2853,24 +2886,21 @@ async function scrollToSettingsItem(ctx, description, findTarget, options) {
     .map((node) => [node.resourceId, node.className, node.bounds?.top, node.bounds?.bottom]));
 
   for (let attempt = 0; attempt <= maxSwipes; attempt += 1) {
-    const node = settingsNodeClearOfOverlays(snapshot, findTarget(snapshot, true));
-    const ready = node && (!options.isReady || options.isReady(snapshot));
-    if (ready) return node;
-    if (attempt === maxSwipes || Date.now() - startedAt >= timeoutMs) break;
-    if (!resolveSelectedBottomTabDestination(snapshot, "bottom-tab-settings", "settings-screen-content")) {
+    const area = settingsViewport(snapshot);
+    if (!area) {
       const error = new Error(withUiSnapshotSummary(snapshot, "Settings navigation was lost before scrolling."));
       error.uiSnapshot = snapshot;
       throw error;
     }
+    const node = settingsNodeClearOfOverlays(snapshot, findTarget(snapshot, true));
+    const ready = node && (!options.isReady || options.isReady(snapshot));
+    if (ready) return node;
+    if (attempt === maxSwipes || Date.now() - startedAt >= timeoutMs) break;
     const target = findTarget(snapshot, false);
-    const header = findResourceIdInSnapshot(snapshot, "settings-header", { visibleOnly: true });
     if (hasPositiveBounds(target?.bounds)) {
       // A clipped parent may be exposed without its selectable children. Reveal
       // it from the nearest edge instead of accepting the parent's tiny sliver.
-      const boundary = node && options.isReady
-        ? ((header?.bounds?.bottom ?? snapshot.viewportBounds.top)
-          + snapshot.viewportBounds.bottom - resolveTapSafeBottomInsetPx(snapshot.viewportBounds)) / 2
-        : (header?.bounds?.bottom ?? snapshot.viewportBounds.top);
+      const boundary = node && options.isReady ? (area.top + area.bottom) / 2 : area.top;
       direction = target.bounds.centerY <= boundary ? "down" : "up";
     }
     if (counts[direction] >= limits[direction]) exhausted.add(direction);
@@ -2895,12 +2925,7 @@ async function scrollToSettingsItem(ctx, description, findTarget, options) {
 }
 
 async function readSelectedThemeStyle(ctx) {
-  await openThemeStyleSheet(ctx);
-  const selected = findSelectedResourceKey(
-    createUiSnapshot(resolveAdbPath(), ctx.serial),
-    THEME_STYLE_RESOURCE_IDS,
-    "theme style"
-  );
+  const { key: selected } = await openThemeStyleSheet(ctx);
   await ctx.pressBack();
   await waitForNoResourceId(resolveAdbPath(), ctx.serial, THEME_STYLE_SHEET_RESOURCE_ID, {
     timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
@@ -2913,8 +2938,8 @@ async function selectThemeStyle(ctx, themeStyle) {
   if (!resourceId) {
     throw new Error(`Unsupported theme style ${themeStyle}.`);
   }
-  await openThemeStyleSheet(ctx);
-  await tapVisibleResource(ctx, resourceId, { timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS });
+  const option = await openThemeStyleSheet(ctx, { themeStyle });
+  tapBounds(resolveAdbPath(), ctx.serial, option.node.bounds);
   await waitForNoResourceId(resolveAdbPath(), ctx.serial, THEME_STYLE_SHEET_RESOURCE_ID, {
     timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
   });
@@ -3048,6 +3073,8 @@ async function captureCoreSurfaceScreenshots(
   );
   if (options.settingsFocusResourceId) {
     await scrollToResource(ctx, options.settingsFocusResourceId, {
+      initialDirection: "up",
+      isReady: options.settingsFocusResourceId === THEME_STYLE_CONTAINER_RESOURCE_ID ? findThemeStyleControl : undefined,
       timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
     });
   } else {
@@ -3070,36 +3097,53 @@ async function captureCoreSurfaceScreenshots(
   return { screenshotPath };
 }
 
-async function restoreThemePreferences(ctx, { mode, themeStyle }) {
+function recordThemeFailure(ctx, capture, phase, error) {
+  try {
+    return capture(ctx, phase, error?.uiSnapshot);
+  } catch (captureError) {
+    return { failurePhase: phase, evidenceCaptureError: String(captureError) };
+  }
+}
+
+async function restoreThemePreferences(ctx, { mode, themeStyle }, options = {}) {
   const failures = [];
-  try {
-    await selectThemeStyle(ctx, themeStyle);
-  } catch (error) {
-    failures.push(error);
+  const messages = [];
+  let evidence;
+  const steps = [
+    ["restore-style", () => (options.selectThemeStyle ?? selectThemeStyle)(ctx, themeStyle)],
+    ["restore-mode", () => (options.selectThemeMode ?? selectThemeMode)(ctx, mode)],
+    ["restore-home", () => (options.goToHome ?? goToHome)(ctx)],
+  ];
+  for (const [phase, restore] of steps) {
+    try {
+      await restore();
+    } catch (error) {
+      if (failures.length === 0) {
+        evidence = recordThemeFailure(ctx, options.captureThemeFailureEvidence ?? captureThemeFailureEvidence,
+          phase, error);
+      }
+      failures.push(error);
+      messages.push(`${phase}: ${error?.message ?? String(error)}`);
+    }
   }
-  try {
-    await selectThemeMode(ctx, mode);
-  } catch (error) {
-    failures.push(error);
-  }
-  try {
-    await goToHome(ctx);
-  } catch (error) {
-    failures.push(error);
-  }
-  if (failures.length > 0) {
-    throw new AggregateError(failures, "Failed to restore Android theme preferences after native QA.");
+  if (failures.length) {
+    const error = new AggregateError(failures,
+      `Failed to restore Android theme preferences after native QA. ${messages.join("; ")}`,
+      { cause: failures[0] });
+    error.themeFailureEvidence = evidence;
+    throw error;
   }
 }
 
 function captureThemeFailureEvidence(ctx, phase, failureSnapshot = null, options = {}) {
   const evidence = { failurePhase: phase };
+  const suffix = phase.startsWith("restore-") ? "during-restore" : "before-restore";
   const failures = [];
   const root = options.outputRoot ?? artifactsRoot;
   const createSnapshot = options.createSnapshot ?? createUiSnapshot;
   try {
     const snapshot = failureSnapshot ?? createSnapshot(resolveAdbPath(), ctx.serial);
-    const uiDumpPath = path.join(root, "native-glass-theme-matrix-before-restore.xml");
+    const uiDumpPath = path.join(root, `native-glass-theme-matrix-${suffix}.xml`);
     (options.mkdirSync ?? fs.mkdirSync)(root, { recursive: true });
     (options.writeFileSync ?? fs.writeFileSync)(uiDumpPath, snapshot.xml);
     evidence.uiDumpPath = uiDumpPath;
@@ -3112,7 +3156,7 @@ function captureThemeFailureEvidence(ctx, phase, failureSnapshot = null, options
     };
   } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
   try {
-    evidence.screenshotPath = ctx.captureScreenshot("native-glass-theme-matrix-before-restore.png");
+    evidence.screenshotPath = ctx.captureScreenshot(`native-glass-theme-matrix-${suffix}.png`);
   } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
   if (failures.length) evidence.evidenceCaptureError = failures.join("; ");
   return evidence;
@@ -3148,12 +3192,11 @@ async function runNativeGlassThemeMatrix(ctx, options = {}) {
     }
   } catch (error) {
     primaryError = error instanceof Error ? error : new Error(String(error));
-    try { evidence = captureFailure(ctx, phase, primaryError.uiSnapshot); }
-    catch (captureError) { evidence = { evidenceCaptureError: String(captureError), failurePhase: phase }; }
+    evidence = recordThemeFailure(ctx, captureFailure, phase, primaryError);
   }
   let restoreError = null;
   if (originalPreferences) {
-    try { await restore(ctx, originalPreferences); } catch (error) { restoreError = error; }
+    try { await restore(ctx, originalPreferences, options); } catch (error) { restoreError = error; }
   }
   if (primaryError) {
     const error = restoreError
@@ -3161,7 +3204,9 @@ async function runNativeGlassThemeMatrix(ctx, options = {}) {
           `${primaryError.message} Theme restoration also failed: ${restoreError.message ?? String(restoreError)}`,
           { cause: primaryError })
       : primaryError;
-    error.themeFailureEvidence = evidence;
+    error.themeFailureEvidence = restoreError?.themeFailureEvidence
+      ? { ...evidence, restoreEvidence: restoreError.themeFailureEvidence }
+      : evidence;
     throw error;
   }
   if (restoreError) throw restoreError;
@@ -12171,6 +12216,7 @@ module.exports = {
   captureOpenKeyboard,
   findReadyThemeModeOption,
   readSelectedThemeMode,
+  selectThemeMode,
   grantStage7MicrophoneAfterExplicitRecord,
   sanitizeInferenceSmokeEvidence,
   validateInferenceSmokeEvidence,

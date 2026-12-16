@@ -82,6 +82,7 @@ const {
   findResourceIdClearOfOverlays,
   findReadyThemeModeOption,
   readSelectedThemeMode,
+  selectThemeMode,
   findSettledDocumentCancellationSendAction,
   hasConversationHistoryStartAnchor,
   hideChatQaEvidenceForVisualCapture,
@@ -306,7 +307,7 @@ describe('theme mode semantic visibility', () => {
   const exposed = (selected = true, optionBounds = '[80,460][380,560]') => parseUiSnapshot(
     clippedXml.replace('[67,194][1013,199]', '[67,450][1013,582]')
       .replace('</hierarchy>', `<node resource-id="settings-theme-mode-light"
-        selected="${selected}" bounds="${optionBounds}" /></hierarchy>`),
+        clickable="true" selected="${selected}" bounds="${optionBounds}" /></hierarchy>`),
   );
   const context = () => ({ serial: 'device-1', swipeDown: jest.fn(), swipeUp: jest.fn() });
   const hasSelectedOption = (snapshot) => Boolean(findResourceIdInSnapshot(
@@ -353,7 +354,7 @@ describe('theme mode semantic visibility', () => {
     const createSnapshot = jest.fn().mockReturnValueOnce(clipped()).mockReturnValueOnce(exposed());
     await expect(readSelectedThemeMode(ctx, { adbPath: 'adb', createSnapshot, goToSettings }))
       .resolves.toBe('light');
-    expect(goToSettings).toHaveBeenCalledWith(ctx);
+    expect(goToSettings).not.toHaveBeenCalled();
     expect(ctx.swipeDown).toHaveBeenCalledTimes(1);
     expect(createSnapshot).toHaveBeenCalledTimes(2);
   });
@@ -365,11 +366,53 @@ describe('theme mode semantic visibility', () => {
     expect(findReadyThemeModeOption(exposed(), 'dark')).toBeNull();
   });
 
-  it.each(['[80,185][380,250]', '[80,2020][380,2090]', '[-1,460][380,560]'])(
+  it('looks above a retained style picker when the mode is completely outside the viewport', async () => {
+    const below = parseUiSnapshot(clippedXml.replace('settings-theme-mode-control', 'unrelated'));
+    const ctx = context();
+    const createSnapshot = jest.fn().mockReturnValueOnce(below).mockReturnValueOnce(exposed());
+    await expect(readSelectedThemeMode(ctx, { adbPath: 'adb', createSnapshot })).resolves.toBe('light');
+    expect(ctx.swipeDown).toHaveBeenCalledTimes(1);
+    expect(ctx.swipeUp).not.toHaveBeenCalled();
+  });
+
+  it.each(['[80,185][380,250]', '[80,2020][380,2090]', '[-1,460][380,560]',
+    '[80,450][380,451]', '[80,577][380,582]', '[80,600][380,700]'])(
     'rejects a selected option whose full geometry intersects chrome or the viewport: %s', (bounds) => {
       expect(findReadyThemeModeOption(exposed(true, bounds))).toBeNull();
     },
   );
+
+  it.each(['clickable="false"', 'clickable="true" enabled="false"'])(
+    'does not tap a mode in a non-interactive state (%s)', (attrs) => {
+      const snapshot = parseUiSnapshot(exposed(false).xml.replace('clickable="true"', attrs));
+      expect(findReadyThemeModeOption(snapshot, 'light')).toBeNull();
+    },
+  );
+
+  it('honors the actual tab edge even above the estimated bottom inset', () => {
+    const snapshot = parseUiSnapshot(exposed().xml.replace('[810,2115]', '[810,525]'));
+    expect(findReadyThemeModeOption(snapshot, 'light')).toBeNull();
+  });
+
+  it('searches below the resource cards, taps the verified child and then checks selection', async () => {
+    const top = parseUiSnapshot(clippedXml.replace('settings-theme-mode-control', 'settings-speech'));
+    const before = exposed(false);
+    const after = exposed();
+    const ctx = context();
+    const home = parseUiSnapshot('<hierarchy><node bounds="[0,0][1080,2400]" /></hierarchy>');
+    const goToSettings = jest.fn();
+    const createSnapshot = jest.fn().mockReturnValueOnce(home).mockReturnValueOnce(top).mockReturnValueOnce(before)
+      .mockReturnValueOnce(after);
+    const tapBounds = jest.fn(() => expect(createSnapshot).toHaveBeenCalledTimes(3));
+    await selectThemeMode(ctx, 'light', {
+      adbPath: 'adb', goToSettings, createSnapshot, tapBounds,
+    });
+    expect(goToSettings).toHaveBeenCalledWith(ctx);
+    expect(ctx.swipeDown).not.toHaveBeenCalled();
+    expect(ctx.swipeUp).toHaveBeenCalledTimes(1);
+    expect(tapBounds).toHaveBeenCalledWith('adb', ctx.serial, findReadyThemeModeOption(before, 'light').node.bounds);
+    expect(createSnapshot).toHaveBeenCalledTimes(4);
+  });
 });
 
 describe('catalog sort selection smoke', () => {
@@ -4881,27 +4924,33 @@ describe('android-scenarios pack selection', () => {
     expect(createSnapshot).toHaveBeenCalledTimes(2);
   });
 
-  it('scrolls the visual-style control clear after its container becomes visible', async () => {
-    const calls = [];
-    const ctx = { serial: 'device-1' };
-
-    await openThemeStyleSheet(ctx, {
-      adbPath: 'adb',
-      goToSettings: async () => calls.push(['settings']),
-      scrollToResourceId: async (_ctx, resourceId) => calls.push(['scroll', resourceId]),
-      tapVisibleResource: async (_ctx, resourceId) => calls.push(['tap', resourceId]),
-      waitForResourceId: async (adbPath, serial, resourceId) => {
-        calls.push(['wait', adbPath, serial, resourceId]);
-      },
+  it('reveals the style selector without leaving Settings and requires the option in its sheet', async () => {
+    const settings = (bounds) => parseUiSnapshot(`<hierarchy>
+      <node bounds="[0,0][1080,2412]" />
+      <node resource-id="settings-header" bounds="[0,96][1080,243]" />
+      <node resource-id="bottom-tab-settings" selected="true" bounds="[810,2181][1080,2316]" />
+      <node resource-id="settings-screen-content" bounds="[0,246][1080,2142]" />
+      <node resource-id="settings-visual-style-container" bounds="[42,246][1038,938]" />
+      <node resource-id="settings-theme-style-control" clickable="true" bounds="${bounds}" />
+    </hierarchy>`);
+    const picker = (sheet) => parseUiSnapshot(`<hierarchy>
+      <node bounds="[0,0][1080,2412]" />
+      ${sheet ? '<node resource-id="settings-theme-style-sheet" bounds="[0,1400][1080,2412]" />' : ''}
+      <node resource-id="settings-theme-style-glass" clickable="true" bounds="[42,1850][1038,2050]" />
+    </hierarchy>`);
+    const ctx = { serial: 'device-1', swipeUp: jest.fn(), swipeDown: jest.fn() };
+    const createSnapshot = jest.fn().mockReturnValueOnce(settings('[77,246][1004,250]'))
+      .mockReturnValueOnce(settings('[77,777][1004,909]'))
+      .mockReturnValueOnce(picker(false)).mockReturnValueOnce(picker(true));
+    const tapBounds = jest.fn(() => expect(createSnapshot).toHaveBeenCalledTimes(2));
+    const option = await openThemeStyleSheet(ctx, {
+      adbPath: 'adb', createSnapshot, tapBounds, themeStyle: 'glass',
     });
-
-    expect(calls).toEqual([
-      ['settings'],
-      ['scroll', 'settings-visual-style-container'],
-      ['scroll', 'settings-theme-style-control'],
-      ['tap', 'settings-theme-style-control'],
-      ['wait', 'adb', 'device-1', 'settings-theme-style-sheet'],
-    ]);
+    expect(ctx.swipeDown).toHaveBeenCalledTimes(1);
+    expect(ctx.swipeUp).not.toHaveBeenCalled();
+    expect(tapBounds).toHaveBeenCalledWith('adb', ctx.serial, expect.objectContaining({ centerY: 843 }));
+    expect(option.key).toBe('glass');
+    expect(createSnapshot).toHaveBeenCalledTimes(4);
   });
 
   it('attempts every notification-state cleanup step and aggregates failures', async () => {
@@ -6959,13 +7008,14 @@ describe('android-scenarios report path serialization', () => {
 
 
 describe('Glass Settings navigation and failure evidence regression', () => {
-  const settingsSnapshot = (targetBounds, markerY = 500) => parseUiSnapshot(`
+  const settingsSnapshot = (targetBounds, markerY = 500, extraNodes = '') => parseUiSnapshot(`
     <hierarchy>
       <node bounds="[0,0][720,1600]" />
       <node resource-id="bottom-tab-settings" selected="true" bounds="[540,1450][720,1560]" />
       <node resource-id="settings-screen-content" bounds="[0,100][720,1450]" />
       <node resource-id="settings-header" bounds="[0,40][720,180]" />
       <node resource-id="progress-row" bounds="[30,${markerY}][690,${markerY + 80}]" />
+      ${extraNodes}
       ${targetBounds ? `<node resource-id="settings-visual-style-container" bounds="${targetBounds}" />` : ''}
     </hierarchy>
   `);
@@ -7047,6 +7097,47 @@ describe('Glass Settings navigation and failure evidence regression', () => {
     expect(() => resolveScenarioVerticalSwipeGesture(wrongRoute, 'down')).toThrow(/Settings/);
   });
 
+  it.each(['up', 'down'])('keeps both ends of a vertical Settings swipe %s off clickable cards', direction => {
+    const snapshot = settingsSnapshot(null, 500, `
+      <node resource-id="settings-speech" enabled="true" clickable="true" bounds="[48,220][672,410]" />
+      <node resource-id="settings-search" enabled="true" clickable="true" bounds="[48,670][672,880]" />
+      <node resource-id="settings-storage" enabled="true" clickable="true" bounds="[48,1090][672,1350]" />
+    `);
+    const { startX, endX, startY, endY } = resolveScenarioVerticalSwipeGesture(snapshot, direction);
+    expect(startX).toBe(endX);
+    expect(startX).toBeGreaterThan(0);
+    expect(startX).toBeLessThan(720);
+    expect(direction === 'up' ? startY - endY : endY - startY).toBeGreaterThan(0);
+    for (const y of [startY, endY]) {
+      expect(y).toBeGreaterThan(180);
+      expect(y).toBeLessThan(1376);
+      for (const { bounds } of snapshot.nodes.filter(node => node.enabled && node.clickable)) {
+        expect(startX < bounds.left || startX > bounds.right || y < bounds.top || y > bounds.bottom).toBe(true);
+      }
+    }
+  });
+
+  it('refuses a Settings swipe when every endpoint would touch an enabled card', () => {
+    const blocked = settingsSnapshot(null, 500,
+      '<node resource-id="settings-speech" enabled="true" clickable="true" bounds="[0,180][720,1450]" />');
+    expect(() => resolveScenarioVerticalSwipeGesture(blocked, 'down')).toThrow(/Settings/i);
+  });
+
+  it('does not tap a visible style control after leaving Settings', async () => {
+    const settings = settingsSnapshot('[30,400][690,700]', 500,
+      '<node resource-id="settings-theme-style-control" clickable="true" bounds="[40,440][680,640]" />');
+    const wrongRoute = parseUiSnapshot(settings.xml.replace('selected="true"', 'selected="false"'));
+    const top = settingsSnapshot(null);
+    const createSnapshot = jest.fn().mockReturnValueOnce(top).mockReturnValue(wrongRoute);
+    const tapBounds = jest.fn();
+    const ctx = { serial: 'test-only', swipeUp: jest.fn(), swipeDown: jest.fn() };
+    await expect(openThemeStyleSheet(ctx, {
+      adbPath: 'unused', createSnapshot, tapBounds,
+    })).rejects.toThrow(/Settings/);
+    expect(ctx.swipeUp).toHaveBeenCalledTimes(1);
+    expect(tapBounds).not.toHaveBeenCalled();
+  });
+
   const themeOptions = (calls, primary, restoreFailure) => ({
     readSelectedThemeMode: async () => 'system',
     readSelectedThemeStyle: async () => 'default',
@@ -7085,6 +7176,15 @@ describe('Glass Settings navigation and failure evidence regression', () => {
     expect(caught.themeFailureEvidence.evidenceCaptureError).toContain('capture failed');
   });
 
+  it('links separate restoration diagnostics without replacing the first failing screen', async () => {
+    const restoreEvidence = { failurePhase: 'restore-home', screenshotPath: 'during-restore.png' };
+    const cleanup = Object.assign(new Error('restore failed'), { themeFailureEvidence: restoreEvidence });
+    const options = themeOptions([], new Error('initial failure'), cleanup);
+    await expect(runNativeGlassThemeMatrix({}, options)).rejects.toMatchObject({
+      themeFailureEvidence: { screenshotPath: 'before.png', restoreEvidence },
+    });
+  });
+
   it('writes failure-time XML and bounds even if screenshot capture fails', () => {
     const snapshot = settingsSnapshot('[30,0][690,150]');
     const writeFileSync = jest.fn();
@@ -7106,5 +7206,39 @@ describe('Glass Settings navigation and failure evidence regression', () => {
     const options = themeOptions(calls);
     await expect(runNativeGlassThemeMatrix({}, options)).resolves.toEqual({ screenshotPath: 'done.png' });
     expect(calls).toEqual(['body', 'body', 'restore']);
+  });
+
+  it('captures the first restoration failure before trying mode and Home and preserves both errors', async () => {
+    const ctx = { serial: 'test-only' };
+    const snapshot = settingsSnapshot(null);
+    const styleError = Object.assign(new Error('style picker failed'), { uiSnapshot: snapshot });
+    const modeError = new Error('mode picker failed');
+    const evidence = { failurePhase: 'restore-style', screenshotPath: 'before-mode.png' };
+    const calls = [];
+    const options = themeOptions(calls);
+    delete options.restoreThemePreferences;
+    options.selectThemeStyle = async (context, style) => {
+      calls.push([context, style]);
+      if (style === 'default') throw styleError;
+    };
+    options.selectThemeMode = async (context, mode) => {
+      calls.push([context, mode]);
+      if (mode === 'system') throw modeError;
+    };
+    options.goToHome = async context => calls.push([context, 'home']);
+    options.captureThemeFailureEvidence = jest.fn(() => { calls.push('evidence'); return evidence; });
+    let caught;
+    try { await runNativeGlassThemeMatrix(ctx, options); } catch (error) { caught = error; }
+    expect(calls).toEqual([[ctx, 'glass'], [ctx, 'light'], 'body', [ctx, 'dark'], 'body',
+      [ctx, 'default'], 'evidence', [ctx, 'system'], [ctx, 'home']]);
+    expect(options.captureThemeFailureEvidence).toHaveBeenCalledWith(ctx, 'restore-style', snapshot);
+    expect(caught).toBeInstanceOf(AggregateError);
+    expect(caught.errors).toHaveLength(2);
+    expect(caught.errors[0]).toBe(styleError);
+    expect(caught.errors[1]).toBe(modeError);
+    for (const part of ['restore-style', styleError.message, 'restore-mode', modeError.message]) {
+      expect(caught.message).toContain(part);
+    }
+    expect(caught.themeFailureEvidence).toEqual(evidence);
   });
 });

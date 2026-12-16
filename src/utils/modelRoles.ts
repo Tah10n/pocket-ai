@@ -169,6 +169,15 @@ const encoderArchitectures = new Set([
   'eurobert', 't5encoder', 'gemma-embedding', 'gemma-embedding2', 'llama-embed',
 ]);
 
+export function isTranscriptionArchitecture(value: unknown): boolean {
+  return typeof value === 'string' && /^(?:qwen3[-_]?asr|parakeet|whisper)$/iu.test(value.trim());
+}
+
+export function hasTranscriptionName(value?: string): boolean {
+  const name = value?.split(/[\\/]/u).pop();
+  return !!name && /(?:^|[._ -])(?:asr|qwen3asr|parakeet|whisper|cohere[._ -]transcribe|speech[._ -]?to[._ -]?text)(?:$|[._ -])/iu.test(name);
+}
+
 export function getResourceArchitectureHint(value: unknown): 'embedding' | 'tts' | undefined {
   if (typeof value !== 'string') return undefined;
   const key = value.trim().toLowerCase();
@@ -177,6 +186,7 @@ export function getResourceArchitectureHint(value: unknown): 'embedding' | 'tts'
 
 /** A name is a discovery hint, never proof of file compatibility. */
 export function getResourceNameHint(name: string): Exclude<ModelRole, 'chat'> | undefined {
+  if (/(?:^|[\s/_.-])(?:u?m)?t5(?:[._ -](?:small|base|large|xl|xxl))?[._ -]encoder(?:$|[\s/_.-])/iu.test(name)) return 'embedding';
   if (/(?:^|[\s/_.-])(?:rerank(?:er|ing)?|cross[-_ ]encoder)(?:$|[\s/_.-])/i.test(name)) return 'reranker';
   if (/(?:^|[\s/_.-])(?:embed(?:dings?)?|sentence[-_ ]?transformers?|multilingual-e5)(?:$|[\s/_.-])/i.test(name)) return 'embedding';
   if (/(?:^|[\s/_.-])(?:(?:oute|neu|pocket|qwen3)?tts|cosyvoice|zonos3|text[-_ ]?to[-_ ]?speech)(?:$|[\s/_.-])/i.test(name)) return 'tts';
@@ -197,7 +207,7 @@ export function withoutModelGgufRoleMetadata(gguf: ModelGgufMetadata | undefined
     key !== 'general.type' && !key.startsWith('adapter.')
     && key !== 'general.task' && key !== 'general.finetune' && !key.endsWith('.pooling_type') && !key.endsWith('.decision.type')
     && !((key === 'architecture' || key === 'general.architecture')
-      && typeof value === 'string' && (nameRole(value) || getResourceArchitectureHint(value)))
+      && typeof value === 'string' && (nameRole(value) || getResourceArchitectureHint(value) || isTranscriptionArchitecture(value)))
   )));
 }
 

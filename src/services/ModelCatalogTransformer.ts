@@ -632,12 +632,18 @@ function getInputCapabilityMetadataPatch(options: {
   item: HuggingFaceModelSummary;
   entries?: (HuggingFaceSibling | HuggingFaceTreeEntry)[];
   detectedAt?: number;
-}): Partial<Pick<ModelMetadata, 'inputCapabilities'>> {
+}): Partial<Pick<ModelMetadata, 'inputCapabilities' | 'pipelineTag'>> {
+  // The cache can discard input evidence without a matching projector. Keep
+  // the repository task independent so a transcriber stays out of chat.
+  const pipelineTag = resolveStringMetadata(options.item.pipeline_tag, options.item.cardData?.pipeline_tag)?.toLowerCase();
   const inputCapabilities = inferDeclaredInputCapabilities(options.item, options.entries ?? [], {
     detectedAt: options.detectedAt ?? 0,
   });
 
-  return inputCapabilities.evidence.length > 0 ? { inputCapabilities } : {};
+  return {
+    ...(pipelineTag ? { pipelineTag } : {}),
+    ...(inputCapabilities.evidence.length > 0 ? { inputCapabilities } : {}),
+  };
 }
 
 function buildArtifactMetadataPatch(options: {

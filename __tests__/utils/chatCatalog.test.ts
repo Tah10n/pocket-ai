@@ -22,6 +22,81 @@ const primary = { variantId: 'main', fileName: 'model.gguf', quantizationLabel: 
 const alternate = { variantId: 'alternative', fileName: 'other.gguf', quantizationLabel: 'Q8_0', size: 2048 };
 
 describe('chat discovery', () => {
+  it.each([
+    ['Qwen3-ASR-1.7B', 'qwen3_asr'], ['parakeet-ultra', 'parakeet'], ['speech-model', 'unknown'],
+  ])('hides the %s transcriber and its quantizations without creating a speech synthesis resource', (name, architecture) => {
+    const [result] = transformHFResponse([{
+      id: 'org/' + name + '-gguf', pipeline_tag: 'automatic-speech-recognition',
+      tags: ['gguf', 'asr', 'conversational'], gguf: { architecture },
+      siblings: ['Q4_K_M', 'F16'].map(q => ({ rfilename: name + '-' + q + '.gguf', size: 512 * 1024 * 1024 })),
+    }], null, null);
+    expect(result.variants).toHaveLength(2);
+    const cached = normalizePersistedModelMetadata(JSON.parse(JSON.stringify(sanitizeCatalogModelRuntimeState(result))));
+    for (const source of [result, cached, { ...cached, lifecycleStatus: LifecycleStatus.DOWNLOADED }]) {
+      expect(getModelDiscovery(source)).toEqual({ chat: false, roles: new Set() });
+      expect(getChatCatalogModel(source)).toBeUndefined();
+    }
+  });
+
+  it.each(['qwen3_asr', 'whisper', 'parakeet'])('hides the dedicated %s architecture under a generic chat label', architecture => {
+    expect(isChatCatalogModel(model({ roleEvidence: [chat], gguf: { 'general.architecture': architecture } }))).toBe(false);
+  });
+
+  it('retains the only transcription clue across sibling files in an old repository snapshot', () => {
+    const source = model({ activeVariantId: primary.variantId, variants: [primary, alternate],
+      gguf: { architecture: 'whisper' } });
+    const cached = sanitizeCatalogModelRuntimeState(source);
+    expect(getChatCatalogModel(cached)).toBeUndefined();
+    const mixed = { ...cached, variants: [primary, { ...alternate, roleEvidence: [chat] }] };
+    expect(getChatCatalogModel(mixed)?.variants?.map(v => v.fileName)).toEqual([alternate.fileName]);
+    expect(isChatCatalogModel(model({ gguf: { architecture: 'whisper', 'general.architecture': 'llama' } }))).toBe(true);
+  });
+
+  it('keeps a model card task after caching without a projector and respects later task changes', () => {
+    const [source] = transformHFResponse([{
+      id: 'org/generic-gguf', cardData: { pipeline_tag: 'automatic-speech-recognition' },
+      siblings: [{ rfilename: 'small.gguf', size: 512 * 1024 * 1024 }],
+    }], null, null);
+    const cached = sanitizeCatalogModelRuntimeState(source);
+    expect(getChatCatalogModel(cached)).toBeUndefined();
+    expect(getChatCatalogModel({ ...cached, pipelineTag: 'audio-text-to-text' })).toBeDefined();
+  });
+
+  it.each(['Qwen3-ASR-0.6B', 'whisper-large-v3', 'parakeet-tdt', 'speech-to-text'])(
+    'checks the %s filename from either direction in a mixed repository', name => {
+      const file = name + '-Q4_K_M.gguf';
+      const specialist = { ...alternate, fileName: file };
+      for (const selected of [primary, specialist]) {
+        const mixed = model({ roleEvidence: [chat], activeVariantId: selected.variantId,
+          resolvedFileName: selected.fileName, size: selected.size,
+          downloadUrl: 'https://huggingface.co/org/model/resolve/revision1/' + selected.fileName,
+          variants: [primary, specialist] });
+        const visible = getChatCatalogModel(mixed);
+        expect(visible?.variants?.map(v => v.fileName)).toEqual([primary.fileName]);
+        expect(visible?.downloadUrl).toContain('/model.gguf');
+        expect(mixed.variants).toHaveLength(2);
+      }
+    });
+
+  it('keeps an explicitly conversational sibling in a speech recognition repository', () => {
+    const mixed = model({ id: 'org/Qwen3-ASR-GGUF', activeVariantId: primary.variantId,
+      variants: [primary, { ...alternate, roleEvidence: [chat] }] });
+    expect(getChatCatalogModel(mixed)?.variants?.map(v => v.fileName)).toEqual([alternate.fileName]);
+  });
+
+  it('keeps audio chat, including models with transcription tags or a nested Whisper encoder', () => {
+    const [audio] = transformHFResponse([{
+      id: 'org/Ultravox-GGUF', pipeline_tag: 'automatic-speech-recognition',
+      tags: ['gguf', 'asr'], config: { audio_config: { model_type: 'whisper_encoder' } },
+      siblings: [{ rfilename: 'Ultravox-Q4_K_M.gguf', size: 512 * 1024 * 1024 },
+        { rfilename: 'mmproj-F16.gguf', size: 128 * 1024 * 1024 }],
+    }], null, null);
+    for (const source of [audio, model({ roleEvidence: [chat], tags: ['asr', 'automatic-speech-recognition'] }),
+      model({ id: 'asr/Whispering-Chat', resolvedFileName: 'ASR/Whispering-Chat.gguf' })]) {
+      expect(getChatCatalogModel(source)).toBeDefined();
+    }
+  });
+
   it.each(['laya', 'kev', 'clef', 'cloudflare-clef-omni', 'lfm2-d1-omni', 'vllm-decision2', 'openbmb-minicpm-ocr-jev'])(
     'excludes %s even with declared chat and a pooling head, including after a catalog restart', type => {
       const source = model({ roleEvidence: [chat], gguf: {
@@ -100,6 +175,7 @@ describe('chat discovery', () => {
 
   it.each([
     ['Qwen3-Embedding-0.6B-GGUF', 'embedding'], ['bge-reranker-v2-m3', 'reranker'],
+    ['umt5-xxl-encoder-gguf', 'embedding'],
     ['PocketTTS-Q4', 'tts'], ['Qwen3TTS-0.6B', 'tts'], ['OuteTTS-1.0', 'tts'], ['Qwen3-TTS', 'tts'], ['Multilingual-E5-small', 'embedding'],
   ])('recognizes a specialist without a task tag in %s', (name, role) => {
     const [result] = transformHFResponse([{

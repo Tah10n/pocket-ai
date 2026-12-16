@@ -4833,6 +4833,7 @@ export class ModelCatalogService {
       maxContextTokens,
       hasVerifiedContextWindow,
       parameterSizeLabel: remoteModel.parameterSizeLabel ?? localModel.parameterSizeLabel,
+      pipelineTag: remoteModel.pipelineTag ?? localModel.pipelineTag,
       modelType: remoteModel.modelType ?? localModel.modelType,
       architectures: remoteModel.architectures ?? localModel.architectures,
       baseModels: remoteModel.baseModels ?? localModel.baseModels,

@@ -111,6 +111,37 @@ describe('adapter names and remote selection identity', () => {
     size: small.size,
   };
 
+  it.each([
+    'Flash-LoRA-r2.gguf', 'Flash-LoRA_R16-Q4_K_M.gguf', 'Flash-LoRA-rank-32.gguf', 'Flash-adapter-r8-F16.gguf',
+  ])('excludes rank-suffixed adapters from selection, variants and cached downloads (%s)', fileName => {
+    const entry = { rfilename: fileName, size: small.size };
+    expect(isEligibleGgufEntry(entry)).toBe(false);
+    expect(buildCatalogModelVariants([entry, whole]).map(v => v.fileName)).toEqual([complete]);
+    const cached = normalizePersistedModelMetadata({ ...stale, resolvedFileName: undefined, activeVariantId: undefined,
+      downloadUrl: 'https://cdn.example/files%2F' + fileName, size: entry.size });
+    expect(getChatCatalogModel(cached)).toBeUndefined();
+    expect(cached).toMatchObject({ size: null, fitsInRam: null, allowUnknownSizeDownload: false });
+  });
+
+  it('does not promote a ranked LoRA alongside split weights and a projector, even on an exact cache hit', () => {
+    const ranked = { rfilename: 'Flash-P3-LoRA-r2-F16.gguf', size: 69_074_656 };
+    const siblings = [ranked, { rfilename: 'mmproj-BF16.gguf', size: 902_822_144 }, ...split];
+    const tree = siblings.map(({ rfilename, size }) => ({ path: rfilename, size }));
+    const cached = { ...stale, resolvedFileName: ranked.rfilename, activeVariantId: ranked.rfilename,
+      downloadUrl: 'https://cdn.example/' + ranked.rfilename, size: ranked.size };
+    expect(transformHFResponse([{ id, siblings }], null, null)).toEqual([]);
+    expect(buildCatalogModelVariants(siblings)).toEqual([]);
+    expect(selectTreeEntryForModel(cached, tree)).toBeUndefined();
+    expect(selectTreeEntryForModel(cached, [...tree, { path: complete, size: whole.size }])?.path).toBe(complete);
+    expect(getChatCatalogModel(normalizePersistedModelMetadata(cached))).toBeUndefined();
+  });
+
+  it.each(['Flash-merged-LoRA-r2-Q4_K_M.gguf', 'Flash-LoRA-r2-merged.gguf', 'LoRA-r2/Flash-Q5_K_M.gguf'])(
+    'keeps merged weights and ordinary models in rank-named folders (%s)', rfilename => {
+      const [model] = transformHFResponse([{ id, siblings: [{ ...whole, rfilename }] }], null, null);
+      expect(getChatCatalogModel(model)?.resolvedFileName).toBe(rfilename);
+    });
+
   it('never turns a cached adapter or its RAM estimate into a chat model', () => {
     for (const record of [
       selected, { ...selected, resolvedFileName: undefined, activeVariantId: undefined },

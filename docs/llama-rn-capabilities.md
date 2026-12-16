@@ -26,8 +26,10 @@ current runtime, live prompt reuse, MP4 input or Russian speech.
 ## Stage 2 resource workflow
 
 The **Chat models** catalog, its file picker and the chat switcher hide dedicated
-embedding, reranking and speech files. They also exclude confirmed decision-only
-models and numbered parts of multi-file GGUFs. A single part cannot represent a
+embedding, reranking, speech synthesis and transcription files. Audio chat
+models can still appear with their matching projectors. The catalog also excludes
+confirmed decision-only models, LoRA adapters with rank suffixes such as
+**LoRA-r2-F16**, and numbered parts of multi-file GGUFs. A single part cannot represent a
 complete model or its memory requirements. Previously downloaded parts can still
 be removed from storage. File-specific declarations can distinguish
 chat variants inside a mixed repository. Older files without purpose metadata

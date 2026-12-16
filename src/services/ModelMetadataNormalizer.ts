@@ -1246,6 +1246,7 @@ export function normalizePersistedModelMetadata(
     hasVerifiedContextWindow,
     capabilitySnapshot,
     parameterSizeLabel: normalizeNonEmptyString(model.parameterSizeLabel),
+    pipelineTag: normalizeNonEmptyString(model.pipelineTag)?.toLowerCase(),
     modelType: normalizedModelType,
     architectures: normalizedArchitectures,
     baseModels: normalizeStringArray(model.baseModels),

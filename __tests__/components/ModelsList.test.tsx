@@ -484,9 +484,12 @@ describe('ModelsList', () => {
     const chat = createModel({ ...local, id: 'org/chat' });
     const resource = createModel({ ...local, id: 'org/Qwen3-Embedding', tags: ['feature-extraction'] });
     const voice = createModel({ ...local, id: 'org/OuteTTS-1.0' });
-    (registry.getModels as jest.Mock).mockReturnValue([chat, resource, voice]);
+    const recognition = createModel({ ...local, id: 'org/voice', pipelineTag: 'automatic-speech-recognition' });
+    const adapter = createModel({ ...local, id: 'org/adapter', resolvedFileName: 'model-LoRA-r2-F16.gguf' });
+    const models = [chat, resource, voice, recognition, adapter];
+    (registry.getModels as jest.Mock).mockReturnValue(models);
     mockUseModelsCatalogData.mockReturnValue({
-      ...createCatalogData(null, jest.fn()), hasMore: false, models: [chat, resource, voice],
+      ...createCatalogData(null, jest.fn()), hasMore: false, models,
     } as any);
     render(<ModelsList activeTab={activeTab} searchQuery="" />);
     expect(mockLastFlashListProps.data.map((model: ModelMetadata) => model.id)).toEqual(['org/chat']);

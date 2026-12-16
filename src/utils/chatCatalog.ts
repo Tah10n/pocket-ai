@@ -1,7 +1,7 @@
 import { LifecycleStatus, type ModelMetadata } from '../types/models';
 import { resolveActiveModelVariant } from './activeModelVariant';
 import { getPinnedResourceRole, isChatCatalogModel } from './modelDiscovery';
-import { getResourceNameHint } from './modelRoles';
+import { getResourceNameHint, hasTranscriptionName, isTranscriptionArchitecture } from './modelRoles';
 import { applyDefaultCatalogModelVariantSelection, applyModelVariantSelection, getSelectableModelVariants } from './modelVariants';
 
 /** Only narrow the catalog view. Keep the complete inventory in the cache and registry. */
@@ -20,11 +20,16 @@ export function getChatCatalogModel(model: ModelMetadata): ModelMetadata | undef
   const sharedChatRole = currentIsChat && resolveActiveModelVariant(model)?.roleEvidence === undefined
     && !model.gguf?.['general.task']
     && !model.roleEvidence?.some(entry => entry.role !== 'chat' || entry.fileIdentity);
+  // Older summaries can have just the repository architecture. Projecting
+  // another quantization discards GGUF metadata for the previously selected file.
+  const transcriptionRepo = !model.gguf?.['general.architecture'] && isTranscriptionArchitecture(model.gguf?.architecture);
   const visible = variants.filter(variant => {
     if (variant.fileName === model.resolvedFileName
       && (!model.activeVariantId || model.activeVariantId === variant.variantId)) return currentIsChat;
     if (variant.artifactRole === 'projector_companion' || getPinnedResourceRole(variant.sha256)) return false;
-    if (sharedChatRole && variant.roleEvidence === undefined && !getResourceNameHint(variant.fileName)) return true;
+    if (transcriptionRepo && !variant.roleEvidence?.some(entry => entry.role === 'chat' && entry.confidence === 'declared')) return false;
+    if (sharedChatRole && variant.roleEvidence === undefined
+      && !getResourceNameHint(variant.fileName) && !hasTranscriptionName(variant.fileName)) return true;
     return isChatCatalogModel(applyModelVariantSelection(model, variant.variantId));
   });
   if (!visible.length) return undefined;

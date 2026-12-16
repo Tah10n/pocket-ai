@@ -408,6 +408,7 @@ function mergeModelWithRuntimeStateUncached(
       maxContextTokens: mergedModel.maxContextTokens ?? (canUseLocalMetadataFallback ? localModel.maxContextTokens : undefined),
       hasVerifiedContextWindow: mergedModel.hasVerifiedContextWindow ?? (canUseLocalMetadataFallback ? localModel.hasVerifiedContextWindow : undefined),
       parameterSizeLabel: mergedModel.parameterSizeLabel ?? (canUseLocalMetadataFallback ? localModel.parameterSizeLabel : undefined),
+      pipelineTag: mergedModel.pipelineTag ?? (canUseLocalMetadataFallback ? localModel.pipelineTag : undefined),
       modelType: mergedModel.modelType ?? (canUseLocalMetadataFallback ? localModel.modelType : undefined),
       architectures: mergedModel.architectures ?? (canUseLocalMetadataFallback ? localModel.architectures : undefined),
       baseModels: mergedModel.baseModels ?? (canUseLocalMetadataFallback ? localModel.baseModels : undefined),

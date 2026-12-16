@@ -4,7 +4,11 @@ import { RETIRED_TTS_SHA256, TTS_EXECUTION_PROFILES } from '../services/TtsExecu
 import type { ModelMetadata } from '../types/models';
 import type { ModelRole } from '../types/modelRoles';
 import { resolveActiveModelVariant } from './activeModelVariant';
-import { getModelRoleEvidence, getResourceArchitectureHint, getResourceNameHint, isChatModelEligibleWithEvidence, isDecisionOnlyModel } from './modelRoles';
+import { isKnownAudioInputProfileSignal } from './modelInputCapabilities';
+import {
+  getModelRoleEvidence, getResourceArchitectureHint, getResourceNameHint, hasTranscriptionName,
+  isChatModelEligibleWithEvidence, isDecisionOnlyModel, isTranscriptionArchitecture,
+} from './modelRoles';
 import { normalizeSha256Digest } from './sha256';
 import { hasNonStandaloneGgufSelection } from './ggufSelection';
 
@@ -28,6 +32,23 @@ for (const profile of TTS_EXECUTION_PROFILES) {
 export function getPinnedResourceRole(sha256?: string): AuxiliaryRole | undefined {
   const digest = normalizeSha256Digest(sha256);
   return digest ? resourceDigests.get(digest) : undefined;
+}
+
+// Transcription models can have a chat template for audio prompts. A generic
+// conversational tag does not make them text chat or speech synthesis models.
+function isTranscriptionOnly(model: ModelMetadata, file: string | undefined, fileDeclaresChat: boolean): boolean {
+  if (isTranscriptionArchitecture(model.gguf?.['general.architecture'])
+    || model.gguf?.['general.task'] === 'automatic-speech-recognition') return true;
+  if (fileDeclaresChat) return false;
+  if (isTranscriptionArchitecture(model.gguf?.['general.architecture'] ?? model.gguf?.architecture ?? model.modelType)
+    || hasTranscriptionName(file) || hasTranscriptionName(model.id)) return true;
+  const signals = model.inputCapabilities?.evidence ?? [];
+  const task = model.pipelineTag ?? signals.find(entry => entry.source === 'pipeline_tag')?.value;
+  if (task !== 'automatic-speech-recognition') return false;
+  // A supported multimodal family with a matching model file and projector
+  // may advertise recognition as its main task while also supporting chat.
+  return !signals.some(entry => entry.source === 'repository_tree' && entry.confidence === 'high'
+    && isKnownAudioInputProfileSignal(entry.value));
 }
 
 export function getModelDiscovery(model: ModelMetadata) {
@@ -59,6 +80,7 @@ export function getModelDiscovery(model: ModelMetadata) {
   }
   const eligible = variant?.artifactRole !== 'projector_companion'
     && (!file || isSupportedGgufFileName(file))
+    && !isTranscriptionOnly(model, file, fileDeclaresChat)
     && isChatModelEligibleWithEvidence(model, evidence);
   // Keep older chat files with incomplete metadata. A specialized hint alone
   // removes a file from discovery without invalidating existing conversations.

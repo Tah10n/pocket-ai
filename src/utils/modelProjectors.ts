@@ -112,7 +112,9 @@ export function isManagedCompanionFileName(fileName: string): boolean {
   const normalized = normalizeFileName(fileName);
   if (!GGUF_EXTENSION_PATTERN.test(normalized)) return false;
   const stem = normalized.replace(GGUF_EXTENSION_PATTERN, '')
-    .replace(/[._-](?:q\d(?:_[a-z0-9]+)*|iq\d(?:_[a-z0-9]+)*|f16|fp16|bf16|f32)$/iu, '');
+    .replace(/[._-](?:q\d(?:_[a-z0-9]+)*|iq\d(?:_[a-z0-9]+)*|f16|fp16|bf16|f32|fp32)$/iu, '')
+    // An adapter's rank may sit between its role and its precision (LoRA-r2-F16).
+    .replace(/((?:^|[._ -])(?:lora|adapter(?:[._ -]model)?))[._ -]r(?:ank)?[._ -]?\d+$/u, '$1');
   // Only a terminal, delimited token is evidence. Many full models use a
   // LoRA training name, including explicitly merged weights in either order.
   if (/(?:^|[._ -])(?:merged|full)[._ -]lora$/u.test(stem)) return false;

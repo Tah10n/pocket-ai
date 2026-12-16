@@ -267,6 +267,8 @@ export interface ModelMetadata {
   hasVerifiedContextWindow?: boolean;
   capabilitySnapshot?: ModelCapabilitySnapshot;
   parameterSizeLabel?: string;
+  /** Repository task for discovery. Independent of verified input modalities. */
+  pipelineTag?: string;
   modelType?: string;
   architectures?: string[];
   baseModels?: string[];

@@ -144,6 +144,13 @@ describe('ModelCatalogFileSelector', () => {
     })).toBe(true);
   });
 
+  it('excludes video generators even if the GGUF summary has no redundant task tags', () => {
+    expect(isCatalogSummarySupported({
+      id: 'test-org/render-gguf', pipeline_tag: 'image-text-to-video',
+      siblings: [{ rfilename: 'model.Q4_K_M.gguf', size: largeFileSize }],
+    })).toBe(false);
+  });
+
   it('allows TTS resources in the catalog while still excluding audio classifiers', () => {
     expect(isCatalogSummarySupported({
       id: 'test-org/audio-model',

@@ -79,6 +79,7 @@ const EXCLUDED_CATALOG_PIPELINE_TAGS = new Set([
   'video-text-to-text',
   'text-to-video',
   'image-to-video',
+  'image-text-to-video',
   'text-to-audio',
   'audio-to-audio',
   'audio-classification',
@@ -135,6 +136,7 @@ export function isCatalogModelSupported(model: ModelMetadata): boolean {
   if (hasNonStandaloneGgufSelection(model)) return false;
   return !hasUnsupportedCatalogSignals({
     identifiers: [model.id, model.name, model.resolvedFileName, model.activeVariantId],
+    pipelineTag: model.pipelineTag,
     tags: model.tags,
     modelTypes: [model.modelType],
     architectures: model.architectures,

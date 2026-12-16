@@ -18,6 +18,7 @@ const BUILD_FILES = {
   "vendor/llama.cpp/common/chat.h": "c6970da739db1ed1642bb3bc035d490771cff7ede76ed55adb10c1b245599a1b",
   "cmake/rnllama-sources.cmake": "9bf2df54cb0d9b0c77b5a67c2ca590a13bd9996b492ddda2acbd0670b4e4d111",
   "vendor/llama.cpp/common/common.h": "320b7e0b144da09ff4d95fcb5f57d906ea5a7dc0b26a60feb650b3e1d7b60acd",
+  "vendor/llama.cpp/common/unicode.h": "219b9257ac567a3e6bcf0f552c9a9ddc01d46a15eb4d2829ae5e069e643f0ec5",
   "vendor/llama.cpp/src/llama-grammar.h": "464cb901893cbee6e0fec1aa35a997c7cd6bdfd72ea680a771a19e18964ae54e",
   "vendor/llama.cpp/src/llama-vocab.h": "38c8220397d04685eecf4f45643c7be4e3506699400470a7331215c233cb8a1b",
   "vendor/llama.cpp/vendor/miniaudio/miniaudio.h": "6b376c7fbb1352ba1e0e432ab66069b335ea9405e45cb6c30b97ef0f3c9c3e0e",
@@ -832,6 +833,23 @@ struct common_sampler * common_sampler_init(
     afterSha256: "29fa4ac3f3f4bd53cd7e8e087193e904bc05ad5c77ab36605539a59c79f7288a",
     replacements: [
       ["#include \"json.h\"", "#include \"../json.h\""],
+    ],
+  },
+  // Jinja uses the streaming UTF-8 helpers from common/unicode.h. Xcode can pick src/unicode.h.
+  {
+    source: "vendor/llama.cpp/common/jinja/string.cpp",
+    beforeSha256: "49dbf835b4c1c12d2742771d98cd0979712a3f77ff80e128457bb36cac007328",
+    afterSha256: "b53b0ee5b3900b1f59ef8f142e208e377b58f85b320580de02c894c913984028",
+    replacements: [
+      ['#include "unicode.h"', '#include "../unicode.h"'],
+    ],
+  },
+  {
+    source: "vendor/llama.cpp/common/jinja/lexer.cpp",
+    beforeSha256: "9cb9d3fe394541a8fca6cd752cbb701dc21497a1b933e6e956d4271af0f73fe8",
+    afterSha256: "626a01c969c4fe69b01b96526d8b862952dc499157b9ab5b79bbec9214b1f074",
+    replacements: [
+      ['#include "unicode.h"', '#include "../unicode.h"'],
     ],
   },
   // Xcode can map a bare common.h in the parser subdirectory to Reanimated.

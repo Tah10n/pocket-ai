@@ -745,24 +745,26 @@ describe('pinned llama.rn bridge and native runtime', () => {
     }
   });
 
-  it('resolves parser headers before Xcode can select Reanimated common.h or Yoga Log.h', () => {
+  it('resolves conflicting parser and Jinja headers locally before Xcode searches other targets', () => {
     const common = path.resolve(__dirname, '../../node_modules/llama.rn/vendor/llama.cpp/common');
-    const parsers = path.join(common, 'parsers');
     const resolved = [];
-    for (const file of globSync('*.{h,cpp}', { cwd: parsers })) {
-      const source = fs.readFileSync(path.join(parsers, file), 'utf8');
+    // Reanimated common.h, Yoga Log.h and llama.cpp/src/unicode.h expose different APIs.
+    for (const file of globSync('{parsers,jinja}/*.{h,cpp}', { cwd: common })) {
+      const source = fs.readFileSync(path.join(common, file), 'utf8');
       for (const [, include] of source.matchAll(/^\s*#include\s+"([^"]+)"/gmu)) {
         const name = path.basename(include);
-        if (!['common.h', 'json.h', 'log.h'].includes(name)) continue;
-        const local = path.resolve(parsers, include);
+        if (!['common.h', 'json.h', 'log.h', 'unicode.h'].includes(name)) continue;
+        const local = path.resolve(common, path.dirname(file), include);
         expect(local).toBe(path.join(common, name));
         expect(fs.statSync(local).isFile()).toBe(true);
-        resolved.push(file + '/' + name);
+        resolved.push(file.replace(/\\/gu, '/') + '/' + name);
       }
     }
     expect(resolved.sort()).toEqual([
-      'deepseek.cpp/log.h', 'gemma4.cpp/log.h', 'parsers.cpp/log.h',
-      'parsers.h/common.h', 'parsers.h/json.h', 'translate-gemma.cpp/log.h',
+      'jinja/caps.cpp/json.h', 'jinja/lexer.cpp/unicode.h', 'jinja/string.cpp/unicode.h',
+      'jinja/value.cpp/json.h', 'jinja/value.cpp/unicode.h',
+      'parsers/deepseek.cpp/log.h', 'parsers/gemma4.cpp/log.h', 'parsers/parsers.cpp/log.h',
+      'parsers/parsers.h/common.h', 'parsers/parsers.h/json.h', 'parsers/translate-gemma.cpp/log.h',
     ]);
   });
 

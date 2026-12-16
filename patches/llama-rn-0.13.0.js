@@ -834,6 +834,49 @@ struct common_sampler * common_sampler_init(
       ["#include \"json.h\"", "#include \"../json.h\""],
     ],
   },
+  // Xcode can map a bare common.h in the parser subdirectory to Reanimated.
+  {
+    source: "vendor/llama.cpp/common/parsers/parsers.h",
+    beforeSha256: "1b02ba18ed625a19daffd44a677b6da099389447de8ec622a50151e8de68c270",
+    afterSha256: "01cc9492c760c925feb882f719903b2d59512ec09c7dd26dd82ddbbb0f70b9b7",
+    replacements: [
+      ['#include "common.h"', '#include "../common.h"'],
+      ['#include "json.h"', '#include "../json.h"'],
+    ],
+  },
+  // Keep log.h local too. A case-insensitive header map can select Yoga's Log.h.
+  {
+    source: "vendor/llama.cpp/common/parsers/deepseek.cpp",
+    beforeSha256: "6b643aafa8dfebec5a1125e0a1d58ba00e9415487e34f9567fa1588262e24844",
+    afterSha256: "075c852ce5db15da1f8464ff1161a55072ae2d1cfd910d2288a3af79e8a82661",
+    replacements: [
+      ['#include "log.h"', '#include "../log.h"'],
+    ],
+  },
+  {
+    source: "vendor/llama.cpp/common/parsers/gemma4.cpp",
+    beforeSha256: "97461510bd82f0d2792cf15b2978bd8f749ef418d14cbeed800af5d78aacce1a",
+    afterSha256: "6377fb23029db8af1b3588b778e883385b58f127b880260c4e33e3c9d77e4c61",
+    replacements: [
+      ['#include "log.h"', '#include "../log.h"'],
+    ],
+  },
+  {
+    source: "vendor/llama.cpp/common/parsers/parsers.cpp",
+    beforeSha256: "a51449b7f70d8b8010a1112afbd5668d9d73d9c83ebe6dd33c2667cf7793ca15",
+    afterSha256: "0435c9276475a40ed56e7ae827ddbd6d0dc88a6f38d9432f0c82e00ce176b7cb",
+    replacements: [
+      ['#include "log.h"', '#include "../log.h"'],
+    ],
+  },
+  {
+    source: "vendor/llama.cpp/common/parsers/translate-gemma.cpp",
+    beforeSha256: "9039df49aaf67dd641cfbe23226b10a502f3c048f74a8a8e933a5d3f21c6b565",
+    afterSha256: "94472e139dbb3971ca1704e97e056d63837f5d6c3586c58f2fab20caa0594e30",
+    replacements: [
+      ['#include "log.h"', '#include "../log.h"'],
+    ],
+  },
   // Disambiguate vendored common headers in the source build without changing framework imports.
   {
     source: "cpp/jsi/JSINativeHeaders.h",

@@ -745,6 +745,27 @@ describe('pinned llama.rn bridge and native runtime', () => {
     }
   });
 
+  it('resolves parser headers before Xcode can select Reanimated common.h or Yoga Log.h', () => {
+    const common = path.resolve(__dirname, '../../node_modules/llama.rn/vendor/llama.cpp/common');
+    const parsers = path.join(common, 'parsers');
+    const resolved = [];
+    for (const file of globSync('*.{h,cpp}', { cwd: parsers })) {
+      const source = fs.readFileSync(path.join(parsers, file), 'utf8');
+      for (const [, include] of source.matchAll(/^\s*#include\s+"([^"]+)"/gmu)) {
+        const name = path.basename(include);
+        if (!['common.h', 'json.h', 'log.h'].includes(name)) continue;
+        const local = path.resolve(parsers, include);
+        expect(local).toBe(path.join(common, name));
+        expect(fs.statSync(local).isFile()).toBe(true);
+        resolved.push(file + '/' + name);
+      }
+    }
+    expect(resolved.sort()).toEqual([
+      'deepseek.cpp/log.h', 'gemma4.cpp/log.h', 'parsers.cpp/log.h',
+      'parsers.h/common.h', 'parsers.h/json.h', 'translate-gemma.cpp/log.h',
+    ]);
+  });
+
   it('is installed by the package hook and participates in existing native provenance', () => {
     const projectRoot = path.resolve(__dirname, '../..');
     const relative = 'patches/llama-rn-0.13.0.js';

@@ -53,8 +53,15 @@ the bounded context and workspace reserve use a conservative, low-confidence pol
 Unknown overhead, including TTS loading in this stage, blocks the check rather than
 assuming zero bytes or applying a chat estimate. Preparing TTS files remains available.
 The selected pooling comes from the model by default; rank checks request rank pooling.
-An explicit QA embedding call validates dimensions and finite values, without exposing
-vectors. This compatibility check does not prepare document indexes; Stage 5 retrieval is described below.
+An explicit QA embedding call validates dimensions and finite values without exposing
+vectors. Document indexing is a separate operation described in Stage 5.
+
+Before loading an embedding or reranking model, the app waits for any earlier
+memory measurement to finish and requests a fresh one. When Android reports
+normal memory pressure and only the free memory limit falls short, the app
+checks again after 250 ms and, if needed, another 500 ms. After recovery it
+verifies the file again and confirms the full memory budget before loading.
+The same checks apply to document search.
 
 The existing artifact manifest and download queue now manage GGUF `tts_codec` (also
 called vocoder) and `lora_adapter` resources. Users bind a real source URL, published

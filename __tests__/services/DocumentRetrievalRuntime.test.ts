@@ -7,7 +7,7 @@ import {
 import { VERIFIED_RETRIEVAL_PROFILES } from '../../src/services/DocumentRetrievalProfiles';
 import { getAuxiliarySelection, validateAuxiliaryFile, claimNativePooledEmbeddingDimension } from '../../src/services/AuxiliaryModelService';
 import { registry } from '../../src/services/LocalStorageRegistry';
-import { getSystemMemorySnapshot } from '../../src/services/SystemMetricsService';
+import { getFreshMemorySnapshot } from '../../src/services/SystemMetricsService';
 import { isPrivateStorageWritable } from '../../src/services/storage';
 import { runWithIdleModelDownloads } from '../../src/services/ModelDownloadManager';
 import { llmEngineService, type AuxiliaryContextSequence } from '../../src/services/LLMEngineService';
@@ -21,7 +21,7 @@ jest.mock('../../src/services/AuxiliaryModelService', () => ({
   getAuxiliarySelection: jest.fn(), validateAuxiliaryFile: jest.fn(), claimNativePooledEmbeddingDimension: jest.fn(),
 }));
 jest.mock('../../src/services/LocalStorageRegistry', () => ({ registry: { getModel: jest.fn() } }));
-jest.mock('../../src/services/SystemMetricsService', () => ({ getSystemMemorySnapshot: jest.fn() }));
+jest.mock('../../src/services/SystemMetricsService', () => ({ getFreshMemorySnapshot: jest.fn() }));
 jest.mock('../../src/services/FileSystemSetup', () => ({ getModelsDir: () => 'file:///models/' }));
 jest.mock('../../src/services/storage', () => ({ isPrivateStorageWritable: jest.fn() }));
 jest.mock('../../src/store/storage', () => ({ getAppStorage: jest.fn() }));
@@ -69,7 +69,7 @@ beforeEach(() => {
   jest.mocked(registry.getModel).mockImplementation(id => models.find(entry => entry.id === id));
   jest.mocked(validateAuxiliaryFile).mockResolvedValue(undefined as never);
   jest.mocked(isPrivateStorageWritable).mockReturnValue(true);
-  jest.mocked(getSystemMemorySnapshot).mockResolvedValue({ availableBytes: 4 * 2 ** 30, freeBytes: 4 * 2 ** 30,
+  jest.mocked(getFreshMemorySnapshot).mockReset().mockResolvedValue({ availableBytes: 4 * 2 ** 30, freeBytes: 4 * 2 ** 30,
     thresholdBytes: 0, lowMemory: false } as never);
   jest.mocked(getLlamaBuildInfo).mockReturnValue({ version: '0.13.0', build: 'fixture' } as never);
   jest.mocked(runWithIdleModelDownloads).mockImplementation(operation => operation());
@@ -109,15 +109,15 @@ describe('DocumentRetrievalRuntime production adapter', () => {
     [{ availableBytes: 8 * 2 ** 30, platform: 'android', freeBytes: 1, pressureLevel: 'warning' }, 'memory_insufficient'],
     [{ availableBytes: 8 * 2 ** 30, platform: 'android', freeBytes: 1, pressureLevel: 'normal', processAvailableBytes: 5 }, 'memory_insufficient'],
   ] as const)('reports the limiting memory condition for %j', async (snapshot, code) => {
-    jest.mocked(getSystemMemorySnapshot).mockResolvedValue(snapshot as never);
+    jest.mocked(getFreshMemorySnapshot).mockResolvedValue(snapshot as never);
     await expect(resolveRetrievalRuntimeBinding('embedding', options()).request.beforeInit?.()).rejects.toMatchObject({ code });
-    expect(getSystemMemorySnapshot).toHaveBeenCalledTimes(1);
+    expect(getFreshMemorySnapshot).toHaveBeenCalledTimes(1);
   });
 
   it('reports an unreadable memory snapshot without leaking native errors', async () => {
-    jest.mocked(getSystemMemorySnapshot).mockRejectedValueOnce(new Error('private native detail'));
+    jest.mocked(getFreshMemorySnapshot).mockRejectedValueOnce(new Error('private native detail'));
     await expect(resolveRetrievalRuntimeBinding('embedding', options()).request.beforeInit?.()).rejects.toMatchObject({ code: 'memory_unknown' });
-    expect(getSystemMemorySnapshot).toHaveBeenCalledTimes(1);
+    expect(getFreshMemorySnapshot).toHaveBeenCalledTimes(1);
   });
 
   it('accounts for live model/work buffers, retained cache and restoration headroom', async () => {
@@ -125,20 +125,20 @@ describe('DocumentRetrievalRuntime production adapter', () => {
       + 512 * 384 * 4 * 32 + DOCUMENT_RETRIEVAL_LIMITS.cacheBytes + 16 * 2 ** 20);
     expect(estimateRetrievalWorkingBytes(rerankerProfile)).toBeGreaterThan(rerankerProfile.modelBytes * 2);
     const budget = estimateRetrievalWorkingBytes(embeddingProfile);
-    jest.mocked(getSystemMemorySnapshot).mockResolvedValue({ availableBytes: budget, freeBytes: budget,
+    jest.mocked(getFreshMemorySnapshot).mockResolvedValue({ availableBytes: budget, freeBytes: budget,
       thresholdBytes: 1, lowMemory: false } as never);
     await expect(resolveRetrievalRuntimeBinding('embedding', options()).request.beforeInit?.()).rejects.toMatchObject({ code: 'memory_insufficient' });
   });
 
   it.each(['recover', 'still short', 'pressure rises', 'drops after verification', 'cancel', 'selection change'] as const)(
-    'checks a transient Android free-memory shortfall once and preserves ownership on %s', async situation => {
+    'bounds recovery of a transient Android free-memory shortfall and preserves ownership on %s', async situation => {
       jest.useFakeTimers();
       try {
         const controller = new AbortController();
         const required = estimateRetrievalWorkingBytes(embeddingProfile);
         const normal = { platform: 'android', pressureLevel: 'normal', lowMemory: false, availableBytes: 3 * 2 ** 30, freeBytes: required };
         const short = { ...normal, freeBytes: required - 1 };
-        const read = jest.mocked(getSystemMemorySnapshot);
+        const read = jest.mocked(getFreshMemorySnapshot);
         read.mockResolvedValueOnce(short as never);
         read.mockResolvedValue((situation === 'recover' ? normal : short) as never);
         if (situation === 'pressure rises') read.mockResolvedValueOnce({ ...normal, pressureLevel: 'warning' } as never);
@@ -158,8 +158,36 @@ describe('DocumentRetrievalRuntime production adapter', () => {
         }
         const rechecked = situation === 'recover' || situation === 'drops after verification';
         expect(validateAuxiliaryFile).toHaveBeenCalledTimes(rechecked ? 2 : 1);
-        const retry = situation === 'still short' || situation === 'pressure rises';
-        expect(read).toHaveBeenCalledTimes(rechecked ? 3 : retry ? 2 : 1);
+        const reads = rechecked || situation === 'still short' ? 3 : situation === 'pressure rises' ? 2 : 1;
+        expect(read).toHaveBeenCalledTimes(reads);
+      } finally { jest.useRealTimers(); }
+    });
+
+  it.each(['recover', 'selection change', 'cancel'] as const)(
+    'rechecks ownership while waiting for Android to release file cache (%s)', async situation => {
+      jest.useFakeTimers();
+      try {
+        const required = estimateRetrievalWorkingBytes(embeddingProfile);
+        const normal = { platform: 'android', pressureLevel: 'normal', lowMemory: false, availableBytes: 3 * 2 ** 30, freeBytes: required };
+        const short = { ...normal, freeBytes: required - 1 };
+        const read = jest.mocked(getFreshMemorySnapshot);
+        read.mockResolvedValueOnce(short as never).mockResolvedValueOnce(short as never).mockResolvedValue(normal as never);
+        const controller = new AbortController();
+        const { request } = resolveRetrievalRuntimeBinding('embedding', { ...options(), signal: controller.signal });
+        const attempt = request.beforeInit!().catch(error => error);
+        await jest.advanceTimersByTimeAsync(250);
+        if (situation === 'cancel') controller.abort();
+        if (situation === 'selection change') jest.mocked(getAuxiliarySelection).mockReturnValue(undefined);
+        await jest.advanceTimersByTimeAsync(500);
+        if (situation === 'recover') {
+          await expect(attempt).resolves.toBeUndefined();
+          expect(read).toHaveBeenCalledTimes(4);
+          expect(validateAuxiliaryFile).toHaveBeenCalledTimes(2);
+        } else {
+          await expect(attempt).resolves.toMatchObject({ code: situation === 'cancel' ? 'cancelled' : 'ownership_changed' });
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(validateAuxiliaryFile).toHaveBeenCalledTimes(1);
+        }
       } finally { jest.useRealTimers(); }
     });
 
@@ -168,7 +196,7 @@ describe('DocumentRetrievalRuntime production adapter', () => {
     try {
       const required = estimateRetrievalWorkingBytes(embeddingProfile);
       const snapshot = { platform: 'android', pressureLevel: 'normal', lowMemory: false, availableBytes: 3 * 2 ** 30 };
-      const read = jest.mocked(getSystemMemorySnapshot);
+      const read = jest.mocked(getFreshMemorySnapshot);
       read.mockResolvedValueOnce({ ...snapshot, freeBytes: required - 1 } as never);
       if (afterIntegrity) read.mockResolvedValueOnce({ ...snapshot, freeBytes: required } as never);
       read.mockResolvedValue(snapshot as never);
@@ -193,7 +221,7 @@ describe('DocumentRetrievalRuntime production adapter', () => {
     expect(binding.request.isCurrent()).toBe(false);
     gate.resolve();
     await expect(admission).rejects.toMatchObject({ code: 'ownership_changed' });
-    expect(getSystemMemorySnapshot).not.toHaveBeenCalled();
+    expect(getFreshMemorySnapshot).not.toHaveBeenCalled();
   });
 
   it('shares the download mutation lease, run owner, cancellation and restoration callback', async () => {

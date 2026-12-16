@@ -6,6 +6,7 @@ import {
   invalidateAppCacheDirectorySizeMeasurement,
 } from '../../src/services/SystemMetricsService';
 import { performanceMonitor } from '../../src/services/PerformanceMonitor';
+import { validateAuxiliaryModelBeforeInit } from '../../src/services/AuxiliaryModelAdmission';
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -54,6 +55,27 @@ describe('SystemMetricsService', () => {
     }
     expect(read).toHaveBeenCalledTimes(2);
     await expect(getFreshMemorySnapshot(5000)).resolves.toMatchObject({ appUsedBytes: 800e6 });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('bases auxiliary admission on the reading after chat detaches (lowMemory=%s)', async lowMemory => {
+    const read = NativeModules.SystemMetrics.getMemorySnapshot as jest.Mock;
+    const earlier = createDeferred<unknown>();
+    const memory = { totalBytes: 8e9, availableBytes: 4e9, freeBytes: 1e9, pressureLevel: 'normal' };
+    read.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce({ ...memory, lowMemory });
+    const display = getSystemMemorySnapshot();
+    const admission = validateAuxiliaryModelBeforeInit({
+      requiredBytes: 300e6,
+      assertCurrent: () => undefined,
+      validateFile: async () => 'embedding.gguf',
+      memoryError: code => new Error(code),
+    });
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(1);
+    earlier.resolve({ ...memory, lowMemory: !lowMemory });
+    await display;
+    if (lowMemory) await expect(admission).rejects.toThrow('memory_insufficient');
+    else await expect(admission).resolves.toBeUndefined();
     expect(read).toHaveBeenCalledTimes(2);
   });
 

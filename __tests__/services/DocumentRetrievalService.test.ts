@@ -10,7 +10,7 @@ import { VERIFIED_RETRIEVAL_PROFILES } from '../../src/services/DocumentRetrieva
 import { rankDocumentContextCandidates, type DocumentContextChunk } from '../../src/services/DocumentContextService';
 import { getAuxiliarySelection, validateAuxiliaryFile, claimNativePooledEmbeddingDimension } from '../../src/services/AuxiliaryModelService';
 import { registry } from '../../src/services/LocalStorageRegistry';
-import { getSystemMemorySnapshot } from '../../src/services/SystemMetricsService';
+import { getFreshMemorySnapshot } from '../../src/services/SystemMetricsService';
 import { isPrivateStorageWritable } from '../../src/services/storage';
 import { getAppStorage, type AppStorageFacade } from '../../src/store/storage';
 import { useChatStore } from '../../src/store/chatStore';
@@ -27,7 +27,7 @@ jest.mock('../../src/services/AuxiliaryModelService', () => ({
   getAuxiliarySelection: jest.fn(), validateAuxiliaryFile: jest.fn(), claimNativePooledEmbeddingDimension: jest.fn(),
 }));
 jest.mock('../../src/services/LocalStorageRegistry', () => ({ registry: { getModel: jest.fn() } }));
-jest.mock('../../src/services/SystemMetricsService', () => ({ getSystemMemorySnapshot: jest.fn() }));
+jest.mock('../../src/services/SystemMetricsService', () => ({ getFreshMemorySnapshot: jest.fn() }));
 jest.mock('../../src/services/FileSystemSetup', () => ({ getModelsDir: () => 'file:///models/' }));
 jest.mock('../../src/services/storage', () => ({ isPrivateStorageWritable: jest.fn(),
   PrivateStorageUnavailableError: jest.requireActual('../../src/services/storage').PrivateStorageUnavailableError }));
@@ -132,7 +132,7 @@ beforeEach(() => {
   jest.mocked(validateAuxiliaryFile).mockResolvedValue(undefined as never);
   jest.mocked(isPrivateStorageWritable).mockReturnValue(true);
   jest.mocked(RNFS.hash).mockResolvedValue('a'.repeat(64));
-  jest.mocked(getSystemMemorySnapshot).mockResolvedValue({ availableBytes: 4 * 2 ** 30, freeBytes: 4 * 2 ** 30,
+  jest.mocked(getFreshMemorySnapshot).mockReset().mockResolvedValue({ availableBytes: 4 * 2 ** 30, freeBytes: 4 * 2 ** 30,
     thresholdBytes: 0, lowMemory: false } as never);
   jest.mocked(llmEngineService.runWithAuxiliarySequence).mockImplementation(async (request, operation) => {
     sequenceEvents.push('detach:A');
@@ -312,7 +312,7 @@ describe('DocumentRetrievalService production routing', () => {
   });
 
   it.each(['memory_unknown', 'memory_insufficient'] as const)('keeps keyword results and restores the chat after %s', async reason => {
-    jest.mocked(getSystemMemorySnapshot).mockResolvedValue((reason === 'memory_unknown' ? null
+    jest.mocked(getFreshMemorySnapshot).mockResolvedValue((reason === 'memory_unknown' ? null
       : { availableBytes: 3 * 2 ** 30, freeBytes: 1, lowMemory: false }) as never);
     const result = await retrieveDocumentCandidates('water', [entry()], hybrid, options());
     expect(result).toMatchObject({ actualMode: 'lexical', fallbackReason: reason });

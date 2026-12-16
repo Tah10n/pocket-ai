@@ -5,7 +5,7 @@ import { getSettings, updateSettings, resetSettings, clearAuxiliaryBindingsForMo
 import { llmEngineService } from '../../src/services/LLMEngineService';
 import { AppError } from '../../src/services/AppError';
 import { registry } from '../../src/services/LocalStorageRegistry';
-import { getSystemMemorySnapshot } from '../../src/services/SystemMetricsService';
+import { getFreshMemorySnapshot } from '../../src/services/SystemMetricsService';
 import { LifecycleStatus, ModelAccessState, type ModelArtifactMetadata, type ModelMetadata } from '../../src/types/models';
 import { useChatStore } from '../../src/store/chatStore';
 import { useDownloadStore } from '../../src/store/downloadStore';
@@ -18,7 +18,7 @@ jest.mock('../../src/services/LLMEngineService', () => ({ llmEngineService: {
   hasAuxiliaryContextOperation: jest.fn(() => false), runWithAuxiliaryContext: jest.fn(),
   runWithIdleModelResources: jest.fn((operation: () => Promise<unknown>) => operation()),
 } }));
-jest.mock('../../src/services/SystemMetricsService', () => ({ getSystemMemorySnapshot: jest.fn() }));
+jest.mock('../../src/services/SystemMetricsService', () => ({ getFreshMemorySnapshot: jest.fn() }));
 jest.mock('../../src/services/FileSystemSetup', () => ({ getModelsDir: () => 'file:///models/' }));
 jest.mock('../../src/utils/ggufValidation', () => ({ validateGgufFileHeader: jest.fn(async () => ({ ok: true })), GgufValidationError: class extends Error {} }));
 
@@ -45,7 +45,7 @@ beforeEach(() => {
   engine.hasAuxiliaryContextOperation.mockReturnValue(false);
   jest.mocked(FileSystem.getInfoAsync).mockResolvedValue({ exists: true, isDirectory: false, size: 25_000_000, uri: 'file:///models/file.gguf', modificationTime: 1 });
   jest.mocked(RNFS.hash).mockResolvedValue(hash);
-  jest.mocked(getSystemMemorySnapshot).mockResolvedValue({ availableBytes: 2 ** 30, freeBytes: 2 ** 30, thresholdBytes: 0, lowMemory: false } as never);
+  jest.mocked(getFreshMemorySnapshot).mockReset().mockResolvedValue({ availableBytes: 2 ** 30, freeBytes: 2 ** 30, thresholdBytes: 0, lowMemory: false } as never);
   engine.runWithAuxiliaryContext.mockImplementation(async (request, operation) => {
     await request.beforeInit?.();
     return operation(context as never);
@@ -140,7 +140,7 @@ it('does not promote a successful load to an embedding operation', async () => {
 
 it.each([null, { availableBytes: 32, freeBytes: 32, thresholdBytes: 0, lowMemory: false }])('rejects unknown or insufficient live memory after chat detaches', async (snapshot) => {
   selectAuxiliaryModel('embedding', model());
-  jest.mocked(getSystemMemorySnapshot).mockResolvedValue(snapshot as never);
+  jest.mocked(getFreshMemorySnapshot).mockResolvedValue(snapshot as never);
   await expect(checkAuxiliaryModel('embedding')).rejects.toMatchObject({ code: snapshot ? 'memory_insufficient' : 'memory_unknown' });
   expect(context.embedding).not.toHaveBeenCalled();
   expect(registry.getModel('embed/b')?.roleValidation).toBeUndefined();
@@ -155,7 +155,7 @@ it.each([
   [null, 'memory_unknown'],
 ] as const)('rejects an unsafe or unreadable snapshot without waiting for recovery (%j)', async (overrides, code) => {
   selectAuxiliaryModel('embedding', model());
-  const read = jest.mocked(getSystemMemorySnapshot);
+  const read = jest.mocked(getFreshMemorySnapshot);
   if (overrides) {
     read.mockResolvedValue({ platform: 'android', pressureLevel: 'normal', availableBytes: 2 ** 30,
       freeBytes: 2 ** 30, lowMemory: false, ...overrides } as never);
@@ -170,13 +170,21 @@ it.each([
 
 it.each([
   ['recovers', undefined, 3, 3],
-  ['still short', 'memory_insufficient', 2, 2],
+  ['late recovery', undefined, 4, 3],
+  ['still short', 'memory_insufficient', 3, 2],
+  ['process limit falls', 'memory_insufficient', 2, 2],
+  ['OS threshold rises', 'memory_insufficient', 2, 2],
+  ['late pressure', 'memory_insufficient', 3, 2],
+  ['late measurement lost', 'memory_unknown', 3, 2],
+  ['late cancellation', 'cancelled', 2, 2],
+  ['late file change', 'integrity_failed', 3, 3],
+  ['late drop after verification', 'memory_insufficient', 4, 3],
   ['measurement lost', 'memory_unknown', 2, 2],
   ['drops after verification', 'memory_insufficient', 3, 3],
   ['file changed', 'integrity_failed', 2, 3],
   ['cancelled', 'cancelled', 1, 2],
   ['selection changed', 'selection_changed', 1, 2],
-] as const)('rechecks Android free memory once after detaching chat when the check is %s', async (scenario, code, reads, hashes) => {
+] as const)('bounds Android memory checks after detaching chat when the check is %s', async (scenario, code, reads, hashes) => {
   jest.useFakeTimers();
   try {
     selectAuxiliaryModel('embedding', model());
@@ -184,19 +192,34 @@ it.each([
     const freeBytes = estimateAuxiliaryCheckBytes(model(), 'embedding')!;
     const normal = { platform: 'android', pressureLevel: 'normal', lowMemory: false, availableBytes: 2 ** 30, freeBytes };
     const short = { ...normal, freeBytes: freeBytes - 1 };
-    const read = jest.mocked(getSystemMemorySnapshot);
+    const read = jest.mocked(getFreshMemorySnapshot);
     read.mockResolvedValueOnce(short as never).mockResolvedValue(normal as never);
     const result = checkAuxiliaryModel('embedding', { signal: controller.signal, verifyEmbedding: true }).catch(error => error);
     await jest.advanceTimersByTimeAsync(10);
     expect(read).toHaveBeenCalledTimes(1);
     expect(context.embedding).not.toHaveBeenCalled();
     if (scenario === 'still short') read.mockResolvedValue(short as never);
+    if (scenario === 'process limit falls') read.mockResolvedValueOnce({ ...short, processAvailableBytes: 1 } as never);
+    if (scenario === 'OS threshold rises') read.mockResolvedValueOnce({ ...short, thresholdBytes: 2 ** 30 } as never);
+    if (scenario.startsWith('late ')) read.mockResolvedValueOnce(short as never);
     if (scenario === 'measurement lost') read.mockResolvedValue({ ...normal, freeBytes: undefined } as never);
     if (scenario === 'drops after verification') read.mockResolvedValueOnce(normal as never).mockResolvedValue(short as never);
     if (scenario === 'file changed') jest.mocked(RNFS.hash).mockResolvedValue('b'.repeat(64));
     if (scenario === 'cancelled') controller.abort();
     if (scenario === 'selection changed') clearAuxiliaryBindingsForModel('embed/b');
-    await jest.advanceTimersByTimeAsync(250);
+    await jest.advanceTimersByTimeAsync(240);
+    if (scenario.startsWith('late ') || scenario === 'still short') {
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(context.embedding).not.toHaveBeenCalled();
+      if (scenario === 'late cancellation') controller.abort();
+      if (scenario === 'late pressure') read.mockResolvedValue({ ...normal, pressureLevel: 'warning' } as never);
+      if (scenario === 'late measurement lost') read.mockResolvedValue({ ...normal, freeBytes: undefined } as never);
+      if (scenario === 'late file change') jest.mocked(RNFS.hash).mockResolvedValue('b'.repeat(64));
+      if (scenario === 'late drop after verification') read.mockResolvedValueOnce(normal as never).mockResolvedValue(short as never);
+      await jest.advanceTimersByTimeAsync(499);
+      expect(read).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(1);
+    }
     if (code) {
       await expect(result).resolves.toMatchObject({ code });
       expect(context.embedding).not.toHaveBeenCalled();
@@ -217,7 +240,7 @@ it('surfaces a failed chat restore after cancelling an Android memory recheck', 
   try {
     selectAuxiliaryModel('embedding', model());
     const controller = new AbortController();
-    jest.mocked(getSystemMemorySnapshot).mockResolvedValue({ platform: 'android', pressureLevel: 'normal',
+    jest.mocked(getFreshMemorySnapshot).mockResolvedValue({ platform: 'android', pressureLevel: 'normal',
       availableBytes: 2 ** 30, freeBytes: 1, lowMemory: false } as never);
     engine.runWithAuxiliaryContext.mockImplementationOnce(async request => {
       await expect(request.beforeInit!()).rejects.toMatchObject({ code: 'cancelled' });

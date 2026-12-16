@@ -1,5 +1,5 @@
 import { resolveConservativeAvailableMemoryBudget } from '../memory/budget';
-import { getSystemMemorySnapshot } from './SystemMetricsService';
+import { getFreshMemorySnapshot } from './SystemMetricsService';
 
 type AdmissionOptions = {
   requiredBytes: number;
@@ -10,7 +10,9 @@ type AdmissionOptions = {
 
 async function readMemory({ assertCurrent, memoryError }: AdmissionOptions) {
   assertCurrent();
-  const snapshot = await getSystemMemorySnapshot().catch(() => null);
+  // An in-flight UI measurement can still describe the previous context or
+  // predate the file integrity check. Both low and high stale readings matter.
+  const snapshot = await getFreshMemorySnapshot(0, { afterInFlight: true }).catch(() => null);
   assertCurrent();
   if (!snapshot) throw memoryError('memory_unknown');
   if (snapshot.lowMemory || snapshot.pressureLevel === 'critical') {
@@ -21,7 +23,7 @@ async function readMemory({ assertCurrent, memoryError }: AdmissionOptions) {
   return { snapshot, budget };
 }
 
-async function confirmAndroidMemoryRecovery(options: AdmissionOptions) {
+async function readAndroidRecovery(options: AdmissionOptions) {
   const { snapshot, budget } = await readMemory(options);
   options.assertCurrent();
   // Losing the original limiting measurement is not evidence of recovery.
@@ -29,9 +31,8 @@ async function confirmAndroidMemoryRecovery(options: AdmissionOptions) {
     || !Number.isFinite(snapshot.freeBytes) || snapshot.freeBytes < 0) {
     throw options.memoryError('memory_unknown');
   }
-  if (snapshot.pressureLevel !== 'normal' || budget < options.requiredBytes) {
-    throw options.memoryError('memory_insufficient');
-  }
+  if (snapshot.pressureLevel !== 'normal') throw options.memoryError('memory_insufficient');
+  return { snapshot, budget };
 }
 
 /** Validate the file and live memory after detaching chat, immediately before native init. */
@@ -39,21 +40,31 @@ export async function validateAuxiliaryModelBeforeInit(options: AdmissionOptions
   const { assertCurrent, validateFile, requiredBytes, memoryError } = options;
   assertCurrent();
   await validateFile();
-  const { snapshot, budget } = await readMemory(options);
+  let reading = await readMemory(options);
   assertCurrent();
-  if (budget >= requiredBytes) return;
+  if (reading.budget >= requiredBytes) return;
 
   // Android may still be reclaiming file cache after chat detaches. Only an isolated
   // MemFree shortfall warrants a wait. The uncapped figure can never authorize a load.
-  const mayRecover = snapshot.platform === 'android' && snapshot.pressureLevel === 'normal' && snapshot.freeBytes === budget;
-  const otherLimits = mayRecover
-    ? resolveConservativeAvailableMemoryBudget({ ...snapshot, freeBytes: undefined }, { strictFreeCap: true })
-    : null;
-  if (otherLimits === null || otherLimits < requiredBytes) throw memoryError('memory_insufficient');
-  await new Promise<void>(resolve => setTimeout(resolve, 250));
-  await confirmAndroidMemoryRecovery(options);
-  assertCurrent();
-  await validateFile();
-  await confirmAndroidMemoryRecovery(options);
-  assertCurrent();
+  for (const delayMs of [250, 500]) {
+    const { snapshot, budget } = reading;
+    if (snapshot.platform !== 'android' || snapshot.pressureLevel !== 'normal' || snapshot.freeBytes !== budget) break;
+    const otherLimits = resolveConservativeAvailableMemoryBudget(
+      { ...snapshot, freeBytes: undefined }, { strictFreeCap: true },
+    );
+    if (otherLimits === null || otherLimits < requiredBytes) break;
+
+    await new Promise<void>(resolve => setTimeout(resolve, delayMs));
+    reading = await readAndroidRecovery(options);
+    assertCurrent();
+    if (reading.budget < requiredBytes) continue;
+
+    await validateFile();
+    const confirmed = await readAndroidRecovery(options);
+    assertCurrent();
+    if (confirmed.budget >= requiredBytes) return;
+    // Losing the recovered budget during verification ends this attempt.
+    break;
+  }
+  throw memoryError('memory_insufficient');
 }

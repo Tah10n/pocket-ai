@@ -23,6 +23,7 @@ import type {
 import type { SemanticForegroundRole } from '../../design-system/themes/foreground';
 import { useMaterialEnvironment } from '../../design-system/materials/MaterialEnvironmentProvider';
 import {
+  canScrollUnderCatalogControls,
   themeNeedsAndroidTargetBlur,
   themeUsesAndroidLiquidGlass,
 } from '../../design-system/materials/resolver';
@@ -37,7 +38,8 @@ import {
 import { MaterialSymbols, type MaterialSymbolsProps } from './MaterialSymbols';
 import { Text, composeTextRole } from './text';
 import { setActiveAndroidBlurTarget, type AndroidBlurTargetRef } from '../../utils/androidBlur';
-import { getNativeBottomSafeAreaInset } from '../../utils/safeArea';
+import { KeyboardViewport, useDockedModalKeyboard } from './ModalKeyboardBoundary';
+import { getNativeBottomSafeAreaInset, getNativeSafeAreaInset } from '../../utils/safeArea';
 import { buttonLayoutTokens, screenChromeTokens, screenLayoutMetrics, screenLayoutTokens, type ThemeTone } from '../../utils/themeTokens';
 import { useTheme } from '../../providers/ThemeProvider';
 import {
@@ -46,6 +48,7 @@ import {
   screenInlineInputGeometryByVariant,
   screenTextFieldGeometryBySize,
   segmentedControlGeometry,
+  wrappingSegmentedControlGeometry,
 } from './controlGeometry';
 
 interface ScreenHeaderShellProps {
@@ -73,6 +76,7 @@ interface ScreenContentProps {
 
 interface ScreenRootProps {
   children: React.ReactNode;
+  avoidKeyboard?: boolean;
   className?: string;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -368,6 +372,14 @@ interface ScreenSegmentedControlProps {
   disabled?: boolean;
   density?: 'compact' | 'default';
   embedded?: boolean;
+  wrap?: boolean;
+}
+
+export function useScrollUnderCatalogControls() {
+  const { resolvedTheme } = useTheme();
+  const environment = useMaterialEnvironment();
+  return resolvedTheme.components.header.presentation === 'overlay'
+    && canScrollUnderCatalogControls(resolvedTheme.materials, environment);
 }
 
 export function useAndroidLiquidGlassSceneRefresh() {
@@ -474,6 +486,7 @@ export function ScreenHeaderShell({
 
 export function ScreenRoot({
   children,
+  avoidKeyboard = false,
   className,
   style,
   testID,
@@ -491,6 +504,7 @@ export function ScreenRoot({
   const isFocused = useIsFocused();
   const shouldUseAndroidLiquidGlass = environment.platform === 'android'
     && environment.androidLiquidGlassAvailable
+    && environment.transparencyState === 'allowed'
     && hasAndroidLiquidGlassChrome;
   const shouldMountAndroidLiquidGlassProvider = environment.platform === 'android'
     && environment.androidLiquidGlassAvailable;
@@ -551,7 +565,7 @@ export function ScreenRoot({
         <ScreenHeaderInsetContext.Provider value={headerInset}>
           <AndroidBlurSampleTargetProvider target={androidBlurSampleTarget}>
             <AndroidBlurBoundaryProvider boundary={androidSceneBoundary}>
-              {children}
+              {avoidKeyboard ? <KeyboardViewport surface="screen">{children}</KeyboardViewport> : children}
             </AndroidBlurBoundaryProvider>
           </AndroidBlurSampleTargetProvider>
         </ScreenHeaderInsetContext.Provider>
@@ -964,7 +978,7 @@ export function ScreenIconButton({
       name={iconName}
       size={iconSize}
       className={iconClassName}
-      colorRole={iconColorRole ?? (iconClassName ? undefined : colorRole)}
+      colorRole={iconColorRole ?? colorRole}
     />
   );
 
@@ -1028,7 +1042,7 @@ export function ScreenIconTile({
           size={iconSize}
           className={iconClassName}
           color={iconColor}
-          colorRole={iconColorRole ?? (iconColor || iconClassName ? undefined : getToneIconForegroundRole(materialTone))}
+          colorRole={iconColorRole ?? getToneIconForegroundRole(materialTone)}
         />
       )}
     </MaterialSurface>
@@ -1192,11 +1206,11 @@ export function ScreenBadge({
           name={iconName}
           size={iconSize}
           className={iconClassName}
-          colorRole={iconClassName ? undefined : iconColorRole}
+          colorRole={iconColorRole}
         />
       ) : null}
       <Text
-        colorRole={textColorRole ?? (textClassName ? undefined : colorRole)}
+        colorRole={textColorRole ?? colorRole}
         className={joinClassNames(
           composeTextRole(size === 'micro' ? 'eyebrow' : 'chip'),
           textClassName,
@@ -1234,7 +1248,7 @@ export function ScreenChip({
       ) : null}
       <Text
         numberOfLines={1}
-        colorRole={textClassName ? undefined : colorRole}
+        colorRole={colorRole}
         className={joinClassNames(composeTextRole('chip', 'min-w-0 shrink'), textClassName)}
       >
         {label}
@@ -1373,7 +1387,14 @@ export function ScreenInlineInput({
       style={[geometry.style, style]}
     >
       {leadingAccessory ? <Box className="shrink-0">{leadingAccessory}</Box> : null}
-      <Input material={null} className={joinClassNames(screenLayoutTokens.inlineInputShellClassName, leadingAccessory ? 'ml-2' : undefined)}>
+      <Input
+        material={null}
+        className={joinClassNames(
+          screenLayoutTokens.inlineInputShellClassName,
+          variant === 'search' ? 'h-full' : undefined,
+          leadingAccessory ? 'ml-2' : undefined,
+        )}
+      >
         <InputField
           {...props}
           testID={testID}
@@ -1396,19 +1417,24 @@ export function ScreenSegmentedControl({
   disabled = false,
   density = 'default',
   embedded = false,
+  wrap = false,
 }: ScreenSegmentedControlProps) {
-  const geometry = density === 'compact'
-    ? compactSegmentedControlGeometry
-    : segmentedControlGeometry;
+  const geometry = wrap ? wrappingSegmentedControlGeometry
+    : density === 'compact' ? compactSegmentedControlGeometry : segmentedControlGeometry;
+  // Leave room for two pairs of formats or two rows of effort levels on a
+  // phone. Keep long labels free to take more space and wrap at larger scales.
+  const minOptionWidth = wrap && options.length === 4 ? 104
+    : wrap && options.length === 5 ? 76 : undefined;
   const renderLabel = (option: ScreenSegmentedControlOption, isActive: boolean) => {
     const labelKey = `${option.key}-${isActive ? 'active' : 'inactive'}-label`;
 
     return (
       <Text
         key={labelKey}
-        numberOfLines={1}
-        adjustsFontSizeToFit
-        minimumFontScale={0.85}
+        numberOfLines={wrap ? undefined : 1}
+        maxFontSizeMultiplier={!wrap && density === 'compact' ? 1.6 : undefined}
+        adjustsFontSizeToFit={!wrap}
+        minimumFontScale={wrap ? undefined : 0.85}
         colorRole={isActive ? 'onAccent' : 'secondary'}
         className={composeTextRole('action', 'text-center')}
       >
@@ -1422,7 +1448,7 @@ export function ScreenSegmentedControl({
       testID={testID}
       accessibilityRole="tablist"
       material={embedded ? null : { role: 'control', variant: 'inline', tone: 'neutral' }}
-      shape="full"
+      shape={wrap ? 'md' : 'full'}
       className={joinClassNames(
         'flex-row',
         disabled ? 'opacity-60' : undefined,
@@ -1441,12 +1467,12 @@ export function ScreenSegmentedControl({
             }
           },
           disabled,
-          hitSlop: density === 'compact' ? 8 : undefined,
+          hitSlop: !wrap && density === 'compact' ? 8 : undefined,
           accessibilityRole: 'tab' as const,
           accessibilityLabel: option.accessibilityLabel || option.label,
           accessibilityState: { selected: isActive, disabled },
           className: itemClassName,
-          style: geometry.item,
+          style: minOptionWidth ? [geometry.item, { minWidth: minOptionWidth }] : geometry.item,
         };
 
         return (
@@ -1495,8 +1521,10 @@ export function ScreenSheet({
 }: ScreenSheetProps) {
   const insets = useSafeAreaInsets();
   const nativeBottomInset = getNativeBottomSafeAreaInset(insets.bottom);
+  const docked = useDockedModalKeyboard();
   const bottomInsetStyle = {
-    paddingBottom: screenLayoutMetrics.sheetBottomInset + nativeBottomInset,
+    flexShrink: 1,
+    paddingBottom: docked ? 10 : screenLayoutMetrics.sheetBottomInset + nativeBottomInset,
   };
 
   return (
@@ -1506,7 +1534,7 @@ export function ScreenSheet({
       material={{ role: 'chrome', variant: 'sheet' }}
       shape="sheet"
       className={joinClassNames('max-h-[88%]', className)}
-      style={style}
+      style={docked ? [style, { maxHeight: '100%' }] : style}
     >
       <Box
         className={screenLayoutTokens.sheetContentPaddingClassName}
@@ -1523,9 +1551,12 @@ export function ScreenModalOverlay({
   className,
   testID,
 }: ScreenModalOverlayProps) {
+  const insets = useSafeAreaInsets();
+  const docked = useDockedModalKeyboard();
   return (
     <MaterialSurface
       testID={testID}
+      style={docked ? { paddingTop: getNativeSafeAreaInset(insets.top) } : undefined}
       material={{ role: 'overlay', variant: 'scrim' }}
       shape="none"
       className={joinClassNames(

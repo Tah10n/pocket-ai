@@ -12,6 +12,8 @@ import type {
   ModelInputCapabilitySnapshot,
   NativeInputModality,
 } from '../types/modelInputCapabilities';
+import { getAdapterGguf, isUnsupportedMtpDraft } from '../utils/ggufSelection';
+import { getDecisionOnlyGguf } from '../utils/modelRoles';
 import type { ProjectorArtifact, ProjectorMatchStatus, VisionCapabilitySource } from '../types/multimodal';
 import {
   buildHuggingFaceResolveUrl,
@@ -155,6 +157,7 @@ export type CatalogSafeNativeCapabilityContext = {
 
 function compactPersistedGgufMetadata(
   gguf: ModelGgufMetadata | undefined,
+  keepRemoteDeclaration: boolean,
 ): ModelGgufMetadata | undefined {
   if (!gguf) {
     return undefined;
@@ -185,6 +188,7 @@ function compactPersistedGgufMetadata(
     }
   });
 
+  if (keepRemoteDeclaration) Object.assign(compact, getDecisionOnlyGguf(gguf), getAdapterGguf(gguf));
   return Object.keys(compact).length > 0 ? compact : undefined;
 }
 
@@ -893,7 +897,22 @@ function sanitizeCatalogModelArtifacts(
   }
 
   for (const artifact of model.artifacts ?? []) {
+    // Explicit resource bindings (including signed source URLs embedded in IDs)
+    // are private registry state, never anonymous catalog-cache metadata.
+    if (artifact.boundToModelIdentity !== undefined || artifact.selected !== undefined) continue;
+    if (artifact.kind === 'tts_codec' || artifact.kind === 'lora_adapter') {
+      const identity = resolveHuggingFaceResolveIdentity(artifact.downloadUrl);
+      if (identity && normalizeHuggingFaceFilePath(artifact.remoteFileName) === identity.filePath
+        && resolveHuggingFaceRevision(artifact.hfRevision) === identity.revision
+        && identity.filePath.toLowerCase().endsWith('.gguf')) {
+        artifacts.push({ id: artifact.id, kind: artifact.kind, requiredFor: [], hfRevision: identity.revision,
+          remoteFileName: identity.filePath, downloadUrl: buildHuggingFaceResolveUrl(identity.repoId, identity.filePath, identity.revision),
+          sizeBytes: artifact.sizeBytes, ...(artifact.sha256 ? { sha256: artifact.sha256 } : {}), installState: 'remote' });
+      }
+      continue;
+    }
     if (artifact.kind === 'speculative_draft') {
+      if (isUnsupportedMtpDraft(artifact)) continue;
       const artifactIdentity = resolveCatalogProjectorArtifactIdentity(artifact);
       const owningRepoId = normalizeHuggingFaceRepoId(model.id);
       const owningRevision = resolveHuggingFaceRevision(model.hfRevision);
@@ -1343,10 +1362,12 @@ export function sanitizeCatalogModelRuntimeState(
   return normalizePersistedModelMetadata({
     ...model,
     localPath: undefined,
-    // Capability-probe recovery is private runtime state. Never let its local
-    // artifact identity cross into anonymous catalog/search persistence.
+    // Probe results and recovery markers belong only to the installed file.
+    thinkingCapability: undefined,
     thinkingProbeBlocked: undefined,
     downloadedAt: undefined,
+    roleValidation: undefined,
+    decisionOnly: undefined,
     downloadIntegrity: undefined,
     resumeData: undefined,
     downloadErrorAt: undefined,
@@ -1355,7 +1376,7 @@ export function sanitizeCatalogModelRuntimeState(
     // Catalog cards and runtime heuristics need only this compact digest. Raw
     // GGUF maps can contain multi-kilobyte tokenizer templates and thousands of
     // scalar keys that are expensive to parse and normalize during app launch.
-    gguf: compactPersistedGgufMetadata(model.gguf),
+    gguf: compactPersistedGgufMetadata(model.gguf, !model.localPath && model.metadataTrust !== 'verified_local'),
     lifecycleStatus: LifecycleStatus.AVAILABLE,
     downloadProgress: 0,
     metadataTrust: model.metadataTrust === 'verified_local' ? undefined : model.metadataTrust,

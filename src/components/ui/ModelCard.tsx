@@ -5,21 +5,22 @@ import { ModelDownloadProgress, ModelLifecycleActionRow } from './ModelLifecycle
 import { ScreenBadge, ScreenCard, ScreenIconButton } from './ScreenShell';
 import { Text, composeTextRole } from './text';
 import { ValueSelectorRow } from './ValueSelectorRow';
-import { ModelAccessState, type ModelMetadata } from '../../types/models';
+import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../types/models';
+import { getModelDiscovery } from '../../utils/modelDiscovery';
+import { getModelDisplayTitle } from '../../utils/modelLabel';
 import type { ProjectorArtifact } from '../../types/multimodal';
-import {
-  getModelAudioCapabilityBadgePresentation,
-  getModelVisionCapabilityBadgePresentation,
-} from '../../utils/modelCapabilities';
+import { getModelCapabilityBadges } from '../../utils/modelCapabilities';
 import { getVariantMemoryBadgePresentation } from '../../utils/modelMemoryBadgePresentation';
-import { resolveModelReasoningCapability } from '../../utils/modelReasoningCapabilities';
 import {
-  formatModelFileSize,
+  formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
+  getModelDisplayFileSizeBytes,
   getModelDisplayProjectorCandidates,
   getModelDisplaySelectedProjectorId,
 } from '../../utils/modelSize';
 import { canSelectModelVariant, getActiveModelVariant } from '../../utils/modelVariants';
+
+const cardBadgeProps = { size: 'micro', className: 'max-w-full', textClassName: 'min-w-0 shrink' } as const;
 
 interface ModelCardProps {
   model: ModelMetadata;
@@ -52,25 +53,27 @@ const ModelCardComponent = ({
   onChat,
   isActive,
 }: ModelCardProps) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const title = model.name || model.id;
+  const displayTitle = getModelDisplayTitle(model);
   const activeVariant = getActiveModelVariant(model);
-  const displaySize = getModelDisplayArtifactSizeBytes(model);
-  const hasKnownFileSize = typeof displaySize === 'number' && Number.isFinite(displaySize) && displaySize > 0;
+  const fileSize = getModelDisplayFileSizeBytes(model, activeVariant);
+  const displaySize = getModelDisplayArtifactSizeBytes(model, fileSize);
+  const hasKnownFileSize = fileSize !== null;
   const isSizeResolving = !hasKnownFileSize && model.sizeResolutionState === 'resolving';
-  const sizeLabel = formatModelFileSize(
+  const { fileLabel, combinedLabel } = formatModelSizeBreakdown(
+    fileSize,
     displaySize,
     t(isSizeResolving ? 'models.sizeResolving' : 'models.sizeUnknown'),
+    i18n?.language,
   );
   const quantizationLabel = activeVariant?.quantizationLabel ?? model.gguf?.sizeLabel?.trim();
   const quantizationAndSize = quantizationLabel
-    ? `${quantizationLabel} - ${sizeLabel}`
+    ? `${quantizationLabel} - ${fileLabel}`
     : null;
+  const companionSize = combinedLabel ? t('models.sizeWithCompanions', { size: combinedLabel }) : undefined;
   const memoryBadge = getVariantMemoryBadgePresentation(model, activeVariant, { useModelFallback: true });
   const memoryDecision = activeVariant?.ramFit ?? model.memoryFitDecision;
-  const shouldShowStandaloneMemoryBadge = !quantizationAndSize && (
-    memoryBadge.tone !== 'neutral'
-    || (memoryDecision === 'unknown' && displaySize !== null)
-  );
   const canOpenVariantSelector = typeof onOpenVariantSelector === 'function' && canSelectModelVariant(model);
   const displayProjectorCandidates = getModelDisplayProjectorCandidates(model);
   const displaySelectedProjectorId = getModelDisplaySelectedProjectorId(model, displayProjectorCandidates);
@@ -85,24 +88,46 @@ const ModelCardComponent = ({
         selectedProjectorId: displaySelectedProjectorId,
       }
     : model;
-  const visionBadge = getModelVisionCapabilityBadgePresentation(capabilityBadgeModel);
-  const audioBadge = getModelAudioCapabilityBadgePresentation(capabilityBadgeModel);
-  const isPrimaryChatModel = capabilityBadgeModel.artifactRole !== 'projector_companion';
-  const reasoningCapability = resolveModelReasoningCapability(
+  const { chat: showChatCapabilities, roles } = getModelDiscovery(capabilityBadgeModel);
+  const capabilityBadges = getModelCapabilityBadges(
     capabilityBadgeModel,
+    showChatCapabilities,
     activeVariant?.fileName,
   );
-  const accessBadge = model.accessState === ModelAccessState.AUTH_REQUIRED
+  const installed = isActive || model.lifecycleStatus === LifecycleStatus.ACTIVE
+    || model.lifecycleStatus === LifecycleStatus.DOWNLOADED;
+  const remoteAccess = installed ? undefined : model.accessState;
+  const accessBadge = remoteAccess === ModelAccessState.AUTH_REQUIRED
     ? {
         text: t('models.requiresToken'),
         tone: 'accent' as const,
       }
-    : model.accessState === ModelAccessState.ACCESS_DENIED
+    : remoteAccess === ModelAccessState.ACCESS_DENIED
       ? {
           text: t('models.accessDenied'),
           tone: 'error' as const,
         }
       : null;
+  const showSizeStatus = !quantizationAndSize && !hasKnownFileSize;
+  const showMemory = showChatCapabilities && (
+    Boolean(quantizationAndSize)
+    || memoryBadge.tone !== 'neutral'
+    || (memoryDecision === 'unknown' && displaySize !== null)
+  );
+  const memoryLabel = showMemory ? t(memoryBadge.labelKey) : undefined;
+  const memoryIndicator = memoryLabel ? (
+    <ScreenBadge
+      {...cardBadgeProps}
+      tone={memoryBadge.tone}
+      iconName={memoryBadge.iconName}
+      accessibilityLabel={memoryLabel}
+    >
+      {memoryLabel}
+    </ScreenBadge>
+  ) : null;
+  const hasBadges = isActive || roles.size > 0 || accessBadge !== null || capabilityBadges.length > 0
+    || showSizeStatus || (!quantizationAndSize && showMemory);
+
   return (
     <ScreenCard
       padding="compact"
@@ -110,19 +135,33 @@ const ModelCardComponent = ({
     >
       <Box className="flex-row items-start justify-between gap-2.5">
         <Box className="min-w-0 flex-1">
-          <Box className="flex-row flex-wrap items-start gap-2">
-            <Text colorRole="primary" numberOfLines={2} className={composeTextRole('sectionTitle', 'flex-1 text-base tracking-tight')}>
-              {model.name}
-            </Text>
-            {isActive ? (
-              <ScreenBadge tone="success" size="micro">
-                {t('common.active')}
-              </ScreenBadge>
+          <Text
+            colorRole="primary"
+            numberOfLines={2}
+            accessibilityLabel={showChatCapabilities ? `${title}. ${t('models.text.capabilityLabel')}` : undefined}
+            className={composeTextRole('sectionTitle', 'tracking-tight')}
+          >
+            {displayTitle}
+          </Text>
+          <Box className="mt-0.5 flex-row flex-wrap items-center gap-x-2">
+            {!quantizationAndSize && hasKnownFileSize ? (
+              <Text
+                colorRole="secondary"
+                accessibilityLabel={`${t('models.sizeLabel')} ${fileLabel}`}
+                className={composeTextRole('caption', 'max-w-full font-semibold')}
+              >
+                {fileLabel}
+              </Text>
+            ) : null}
+            {model.author ? (
+              <Text colorRole="tertiary" numberOfLines={1} className={composeTextRole('caption', 'max-w-full')}>
+                {model.author}
+              </Text>
             ) : null}
           </Box>
-          <Text colorRole="tertiary" numberOfLines={1} className={composeTextRole('caption', 'mt-0.5')}>
-            {model.author}
-          </Text>
+          {!quantizationAndSize && companionSize ? (
+            <Text colorRole="secondary" textRole="caption">{companionSize}</Text>
+          ) : null}
         </Box>
 
         <ScreenIconButton
@@ -134,91 +173,64 @@ const ModelCardComponent = ({
         />
       </Box>
 
-      <Box className="mt-2 flex-row flex-wrap gap-1.5">
-        {accessBadge ? (
-          <ScreenBadge tone={accessBadge.tone} size="micro">
-            {accessBadge.text}
-          </ScreenBadge>
-        ) : null}
-        {isPrimaryChatModel ? (
-          <ScreenBadge
-            tone="neutral"
-            size="micro"
-            iconName="menu-book"
-            accessibilityLabel={t('models.text.capabilityLabel')}
-          >
-            {t('models.text.badge')}
-          </ScreenBadge>
-        ) : null}
-        {visionBadge ? (
-          <ScreenBadge
-            tone={visionBadge.tone}
-            size="micro"
-            iconName={visionBadge.iconName}
-            accessibilityLabel={t('models.vision.capabilityLabel')}
-          >
-            {t(visionBadge.labelKey)}
-          </ScreenBadge>
-        ) : null}
-        {audioBadge ? (
-          <ScreenBadge
-            tone={audioBadge.tone}
-            size="micro"
-            iconName={audioBadge.iconName}
-            accessibilityLabel={t('models.audio.capabilityLabel')}
-          >
-            {t(audioBadge.labelKey)}
-          </ScreenBadge>
-        ) : null}
-        {isPrimaryChatModel && reasoningCapability.supportsReasoning ? (
-          <ScreenBadge
-            tone="accent"
-            size="micro"
-            iconName="psychology"
-            accessibilityLabel={t('models.reasoning.capabilityLabel')}
-          >
-            {t('models.reasoning.badge')}
-          </ScreenBadge>
-        ) : null}
-        {shouldShowStandaloneMemoryBadge ? (
-          <ScreenBadge tone={memoryBadge.tone} size="micro" iconName={memoryBadge.iconName}>
-            {t(memoryBadge.labelKey)}
-          </ScreenBadge>
-        ) : null}
-        {displaySize === null && !quantizationAndSize ? (
-          <ScreenBadge
-            tone={isSizeResolving ? 'neutral' : 'warning'}
-            size="micro"
-            iconName={isSizeResolving ? undefined : 'help'}
-          >
-            {t(isSizeResolving ? 'models.sizeResolvingBadge' : 'models.sizeUnknownBadge')}
-          </ScreenBadge>
-        ) : !quantizationLabel && hasKnownFileSize ? (
-          <ScreenBadge tone="neutral" size="micro">
-            {t('models.sizeLabel')} {sizeLabel}
-          </ScreenBadge>
-        ) : null}
-      </Box>
+      {hasBadges ? (
+        <Box className="mt-2 flex-row flex-wrap items-center gap-1.5">
+          {isActive ? (
+            <ScreenBadge tone="success" {...cardBadgeProps}>
+              {t('common.active')}
+            </ScreenBadge>
+          ) : null}
+          {[...roles].map((role) => (
+            <ScreenBadge key={role} tone="neutral" {...cardBadgeProps}>{t(`resources.roles.${role}`)}</ScreenBadge>
+          ))}
+          {accessBadge ? (
+            <ScreenBadge tone={accessBadge.tone} {...cardBadgeProps}>
+              {accessBadge.text}
+            </ScreenBadge>
+          ) : null}
+          {capabilityBadges.map(badge => (
+            <ScreenBadge
+              key={badge.labelKey}
+              tone={badge.tone}
+              {...cardBadgeProps}
+              iconName={badge.iconName}
+              accessibilityLabel={t(badge.accessibilityKey)}
+            >
+              {t(badge.labelKey)}
+            </ScreenBadge>
+          ))}
+          {!quantizationAndSize ? memoryIndicator : null}
+          {showSizeStatus ? (
+            <ScreenBadge
+              tone={isSizeResolving ? 'neutral' : 'warning'}
+              {...cardBadgeProps}
+              iconName={isSizeResolving ? undefined : 'help'}
+            >
+              {t(isSizeResolving ? 'models.sizeResolvingBadge' : 'models.sizeUnknownBadge')}
+            </ScreenBadge>
+          ) : null}
+        </Box>
+      ) : null}
 
       {quantizationAndSize ? (
         <ValueSelectorRow
+          density="compact"
+          allowValueWrap
           value={quantizationAndSize}
-          badges={(
-            <ScreenBadge tone={memoryBadge.tone} size="micro" iconName={memoryBadge.iconName}>
-              {t(memoryBadge.labelKey)}
-            </ScreenBadge>
-          )}
+          supportingText={companionSize}
+          badges={memoryIndicator}
+          accessibilityValue={memoryLabel ? { text: memoryLabel } : undefined}
           onPress={canOpenVariantSelector ? () => onOpenVariantSelector(model.id) : undefined}
           showChevron={canOpenVariantSelector}
           accessibilityLabel={t('models.variantSelectorAccessibilityLabel', {
-            modelName: model.name,
+            modelName: title,
             value: quantizationAndSize,
           })}
           accessibilityHint={canOpenVariantSelector
             ? t('models.variantSelectorAccessibilityHint')
             : t('models.variantSelectorReadOnlyAccessibilityHint')}
           testID={`model-variant-selector-${model.id}`}
-          className="mt-2.5"
+          className="mt-2"
         />
       ) : null}
 
@@ -235,8 +247,8 @@ const ModelCardComponent = ({
         onDelete={onDelete}
         onCancel={onCancel}
         onChat={onChat}
-        className="mt-3 flex-row items-center gap-2"
-        pillClassName="min-w-0 basis-0 flex-1"
+        className="mt-2.5 flex-row flex-wrap items-center justify-end gap-2"
+        pillClassName="min-w-0 max-w-full grow"
       />
     </ScreenCard>
   );
@@ -312,6 +324,7 @@ function modelVariantsEqual(prevModel: ModelMetadata, nextModel: ModelMetadata):
   return arrayFieldEqual(prevModel.variants, nextModel.variants, (prevVariant, nextVariant) => (
     prevVariant.variantId === nextVariant.variantId &&
     prevVariant.fileName === nextVariant.fileName &&
+    prevVariant.roleEvidence === nextVariant.roleEvidence &&
     nullableFieldEqual(prevVariant.quantizationLabel, nextVariant.quantizationLabel) &&
     unknownSizeFieldEqual(prevVariant.size, nextVariant.size) &&
     nullableFieldEqual(prevVariant.sha256, nextVariant.sha256) &&
@@ -454,8 +467,8 @@ export const ModelCard = memo(ModelCardComponent, (prevProps, nextProps) => {
            prevProps.model.fitsInRam === nextProps.model.fitsInRam &&
            prevProps.model.memoryFitDecision === nextProps.model.memoryFitDecision &&
            prevProps.model.memoryFitConfidence === nextProps.model.memoryFitConfidence &&
-           prevProps.model.gguf?.sizeLabel === nextProps.model.gguf?.sizeLabel &&
-           prevProps.model.gguf?.totalBytes === nextProps.model.gguf?.totalBytes &&
+           prevProps.model.roleEvidence === nextProps.model.roleEvidence &&
+           prevProps.model.gguf === nextProps.model.gguf &&
            prevProps.model.size === nextProps.model.size &&
            prevProps.model.sizeResolutionState === nextProps.model.sizeResolutionState &&
            modelVariantsEqual(prevProps.model, nextProps.model) &&

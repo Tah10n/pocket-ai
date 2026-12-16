@@ -4,6 +4,10 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const {
   assertSmokeBuildOverrideContract,
+  buildQaApkWithoutDevice,
+  evaluateTargetedApkPackaging,
+  assertImmutableBuildReuse,
+  writePreinstallAbiDiagnostic,
   buildGradleAssembleArgs,
   buildMetroBundlePath,
   buildMetroReverseSpecs,
@@ -17,7 +21,12 @@ const {
   evaluateApkReuse,
   evaluateApkAbiCompatibility,
   evaluateInstallReuse,
+  isAppOnlyHierarchy,
+  hasFullscreenAppWindow,
+  saveScreenshot,
   isAppJsReadyUiHierarchy,
+  isFreshDocumentQaInstall,
+  launchEmbeddedAppAndWait,
   launchInstalledApp,
   isInsufficientStorageInstallFailure,
   parseAndroidPackageUid,
@@ -173,14 +182,14 @@ describe('android-smoke bounded ADB commands', () => {
       installIndex,
     );
     const devClientLaunchIndex = source.indexOf('launchDevClient(', installIndex);
-    const installedLaunchIndex = source.indexOf('launchInstalledApp(', installIndex);
+    const installedLaunchIndex = source.indexOf('await launchEmbeddedAppAndWait(', installIndex);
     const readinessIndex = source.indexOf('await waitForAppJsReady(', installIndex);
 
     expect(installIndex).toBeGreaterThan(-1);
     expect(wakeIndex).toBeGreaterThan(installIndex);
     expect(devClientLaunchIndex).toBeGreaterThan(wakeIndex);
     expect(installedLaunchIndex).toBeGreaterThan(wakeIndex);
-    expect(readinessIndex).toBeGreaterThan(installedLaunchIndex);
+    expect(readinessIndex).toBeGreaterThan(devClientLaunchIndex);
   });
 
   it('bounds APK installation separately from short ADB control commands', () => {
@@ -584,6 +593,138 @@ describe('android-smoke installed app launch', () => {
 
     expect(() => launchInstalledApp('adb', 'device-1', appPackage, { runCapture }))
       .toThrow(/did not report a successful start/);
+  });
+});
+
+describe('android-smoke first document QA launch', () => {
+  const pkg = 'com.github.tah10n.pocketai.fixture.qa';
+  const fixture = {
+    variant: 'release',
+    isolatedQaInstall: true,
+    installed: false,
+    env: { EXPO_PUBLIC_ANDROID_QA: '1', EXPO_PUBLIC_ANDROID_QA_DOCUMENTS: '1' },
+  };
+  const home = `<node package="${pkg}" resource-id="home-screen-content" />`;
+  const timeout = 'Starting: Intent {}\r\nStatus: timeout\r\nWaitTime: 10113\r\n';
+  const ok = 'Status: ok\n';
+
+  it('checks for an absent package before the first isolated document QA install', () => {
+    const runCapture = jest.fn().mockReturnValueOnce('').mockReturnValueOnce(`package:${pkg}\n`);
+    const check = () => isFreshDocumentQaInstall('adb', 'serial', pkg, { ...fixture, runCapture });
+    expect(check()).toBe(true);
+    expect(runCapture).toHaveBeenCalledWith('adb', [
+      '-s', 'serial', 'shell', 'cmd', 'package', 'list', 'packages', '-u', pkg,
+    ], { includeStderr: true });
+    expect(check()).toBe(false);
+    expect(isFreshDocumentQaInstall('adb', 'serial', 'com.example', { ...fixture, runCapture }))
+      .toBe(false);
+    runCapture.mockImplementationOnce(() => { throw new Error('device offline'); });
+    expect(check).toThrow('device offline');
+  });
+
+  it.each([
+    { variant: 'debug' },
+    { installed: true },
+    { isolatedQaInstall: false },
+    { env: { EXPO_PUBLIC_ANDROID_QA: '1' } },
+    { env: { EXPO_PUBLIC_ANDROID_QA_DOCUMENTS: '1' } },
+  ])('keeps the strict launch contract for %j', override => {
+    const runCapture = jest.fn(() => '');
+    const options = { ...fixture, ...override, runCapture };
+    expect(isFreshDocumentQaInstall('adb', 'serial', pkg, options)).toBe(false);
+    expect(runCapture).not.toHaveBeenCalled();
+  });
+
+  it('only allows a diagnostic screenshot for an app-owned hierarchy', () => {
+    expect(isAppOnlyHierarchy(null, pkg)).toBe(false);
+    expect(isAppOnlyHierarchy('<hierarchy />', pkg)).toBe(false);
+    expect(isAppOnlyHierarchy(`<hierarchy>${home}<node package="android" /></hierarchy>`, pkg))
+      .toBe(false);
+    expect(isAppOnlyHierarchy(`<hierarchy>${home}</hierarchy>`, pkg)).toBe(true);
+  });
+
+  it.each([
+    [0, 'Error: launch failed', /did not report a successful start/],
+    [1, '', /Command failed/],
+  ])('does not recover an ADB error on a timeout (exit %i)', async (status, stderr, error) => {
+    const spawnSync = jest.fn()
+      .mockReturnValueOnce({ status: 0 })
+      .mockReturnValueOnce({ status: 0, stdout: `${pkg}/.MainActivity` })
+      .mockReturnValueOnce({ status, stdout: timeout, stderr });
+    const readUiHierarchy = jest.fn();
+    await expect(launchEmbeddedAppAndWait('adb', 'serial', pkg, {
+      freshDocumentQa: true,
+      runCapture: (command, args, options) => runCapture(command, args, { ...options, spawnSync }),
+      readUiHierarchy,
+    })).rejects.toThrow(error);
+    expect(readUiHierarchy).not.toHaveBeenCalled();
+  });
+
+  function start(outputs, screens, freshDocumentQa = true) {
+    const events = [];
+    const result = launchEmbeddedAppAndWait('adb', 'serial', pkg, {
+      freshDocumentQa,
+      runCapture: (_adb, args) => {
+        if (args.includes('force-stop')) return '';
+        if (args.includes('resolve-activity')) return `${pkg}/.MainActivity`;
+        events.push('start');
+        const output = outputs.shift();
+        if (output instanceof Error) throw output;
+        return output;
+      },
+      readUiHierarchy: () => {
+        events.push('check');
+        return `<hierarchy>${screens.shift()}</hierarchy>`;
+      },
+      timeoutMs: 0,
+    });
+    return { events, result };
+  }
+
+  it('confirms Home before and after one strict cold relaunch on an explicit timeout', async () => {
+    const { events, result } = start([timeout, ok], [home, home.replace('home-', `${pkg}:id/home-`)]);
+    await expect(result).resolves.toBeUndefined();
+    expect(events).toEqual(['start', 'check', 'start', 'check']);
+  });
+
+  it('does not relaunch a first start that already succeeded', async () => {
+    const { events, result } = start([ok], [home]);
+    await expect(result).resolves.toBeUndefined();
+    expect(events).toEqual(['start', 'check']);
+  });
+
+  it.each([
+    ['', true],
+    [timeout, false],
+    [timeout + 'Error: Activity not started\n', true],
+    [timeout + ok, true],
+    ['Status: ok\nError type 3\n', true],
+    [timeout + timeout, true],
+    [new Error('spawnSync adb ETIMEDOUT'), true],
+  ])('rejects an unconfirmed launch without a retry (%p, %p)', async (output, enabled) => {
+    const { events, result } = start([output], [home], enabled);
+    await expect(result).rejects.toThrow(/did not report a successful start|ETIMEDOUT/);
+    expect(events).toEqual(['start']);
+  });
+
+  it.each([
+    `<node package="${pkg}" />`,
+    home.replace('home-screen-content', 'storage-recovery-screen'),
+    `<node package="${pkg}" />${home.replace(pkg, 'another.package')}`,
+    `${home}<node package="another.package" />`,
+    `${home}<node package="android" resource-id="android:id/aerr_close" />`,
+  ])('does not retry while Home is missing or blocked (%s)', async screen => {
+    const { events, result } = start([timeout], [screen]);
+    await expect(result).rejects.toThrow(/Home|dialog/);
+    expect(events).toEqual(['start', 'check']);
+  });
+
+  it('fails a second timeout or missing Home on relaunch', async () => {
+    const secondTimeout = start([timeout, timeout], [home]);
+    await expect(secondTimeout.result).rejects.toThrow(/did not report a successful start/);
+    expect(secondTimeout.events).toEqual(['start', 'check', 'start']);
+    const recovery = home.replace('home-screen-content', 'storage-recovery-screen');
+    await expect(start([timeout, ok], [home, recovery]).result).rejects.toThrow(/Home/);
   });
 });
 
@@ -1014,6 +1155,169 @@ describe('android-smoke screenshot capture', () => {
     'base64',
   );
 
+  const pkg = 'com.example.qa';
+  const owned = `Window{a u0 ${pkg}/.MainActivity}`;
+  const fullscreen = [
+    `mCurrentFocus=${owned}`,
+    `mObscuringWindow=${owned}`,
+    `mTopFullscreenOpaqueWindowState=${owned}`,
+    `Window #1 ${owned}\n ty=BASE_APPLICATION isVisible=true`,
+    'Window #2 Window{b u0 StatusBar}\n ty=STATUS_BAR isVisible=true',
+  ].join('\n');
+  const other = fullscreen.replace(pkg, 'com.example.qa.other');
+
+  const launcher = 'Window{f32 u0 com.android.launcher3/.Launcher}';
+  const displaysHeader = 'WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)';
+  const windowsHeader = 'WINDOW MANAGER WINDOWS (dumpsys window windows)';
+  const windowDump = (historical, current) => [
+    'WINDOW MANAGER LAST ANR (dumpsys window lastanr)',
+    `  Window #0 ${historical}:`,
+    '    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION}',
+    '    isVisible=true',
+    'WINDOW MANAGER POLICY STATE (dumpsys window policy)',
+    '  mAwake=true',
+    displaysHeader,
+    '  Display: mDisplayId=0',
+    `    mCurrentFocus=${current}`,
+    `    mObscuringWindow=${current}`,
+    `    mTopFullscreenOpaqueWindowState=${current}`,
+    windowsHeader,
+    '  Window #0 Window{b u0 StatusBar}:',
+    '    mAttrs={(0,0)(fillxfill) ty=STATUS_BAR}',
+    '    isVisible=true',
+    `  Window #1 ${current}:`,
+    '    mAttrs={(0,0)(fillxfill) ty=BASE_APPLICATION}',
+    '    isVisible=true',
+  ].join('\n');
+
+  it('uses live windows even when the last ANR recorded a different fullscreen application', () => {
+    expect(hasFullscreenAppWindow(windowDump(launcher, owned), pkg)).toBe(true);
+    expect(hasFullscreenAppWindow(windowDump(owned, launcher), pkg)).toBe(false);
+  });
+
+  const currentDump = windowDump(owned, owned);
+  const policyHeader = 'WINDOW MANAGER POLICY STATE (dumpsys window policy)';
+  const olderDump = windowDump(launcher, owned).replace(policyHeader, [
+    'Last ANR continued',
+    displaysHeader,
+    `  mCurrentFocus=${launcher}`,
+    `  mObscuringWindow=${launcher}`,
+    policyHeader,
+  ].join('\n'));
+  const replacement = owned.replace('{a ', '{d ');
+
+  it('ignores the extra display section inside the Android 12–14 ANR archive', () => {
+    expect(hasFullscreenAppWindow(olderDump.replace(/\n/g, '\r\n'), pkg)).toBe(true);
+    const topOnly = olderDump.replace(`mObscuringWindow=${owned}`, '');
+    expect(hasFullscreenAppWindow(topOnly, pkg)).toBe(true);
+    expect(hasFullscreenAppWindow(olderDump.slice(0, olderDump.indexOf(policyHeader)), pkg)).toBe(false);
+  });
+
+  const beforeWindows = currentDump.slice(0, currentDump.indexOf(windowsHeader));
+  const overlay = '\n  Window #2 Window{c u0 example/.Overlay}:\n    mAttrs={ty=APPLICATION_OVERLAY}';
+  it('refuses a live overlay even when all focus and fullscreen markers belong to the app', () => {
+    expect(hasFullscreenAppWindow(`${currentDump}${overlay}\n    isVisible=true`, pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(`${currentDump}${overlay}\n    isVisible=false`, pkg)).toBe(true);
+  });
+
+  it.each([
+    ['missing policy boundary', currentDump.replace(policyHeader, '')],
+    ['repeated policy boundary', currentDump.replace(policyHeader, `${policyHeader}\n${policyHeader}`)],
+    ['mixed active tokens', currentDump.replace(`mObscuringWindow=${owned}`, `mObscuringWindow=${replacement}`)],
+    ['stale app window token', currentDump.replace(`#1 ${owned}`, `#1 ${replacement}`)],
+    ['hidden app window', currentDump.replace(/isVisible=true$/, 'isVisible=false')],
+    ['package name inside an unrelated title', windowDump(owned, `Window{f u0 example/.Other ${pkg}/.MainActivity}`)],
+    ['missing windows section', beforeWindows],
+    ['empty windows section', beforeWindows + windowsHeader],
+    ['truncated live window', currentDump.slice(0, currentDump.lastIndexOf('isVisible='))],
+    ['truncated overlay', currentDump + overlay],
+    ['visible foreign window without a type', currentDump + '\n  Window #2 Window{c u0 example/.Overlay}:\n    isVisible=true'],
+    ['conflicting visibility', currentDump + overlay + '\n    isVisible=false\n    isVisible=true'],
+    ['ambiguous windows header', currentDump.replace(windowsHeader, 'WINDOW MANAGER WINDOWS (dumpsys window displays)')],
+    ['duplicate display header', currentDump.replace(displaysHeader, `${displaysHeader}\n${displaysHeader}`)],
+    ['duplicate windows header', currentDump.replace(windowsHeader, `${windowsHeader}\n${windowsHeader}`)],
+  ])('refuses unproven live window state (%s)', (_reason, dump) => {
+    expect(hasFullscreenAppWindow(dump, pkg)).toBe(false);
+  });
+
+  it.each(['stable', 'replaced', 'overlay'])('checks both sides of a capture after an ANR (%s)', mode => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-window-history-'));
+    const destination = path.join(tempDir, 'capture.png');
+    const log = jest.fn();
+    let frames = 0;
+    const spawnSync = jest.fn((_cmd, args) => {
+      if (args.includes('uiautomator')) {
+        return { status: 0, stdout: `<hierarchy><node package="${pkg}" resource-id="home-screen-content" /></hierarchy>` };
+      }
+      if (args.includes('dumpsys')) {
+        frames += 1;
+        if (frames === 1) return { status: 0, stdout: olderDump };
+        if (mode === 'overlay') return { status: 0, stdout: currentDump + overlay + '\n    isVisible=true' };
+        return { status: 0, stdout: windowDump(launcher, mode === 'replaced' ? replacement : owned) };
+      }
+      if (args.includes('screencap')) return { status: 0, stdout: pngBuffer };
+      throw new Error('unexpected capture command');
+    });
+    try {
+      const save = () => saveScreenshot('adb', 'device', destination, pkg, { spawnSync, log, requireHome: true });
+      if (mode === 'stable') {
+        save();
+        expect(fs.readFileSync(destination)).toEqual(pngBuffer);
+      } else {
+        expect(save).toThrow(/Cannot confirm/);
+        expect(fs.existsSync(destination)).toBe(false);
+        const reason = mode === 'replaced' ? 'window_changed' : 'window_overlay';
+        expect(log.mock.calls).toEqual([[`Bootstrap screenshot refused (after-direct, ${reason}).`]]);
+      }
+      expect(frames).toBe(2);
+    } finally {
+      fs.rmSync(tempDir, { force: true, recursive: true });
+    }
+  });
+
+  it('requires fullscreen and refuses competing windows even with focus', () => {
+    expect(hasFullscreenAppWindow(fullscreen, pkg)).toBe(true);
+    expect(hasFullscreenAppWindow('', pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(other, pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(`mCurrentFocus=${owned}`, pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(fullscreen.replace(`mObscuringWindow=${owned}`, 'mObscuringWindow=null'), pkg))
+      .toBe(false);
+    const pane = '\n  Window #3 Window{c u0 example/.Main}\n ty=BASE_APPLICATION isVisible=';
+    expect(hasFullscreenAppWindow(fullscreen + pane + 'true', pkg)).toBe(false);
+    expect(hasFullscreenAppWindow(fullscreen + pane.replace('BASE_APPLICATION', 'ACCESSIBILITY_OVERLAY') + 'true', pkg))
+      .toBe(false);
+    expect(hasFullscreenAppWindow(fullscreen + pane + 'false', pkg)).toBe(true);
+  });
+
+  it.each(['direct', 'fallback', 'missing-home'])('refuses unsafe bootstrap captures (%s)', mode => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-smoke-window-'));
+    const screenshotPath = path.join(tempDir, 'capture.png');
+    const resource = mode === 'missing-home' ? 'storage-recovery-screen' : 'home-screen-content';
+    const xml = `<hierarchy><node package="${pkg}" resource-id="${resource}" /></hierarchy>`;
+    let captures = 0;
+    const spawnSync = jest.fn((_cmd, args) => {
+      if (args.includes('uiautomator')) return { status: 0, stdout: xml };
+      if (args.includes('dumpsys')) {
+        return { status: 0, stdout: captures === (mode === 'fallback' ? 2 : 1) ? other : fullscreen };
+      }
+      if (args.includes('screencap')) {
+        captures += 1;
+        return { status: 0, stdout: mode === 'fallback' ? Buffer.alloc(0) : pngBuffer };
+      }
+      return { status: 0 };
+    });
+    try {
+      expect(() => saveScreenshot('adb', 'device', screenshotPath, pkg, { spawnSync, requireHome: true }))
+        .toThrow(/Cannot confirm/);
+      expect(captures).toBe({ direct: 1, fallback: 2, 'missing-home': 0 }[mode]);
+      expect(fs.existsSync(screenshotPath)).toBe(false);
+      expect(spawnSync.mock.calls.some(([, args]) => args.includes('pull'))).toBe(false);
+      expect(spawnSync.mock.calls.some(([, args]) => args.includes('rm'))).toBe(mode === 'fallback');
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it('bounds direct and fallback adb screenshot commands', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-smoke-screenshot-'));
     const screenshotPath = path.join(tempDir, 'capture.png');
@@ -1114,18 +1418,27 @@ describe('android-smoke APK reuse decisions', () => {
 });
 
 describe('android-smoke target ABI contract', () => {
+  it.each(['x86_64', 'arm64-v8a'])('starts the actual build-only CLI with target ABI %s before help exits', (abi) => {
+    const result = require('child_process').spawnSync(process.execPath, [
+      path.resolve(__dirname, '../../scripts/android-smoke.js'),
+      '--build-only', '--apk-variant', 'release', '--target-abi', abi,
+      '--isolated-qa-install', '--help',
+    ], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
+
+    expect(result.error).toBeUndefined();
+    expect(result.signal).toBeNull();
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Usage: node ./scripts/android-smoke.js');
+    expect(result.stderr).toBe('');
+  });
+
   const reactNativeLibrary = (abi) => `lib/${abi}/libreactnative.so`;
   const rnLlamaLibrary = (abi) => `lib/${abi}/librnllama.so`;
   const rnLlamaJniLibrary = (abi) => `lib/${abi}/librnllama_jni.so`;
   const pocketAnydocLibrary = (abi) => `lib/${abi}/libpocket_anydoc.so`;
   const pocketAnydocJniLibrary = (abi) => `lib/${abi}/libpocket_anydoc_jni.so`;
-  const nativeLibraryEntries = (abi) => [
-    reactNativeLibrary(abi),
-    rnLlamaLibrary(abi),
-    rnLlamaJniLibrary(abi),
-    pocketAnydocLibrary(abi),
-    pocketAnydocJniLibrary(abi),
-  ];
+  const { ANDROID_REQUIRED_NATIVE_LIBRARIES_BY_ABI } = require('../../scripts/android-build-provenance');
+  const nativeLibraryEntries = (abi) => ANDROID_REQUIRED_NATIVE_LIBRARIES_BY_ABI[abi].map(name => `lib/${abi}/${name}`);
   const canonicalUniversalAbis = ['arm64-v8a', 'x86_64'];
 
   it('accepts only the supported target ABI enum', () => {
@@ -1183,6 +1496,26 @@ describe('android-smoke target ABI contract', () => {
       applicationId: 'com.example.untrusted',
     })).toThrow(/repository package or its isolated \.qa package/);
   });
+
+  it('binds the selected named QA instance through CLI, resolver and Gradle arguments', () => {
+    const options = parseCliOptions(['--isolated-qa-install', '--qa-instance', 'stage7']);
+    const applicationId = resolveAndroidQaApplicationId('com.github.tah10n.pocketai', options.isolatedQaInstall, options.qaInstance);
+    expect(applicationId).toBe('com.github.tah10n.pocketai.stage7.qa');
+    expect(buildGradleAssembleArgs('app:assembleRelease', 'arm64-v8a', { applicationId, qaInstance: options.qaInstance }))
+      .toContain('-PpocketAiApplicationId=com.github.tah10n.pocketai.stage7.qa');
+    expect(() => parseCliOptions(['--qa-instance', 'stage7'])).toThrow(/requires --isolated-qa-install/);
+    for (const wrong of ['com.github.tah10n.pocketai', 'com.github.tah10n.pocketai.qa', 'com.github.tah10n.pocketai.other.qa', 'com.other.stage7.qa']) {
+      expect(() => buildGradleAssembleArgs('app:assembleRelease', 'arm64-v8a', {
+        applicationId: wrong, env: { POCKET_AI_ANDROID_QA_INSTANCE: 'stage7' },
+      })).toThrow(/repository package or its isolated/);
+    }
+  });
+
+  it.each(['', 'Stage7', 'stage.7', 'stage-7', ' stage7', 'stage7 ', 'stage7\n', 'stage/7', '7stage', 'a'.repeat(33)])(
+    'rejects malformed QA instance %j at the public resolver boundary', instance => {
+      expect(() => resolveAndroidQaApplicationId('com.github.tah10n.pocketai', true, instance)).toThrow(/QA instance/);
+    },
+  );
 
   it('cleans generated native intermediates before invoking a fresh provenance build', () => {
     const source = fs.readFileSync(path.join(__dirname, '../../scripts/android-smoke.js'), 'utf8');
@@ -1320,6 +1653,7 @@ describe('android-smoke target ABI contract', () => {
         rnLlamaLibrary('x86_64'),
         pocketAnydocLibrary('x86_64'),
         pocketAnydocJniLibrary('x86_64'),
+        'lib/x86_64/libpocket_phonemizer.so',
       ],
     })).toEqual(expect.objectContaining({
       canReuse: false,
@@ -1638,4 +1972,133 @@ describe('android-smoke privacy-scoped bootstrap logcat', () => {
       fs.rmSync(tempDir, { force: true, recursive: true });
     }
   });
+});
+
+
+describe('CI build before emulator with immutable install artifact', () => {
+  it('preserves the existing APK and stamps when prebuild inputs change on an install-only run', () => {
+    const source = fs.readFileSync(path.join(__dirname, '../../scripts/android-smoke.js'), 'utf8');
+    const start = source.indexOf('function ensureAndroidNativeProject(');
+    const body = source.slice(start, source.indexOf('\nfunction ', start));
+    const mutate = jest.fn(() => { throw new Error('unexpected clean prebuild'); });
+    const state = { digest: 'current-inputs' };
+    const context = {
+      projectRoot: '/fixture', apkVariant: 'release', androidBuildNodeEnv: 'production',
+      androidBuildEnvironment: {}, activePrebuildStampPath: 'stamp', gradleWrapperPath: 'gradlew',
+      collectPrebuildInputState: () => state, collectAndroidNativeProjectState: () => ({}),
+      readJsonFile: () => ({}), shouldRunPrebuild: () => true,
+      fs: { existsSync: () => true, rmSync: mutate }, runChecked: mutate, log: jest.fn(),
+    };
+    const ensure = require('vm').runInNewContext(`${body}\nensureAndroidNativeProject`, context);
+    expect(() => ensure({ requireExistingBuild: true })).toThrow(/Refusing to regenerate/);
+    expect(mutate).not.toHaveBeenCalled();
+    context.shouldRunPrebuild = () => false;
+    expect(ensure({ requireExistingBuild: true })).toBe(state);
+  });
+
+  const requiredLibraries = ['libllama.so', 'libpocket_anydoc.so'];
+  const entries = requiredLibraries.map((name) => `lib/x86_64/${name}`);
+  const setup = () => ({
+    targetAbi: 'x86_64', requiredLibraries,
+    ensureAndroidNativeProject: jest.fn(() => ({ digest: 'prebuild' })),
+    collectNativeBuildInputState: jest.fn(() => ({ digest: 'unchanged-source' })),
+    buildAndroidApk: jest.fn(), listZipEntries: jest.fn(() => entries),
+    createFileFingerprint: jest.fn(() => ({ sha256: 'apk-hash', size: 42 })),
+    writeBuildStamp: jest.fn(),
+  });
+
+  it('accepts explicit build-only mode without requesting an emulator', () => {
+    expect(parseCliOptions(['--build-only', '--apk-variant', 'release', '--target-abi', 'x86_64', '--isolated-qa-install']))
+      .toEqual(expect.objectContaining({ buildOnly: true, emulator: false, isolatedQaInstall: true }));
+    expect(() => parseCliOptions(['--build-only', '--emulator'])).toThrow(/build-only/);
+    expect(() => parseCliOptions(['--build-only', '--skip-build'])).toThrow(/build-only/);
+  });
+
+  it('stamps only artifact packaging and stable inputs, with no invented device ABI evidence', () => {
+    const options = setup();
+    const outcome = buildQaApkWithoutDevice('com.example.qa', options);
+    expect(options.buildAndroidApk).toHaveBeenCalledWith('com.example.qa');
+    expect(options.collectNativeBuildInputState).toHaveBeenCalledTimes(2);
+    expect(options.writeBuildStamp).toHaveBeenCalledWith(
+      { digest: 'unchanged-source' }, { sha256: 'apk-hash', size: 42 },
+      expect.objectContaining({ validationScope: 'artifact-only', packagedAbis: ['x86_64'] }),
+    );
+    expect(outcome).not.toHaveProperty('supportedAbis');
+    expect(outcome).not.toHaveProperty('device');
+  });
+
+  it('refuses to stamp inputs that changed during build', () => {
+    const options = setup();
+    options.collectNativeBuildInputState.mockReturnValueOnce({ digest: 'before' }).mockReturnValue({ digest: 'after' });
+    expect(() => buildQaApkWithoutDevice('com.example.qa', options)).toThrow(/inputs changed/);
+    expect(options.writeBuildStamp).not.toHaveBeenCalled();
+  });
+
+  it('keeps required-library and exact targeted ABI guards before offline stamping', () => {
+    const options = setup();
+    options.listZipEntries.mockReturnValue(['lib/x86_64/libllama.so']);
+    expect(() => buildQaApkWithoutDevice('com.example.qa', options)).toThrow(/required native libraries/);
+    expect(options.writeBuildStamp).not.toHaveBeenCalled();
+    expect(evaluateTargetedApkPackaging({ targetAbi: 'x86_64', requiredLibraries,
+      zipEntries: [...entries, 'lib/arm64-v8a/libllama.so'] }).canReuse).toBe(false);
+    expect(() => evaluateTargetedApkPackaging({ targetAbi: 'universal', zipEntries: entries, requiredLibraries }))
+      .toThrow(/explicit target ABI/);
+  });
+
+  it('fails closed on a stale artifact after emulator boot while retaining ordinary developer rebuild behavior', () => {
+    const stale = { canReuse: false, reason: 'source fingerprint changed' };
+    expect(() => assertImmutableBuildReuse(stale, true)).toThrow(/source fingerprint changed/);
+    expect(() => assertImmutableBuildReuse(stale, false)).not.toThrow();
+    expect(() => assertImmutableBuildReuse({ canReuse: true }, true)).not.toThrow();
+  });
+
+  it('distinguishes an unavailable device ABI query from failed APK entry inspection', () => {
+    const deviceFailure = resolveDebugApkReuseDecision('unused', 'test', 'test.apk', {
+      resolvePrimaryDeviceAbi: () => { throw new Error('private device payload'); }, log: jest.fn(),
+    });
+    expect(deviceFailure.inspectionStage).toBe('device-primary-abi');
+    const zipFailure = resolveDebugApkReuseDecision('unused', 'test', 'test.apk', {
+      resolvePrimaryDeviceAbi: () => 'x86_64', resolveDeviceSupportedAbis: () => ['x86_64'],
+      listZipEntries: () => { throw new Error('private archive payload'); }, log: jest.fn(),
+    });
+    expect(zipFailure.inspectionStage).toBe('apk-entries');
+    expect(zipFailure.supportedAbis).toEqual(['x86_64']);
+  });
+
+  it('writes bounded ABI metadata without private exception text and never masks the primary guard if writing fails', () => {
+    const writeFileSync = jest.fn();
+    writePreinstallAbiDiagnostic({ canReuse: false, inspectionStage: 'apk-entries',
+      packagedAbis: ['x86_64', 'private-secret'], supportedAbis: ['x86_64'],
+      reason: 'private secret path', missingEntries: ['private-secret'],
+    }, 'post-build', { mkdirSync: jest.fn(), writeFileSync, log: jest.fn() });
+    const diagnostic = JSON.parse(writeFileSync.mock.calls[0][1]);
+    expect(diagnostic.inspectionStage).toBe('apk-entries');
+    expect(diagnostic.packagedAbis).toEqual(['x86_64']);
+    expect(JSON.stringify(diagnostic)).not.toContain('private');
+    expect(() => writePreinstallAbiDiagnostic({}, 'post-build', {
+      mkdirSync: () => { throw new Error('disk unavailable'); }, log: jest.fn(),
+    })).not.toThrow();
+  });
+});
+
+it('the real build-only entry branch returns before tool resolution or any connected-device action', async () => {
+  const vm = require('vm');
+  const source = fs.readFileSync(path.join(__dirname, '../../scripts/android-smoke.js'), 'utf8');
+  const start = source.indexOf('async function main() {');
+  const body = source.slice(start, source.indexOf('\nfunction ', start));
+  const forbidden = jest.fn(() => { throw new Error('device access forbidden'); });
+  const build = jest.fn();
+  const context = { cliOptions: { buildOnly: true }, process: { env: { ANDROID_SERIAL: 'connected-device' } },
+    projectRoot: '/test', buildTargetAbi: 'x86_64', androidBuildEnvironment: {},
+    require: (name) => name.includes('phonemize') ? { applyPhonemizePatch: jest.fn() }
+      : { setupLlamaHexagonSdk: async () => ({ env: {} }) },
+    readExpoConfig: () => ({ packageName: 'test.qa' }), resolveAndroidQaApplicationId: () => 'test.qa',
+    assertSmokeBuildOverrideContract: jest.fn(), buildQaApkWithoutDevice: build, log: jest.fn(),
+    resolveAndroidTools: forbidden, runChecked: forbidden, pickConnectedDevice: forbidden,
+    startEmulatorAndWait: forbidden, wakeAndUnlockDevice: forbidden, installDebugApk: forbidden,
+  };
+  vm.createContext(context);
+  await vm.runInContext(`${body}\nmain();`, context);
+  expect(build).toHaveBeenCalledWith('test.qa');
+  expect(forbidden).not.toHaveBeenCalled();
 });

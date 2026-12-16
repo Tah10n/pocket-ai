@@ -7,3 +7,7 @@ export function getShortModelLabel(modelId: string): string {
   const lastSegment = normalized.split('/').filter(Boolean).pop();
   return lastSegment ?? normalized;
 }
+
+export function getModelDisplayTitle(model: { id: string; name?: string }): string {
+  return model.name?.replace(/-gguf$/iu, '') || model.name || model.id;
+}

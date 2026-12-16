@@ -36,8 +36,8 @@ export const screenInlineInputGeometryByVariant = {
     style: { height: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center' },
   },
   composer: {
-    shape: 'full',
-    style: { height: 40, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center' },
+    shape: 'lg',
+    style: { minHeight: 40, paddingHorizontal: 14, paddingVertical: 4, flexDirection: 'row', alignItems: 'center' },
   },
 } as const satisfies Record<'search' | 'composer', GeometryRecipe>;
 
@@ -50,6 +50,18 @@ export const segmentedControlGeometry = {
     justifyContent: 'center',
     paddingHorizontal: 12,
     paddingVertical: 6,
+  } as const satisfies Readonly<ViewStyle>,
+};
+
+// Fit complete labels before distributing leftover space on each line.
+// A single long option can still wrap within the available width.
+export const wrappingSegmentedControlGeometry = {
+  container: {
+    ...segmentedControlGeometry.container, flexWrap: 'wrap', gap: 4,
+  } as const satisfies Readonly<ViewStyle>,
+  item: {
+    minHeight: 44, flexGrow: 1, flexShrink: 1, maxWidth: '100%',
+    alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, paddingVertical: 6,
   } as const satisfies Readonly<ViewStyle>,
 };
 

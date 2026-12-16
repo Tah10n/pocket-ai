@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "pocket-synthetic-ru-v1",
+  "language": "ru",
+  "transcript": "Тихий ветер качает деревья. Вдали за рекой зажигаются огни.",
+  "source": {
+    "kind": "formant_synthesis",
+    "engine": "eSpeak NG",
+    "version": "1.52.0.1",
+    "revision": "69bfd1efde0236654ccc117a28d04aef27673a30",
+    "voice": "ru",
+    "rate": 151,
+    "volume": 88,
+    "sampleRate": 22050,
+    "channels": 1,
+    "pcm": "s16le",
+    "samples": 84967,
+    "pcmSha256": "7f4af86a43835de36c35979789bd0f64c5c5248abb74f0489eb1872f54519905"
+  },
+  "processing": [
+    "Find the first and last sample with absolute amplitude above 40. Slice from first minus 512 to last plus 500 (exclusive), clipped to the buffer.",
+    "Resample to mono PCM16 at 16000 Hz using PyAV 19.1.0 AudioResampler including the final flush.",
+    "Convert to float64, subtract the mean and normalize the absolute peak to 0.88 times 32767. Round to the nearest integer with NumPy 2.5.5 rint."
+  ],
+  "wav": {
+    "file": "pocket-synthetic-ru-v1.source.wav",
+    "bytes": 122338,
+    "sha256": "2c352e8f025569a6de8e28d648aea2390010fd318ff14c77822093efa44271eb",
+    "sampleRate": 16000,
+    "channels": 1,
+    "pcm": "s16le",
+    "samples": 61147
+  }
+}

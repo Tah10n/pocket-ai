@@ -1,15 +1,14 @@
 import React from 'react';
+import { useTranslation } from 'react-i18next';
 import { Box } from '@/components/ui/box';
-import { Text, composeTextRole } from '@/components/ui/text';
-import { MaterialSymbols } from './MaterialSymbols';
-import { ScreenActionPill, ScreenBadge, ScreenCard, ScreenStack } from './ScreenShell';
+import { Text } from '@/components/ui/text';
 import { useLLMEngine } from '@/hooks/useLLMEngine';
 import { useModelRegistryRevision } from '@/hooks/useModelRegistryRevision';
 import { registry } from '@/services/LocalStorageRegistry';
 import { EngineStatus } from '@/types/models';
-import { DECIMAL_GIGABYTE } from '@/utils/modelSize';
-import { useTranslation } from 'react-i18next';
-import { useTheme } from '../../providers/ThemeProvider';
+import { formatDeviceBytes, getModelStoredArtifactsSizeBytes, normalizePositiveByteSize } from '@/utils/modelSize';
+import { MaterialSymbols } from './MaterialSymbols';
+import { ScreenActionPill, ScreenCard, ScreenPressableCard } from './ScreenShell';
 
 interface ActiveModelCardProps {
   disabled?: boolean;
@@ -17,89 +16,77 @@ interface ActiveModelCardProps {
 }
 
 export const ActiveModelCard = ({ disabled = false, onSwapModel }: ActiveModelCardProps) => {
-  const { t } = useTranslation();
-  const { colors } = useTheme();
+  const { t, i18n } = useTranslation();
   const { state } = useLLMEngine();
   useModelRegistryRevision();
-  const activeModel = state.activeModelId ? registry.getModel(state.activeModelId) : undefined;
-  const downloadedModelsCount = registry.getDownloadedModelsCount();
-  const isReady = state.status === EngineStatus.READY;
-  const hasActiveModel = Boolean(activeModel);
-  const hasDownloadedModels = downloadedModelsCount > 0;
-  const statusLabel = isReady
-    ? t('home.activeModelStatusReady')
-    : state.status === EngineStatus.INITIALIZING
-      ? t('chat.warmingUp')
-      : t('home.activeModelStatusIdle');
-  const statusTone = isReady
-    ? 'success'
-    : state.status === EngineStatus.INITIALIZING
-      ? 'warning'
-      : 'neutral';
-  const modelName = activeModel?.name ?? t('home.activeModelEmptyTitle');
-  const modelId = activeModel?.id;
-  const inferredAuthor = modelId && modelId.includes('/') ? modelId.split('/')[0] : null;
-  const modelTag = activeModel
-    ? activeModel.author || inferredAuthor || t('common.unknown')
-    : t('home.activeModelOfflineTag');
-  const memoryLabel = activeModel
-    ? activeModel.size === null
-      ? t('models.sizeUnknown')
-      : t('home.activeModelDiskFootprint', { size: (activeModel.size / DECIMAL_GIGABYTE).toFixed(1) })
-    : hasDownloadedModels
-      ? t('home.activeModelDownloadedCount', { count: downloadedModelsCount })
+  const modelId = state.activeModelId;
+  const isLoading = state.status === EngineStatus.INITIALIZING;
+
+  if (!modelId) {
+    const count = registry.getDownloadedChatModelsCount();
+    const title = isLoading ? t('chat.warmingUp')
+      : count > 0 ? t('home.activeModelStatusIdle') : t('home.activeModelEmptyTitle');
+    const description = count > 0
+      ? t('home.activeModelDownloadedCount', { count })
       : t('home.activeModelEmptyDescription');
-  const speedLabel = isReady
-    ? t('home.activeModelEngineLoaded')
-    : hasActiveModel
-      ? t('home.activeModelReadyToLoad')
-      : hasDownloadedModels
-        ? t('home.activeModelChooseDownloaded')
-        : t('home.activeModelUnavailable');
-  const ctaLabel = hasActiveModel
-    ? t('home.swapModel')
-    : hasDownloadedModels
-      ? t('home.chooseModel')
-      : t('home.browseModels');
+    const action = count > 0 ? t('home.chooseModel') : t('home.browseModels');
+    return (
+      <ScreenPressableCard
+        testID="active-model-card"
+        accessibilityLabel={action}
+        accessibilityHint={`${title}. ${description}`}
+        disabled={disabled}
+        onPress={onSwapModel}
+        padding="compact"
+      >
+        <Text textRole="sectionTitle">{title}</Text>
+        <Text textRole="bodyMuted" className="mt-1">{description}</Text>
+        <Box className="mt-2 flex-row items-center gap-1">
+          <Text textRole="action" colorRole="accent" className="min-w-0 shrink">{action}</Text>
+          <MaterialSymbols name="chevron-right" colorRole="accent" size="md" />
+        </Box>
+      </ScreenPressableCard>
+    );
+  }
+
+  const model = registry.getModel(modelId);
+  const name = model?.name?.trim() || modelId.split('/').pop() || modelId;
+  const author = model?.author?.trim() || (modelId.includes('/') ? modelId.split('/')[0] : '');
+  const size = model && normalizePositiveByteSize(model.size) !== null
+    ? t('home.activeModelStorage', { size: formatDeviceBytes(getModelStoredArtifactsSizeBytes(model), i18n?.language) })
+    : t('models.sizeUnknown');
+  const isReady = state.status === EngineStatus.READY;
+  const status = isReady
+    ? t('home.activeModelStatusReady')
+    : isLoading ? t('chat.warmingUp') : t('home.activeModelStatusIdle');
 
   return (
-    <ScreenCard className="overflow-hidden" tone={hasActiveModel ? 'accent' : 'default'} padding="none">
-      <Box className="border-b px-4 py-2" style={{ borderColor: colors.divider }}>
-        <ScreenBadge tone={statusTone} size="micro" className="self-start">
-          {statusLabel}
-        </ScreenBadge>
-      </Box>
-
-      <ScreenStack className="px-4 py-3" gap="compact">
-        <Text colorRole="tertiary" className={composeTextRole('caption')}>
-          {t('home.activeModelTitle')}
+    <ScreenCard padding="compact">
+      <Text textRole="screenTitle">{name}</Text>
+      <Text textRole="bodyMuted" className="mt-1">{author ? `${author} · ${size}` : size}</Text>
+      <Box className="mt-2 flex-row flex-wrap items-center justify-between gap-2">
+        <Text
+          textRole="action"
+          colorRole={isReady ? 'success' : isLoading ? 'statusWarning' : 'secondary'}
+          accessibilityLiveRegion="polite"
+        >
+          {status}
         </Text>
-        <Box className="flex-row flex-wrap items-center gap-2">
-          <Text colorRole="primary" className={composeTextRole('screenTitle', 'flex-1 tracking-tight')}>
-            {modelName}
+        <ScreenActionPill
+          testID="active-model-card"
+          accessibilityLabel={t('home.swapModel')}
+          disabled={disabled}
+          onPress={onSwapModel}
+          tone="soft"
+          size="md"
+          hitSlop={6}
+          className="max-w-full"
+        >
+          <Text textRole="action" colorRole="softAction" className="min-w-0 shrink text-center">
+            {t('home.swapModel')}
           </Text>
-          <ScreenBadge tone={hasActiveModel ? 'accent' : 'neutral'} size="micro">
-            {modelTag}
-          </ScreenBadge>
-        </Box>
-
-        <Box className="mt-1 flex-row items-start justify-between gap-4">
-          <Box className="flex-1 gap-1.5">
-            <Box className="flex-row items-center gap-1">
-              <MaterialSymbols name="memory" size="sm" colorRole="icon" />
-              <Text colorRole="tertiary" className={composeTextRole('caption')}>{memoryLabel}</Text>
-            </Box>
-            <Box className="flex-row items-center gap-1">
-              <MaterialSymbols name="speed" size="sm" colorRole="icon" />
-              <Text colorRole="tertiary" className={composeTextRole('caption')}>{speedLabel}</Text>
-            </Box>
-          </Box>
-
-          <ScreenActionPill disabled={disabled} onPress={onSwapModel} tone="primary" size="sm" className="shrink-0">
-            <Text colorRole="onAccent" className={composeTextRole('action')}>{ctaLabel}</Text>
-          </ScreenActionPill>
-        </Box>
-      </ScreenStack>
+        </ScreenActionPill>
+      </Box>
     </ScreenCard>
   );
 };

@@ -1,34 +1,50 @@
+import i18n from '../../src/i18n';
 import {
   formatConversationUpdatedAt,
   getConversationModelLabel,
   matchesConversationSearch,
+  nextConversationUpdateAt,
 } from '../../src/utils/conversations';
 
 describe('conversations utils', () => {
-  it('formats relative timestamps for recent updates', () => {
-    const now = 1_000_000;
-    const spy = jest.spyOn(Date, 'now').mockReturnValue(now);
-    try {
-      expect(formatConversationUpdatedAt(now - 2_000)).toBe('1 min ago');
-      expect(formatConversationUpdatedAt(now - 59 * 60 * 1000)).toBe('59 min ago');
-      expect(formatConversationUpdatedAt(now - 60 * 60 * 1000)).toBe('1 hr ago');
-      expect(formatConversationUpdatedAt(now - 23 * 60 * 60 * 1000)).toBe('23 hr ago');
-      expect(formatConversationUpdatedAt(now - 24 * 60 * 60 * 1000)).toBe('1 day ago');
-      expect(formatConversationUpdatedAt(now - 6 * 24 * 60 * 60 * 1000)).toBe('6 days ago');
-    } finally {
-      spy.mockRestore();
-    }
+  const now = new Date(2026, 11, 12, 12).getTime();
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+
+  it.each([
+    [-minute, 'Just now', 'Только что'],
+    [2_000, 'Just now', 'Только что'],
+    [minute, '1 min ago', '1 мин назад'],
+    [hour - 1, '59 min ago', '59 мин назад'],
+    [hour, '1 hr ago', '1 ч назад'],
+    [day - 1, '23 hr ago', '23 ч назад'],
+    [day, '1 day ago', '1 день назад'],
+    [day * 2, '2 days ago', '2 дня назад'],
+    [day * 4, '4 days ago', '4 дня назад'],
+    [day * 5, '5 days ago', '5 дней назад'],
+    [day * 7 - 1, '6 days ago', '6 дней назад'],
+  ] as const)('formats both languages at an age of %i ms', (age, en, ru) => {
+    expect(formatConversationUpdatedAt(now - age, i18n.getFixedT('en'), 'en', now)).toBe(en);
+    expect(formatConversationUpdatedAt(now - age, i18n.getFixedT('ru'), 'ru', now)).toBe(ru);
   });
 
-  it('falls back to locale dates for old timestamps', () => {
-    const now = 1_000_000_000;
-    const oldTimestamp = now - 10 * 24 * 60 * 60 * 1000;
-    const spy = jest.spyOn(Date, 'now').mockReturnValue(now);
-    try {
-      expect(formatConversationUpdatedAt(oldTimestamp)).toBe(new Date(oldTimestamp).toLocaleDateString());
-    } finally {
-      spy.mockRestore();
-    }
+  it.each(['en', 'ru'])('uses the selected %s locale for dates from a week ago', language => {
+    const oldTimestamp = now - 7 * day;
+    expect(formatConversationUpdatedAt(oldTimestamp, i18n.getFixedT(language), language, now))
+      .toBe(new Date(oldTimestamp).toLocaleDateString(language));
+  });
+
+  it.each([
+    [minute - 500, 500],
+    [hour - 1, 1],
+    [hour, hour],
+    [hour + minute, hour - minute],
+    [day, day],
+    [7 * day - 1, 1],
+    [7 * day, null],
+  ] as const)('refreshes at the next visible change after %i ms', (age, delay) => {
+    expect(nextConversationUpdateAt(now - age, now)).toBe(delay === null ? null : now + delay);
   });
 
   it('derives model labels from the last path segment', () => {

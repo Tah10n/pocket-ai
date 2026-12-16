@@ -5,9 +5,11 @@ import { useTranslation } from 'react-i18next';
 import { Platform, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Box } from '../../src/components/ui/box';
+import { Text } from '../../src/components/ui/text';
 import { MaterialSymbols } from '../../src/components/ui/MaterialSymbols';
 import type { MaterialSymbolName } from '../../src/components/ui/MaterialSymbols';
 import { TabBarMaterialBackground } from '../../src/components/ui/TabBarMaterialBackground';
+import { ChatTabBarVisibilityContext } from '../../src/hooks/useChatTabBarVisibility';
 import { useTheme } from '../../src/providers/ThemeProvider';
 import { createBottomTabBarStyle } from '../../src/utils/tabBarLayout';
 import { withAlpha } from '../../src/utils/themeTokens';
@@ -20,6 +22,7 @@ export default function TabLayout() {
   const tabBarPresentation = resolvedTheme.components.tabBar.presentation;
   const tabBarStyle = createBottomTabBarStyle(colors, insets.bottom, Platform.OS, tabBarPresentation);
   const isFloatingTabBar = tabBarPresentation === 'floating';
+  const [hideChatTabs, setHideChatTabs] = React.useState(false);
   const preventBusyTabNavigation = React.useCallback((event: { preventDefault: () => void }) => {
     if (hasActiveChatGenerationWork()) {
       event.preventDefault();
@@ -54,9 +57,10 @@ export default function TabLayout() {
     );
   };
 
-  return (
+  const tabs = (
     <Tabs
       backBehavior="history"
+      tabBar={hideChatTabs ? () => null : undefined}
       screenOptions={{
         tabBarActiveTintColor: colors.tabBarActive,
         tabBarInactiveTintColor: colors.tabBarInactive,
@@ -74,11 +78,23 @@ export default function TabLayout() {
           marginTop: isFloatingTabBar ? -1 : -10,
           marginBottom: isFloatingTabBar ? 4 : 0,
         },
-        tabBarLabelStyle: {
-          fontSize: isFloatingTabBar ? 11 : 12,
-          fontWeight: '600',
-          lineHeight: isFloatingTabBar ? 13 : undefined,
-        },
+        tabBarLabel: ({ color: labelColor, children, position }) => (
+          <Text
+            numberOfLines={1}
+            maxFontSizeMultiplier={1.4}
+            adjustsFontSizeToFit
+            minimumFontScale={0.9}
+            style={{
+              color: labelColor,
+              textAlign: 'center',
+              fontSize: isFloatingTabBar ? 11 : 12,
+              fontWeight: '600',
+              marginStart: position === 'beside-icon' ? 8 : 0,
+            }}
+          >
+            {children}
+          </Text>
+        ),
       }}>
       <Tabs.Screen
         name="index"
@@ -121,5 +137,11 @@ export default function TabLayout() {
         }}
       />
     </Tabs>
+  );
+
+  return (
+    <ChatTabBarVisibilityContext.Provider value={setHideChatTabs}>
+      {tabs}
+    </ChatTabBarVisibilityContext.Provider>
   );
 }

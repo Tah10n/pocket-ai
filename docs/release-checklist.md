@@ -1,6 +1,6 @@
 # Release Checklist
 
-Last updated: 2026-08-25
+Last updated: 2026-12-15
 
 ## Purpose
 
@@ -318,14 +318,18 @@ part of the production app surface.
 
 - Open `Models`.
 - Search the Hugging Face catalog while online.
-- Confirm `All Models` and `Downloaded` render as one segmented control inside the same page, not as two separate standalone buttons.
-- On first catalog open with no Hugging Face token configured, confirm guided discovery defaults to RAM-friendly public models and offers `Show full catalog`.
+- Confirm `All Models` and `Downloaded` share one segmented control and list chat models without a redundant chat badge.
+- Leave a search with no results, unload the model, then choose a model from Home twice. Each visit should open `Downloaded` with a clear search field. In a new chat, select a downloaded model directly and send a message without leaving the chat.
+- Open `Settings` and confirm that `Document search` and `Read aloud` each offer their own model setup.
+- On first catalog open with no Hugging Face token configured, confirm guided discovery defaults to RAM-friendly public models and offers `Clear filters`.
 - Search for a public GGUF model whose list metadata does not expose a reliable size and confirm the card shows `Loading size…` while metadata is resolving, then a resolved size or `Unknown`, never `0.00 GB`.
-- Confirm size labels use decimal units (1 GB = 1,000,000,000 bytes).
+- Confirm size labels use decimal units (1 GB = 1,000,000,000 bytes). For a model smaller than 1 GB, compare the file size with the variant picker. After installing an adapter, check the combined size in the downloaded list and in storage. Preview another variant and confirm it does not inherit the adapter size.
 - For a model with multiple GGUF files, open the variant picker from a catalog card and confirm each option shows quantization, file name, size, and RAM-fit status.
+- Open a repository with a full model, LoRA adapters and split files. Confirm the picker lists only standalone files, even after a cold start. Check that a merged model remains selectable.
 - Select a non-default variant and confirm the catalog card updates its size and RAM-fit label without losing access state or jumping the list.
-- Open `Filter` and `Sort` and confirm both panels stay collapsed by default, open independently, use the compact trigger style, and do not permanently steal list height.
-- In `Filter`, confirm the visible criteria are limited to RAM, token, and size choices; do not show separate lifecycle categories such as `Available`, `Downloading`, or `Downloaded`.
+- Open the filter and sort controls separately. Both should start collapsed and release the space when closed.
+- Repeat with large text in a short window. Scroll to the last choice, apply it and reopen the panel to confirm the selection.
+- Check that filtering covers RAM, access tokens and file size. Use the segmented control for download status.
 - Apply `No token required` and confirm gated/private repositories are excluded.
 - Apply `Most downloaded` and `Most popular` and confirm the catalog order updates without breaking cursor pagination.
 - Scroll through at least three catalog pages and confirm autoload appends unique results without jumping back or duplicating model IDs.
@@ -336,6 +340,10 @@ part of the production app surface.
 - Save a valid Hugging Face token and confirm a newly accessible gated model leaves the locked state without restarting the app.
 - Save an invalid or insufficient Hugging Face token and confirm the affected model shows `Access denied` with a recovery path.
 - Open model details from a catalog card and confirm description, tags, popularity metrics, and the `Open on HF` action render without breaking list navigation.
+- On an ordinary chat model, open **LoRA adapters and model files**. Check the direct link, file size and checksum errors. Confirm that closing and reopening the panel preserves a draft and changing variants clears it.
+- Position the SHA-256 field for a model file near the bottom of the screen and focus it. Verify that the entire field moves above the keyboard. Press Back and check that the form stays open. On Android, run the [model files keyboard scenario](./android-build.md#current-head-release-apk-qa).
+- With advanced model settings enabled, open response format in a new chat and edit a multi-line JSON schema. Check that the full field fits above the keyboard in portrait on a phone with enough space. Dismiss the keyboard, reopen it, then close and reopen the dialog and repeat. Confirm that the draft and focus survive keyboard changes.
+- Verify the pause and cancel actions during an adapter download. Start filling in the next file and make sure the form stays open when the first download finishes.
 - Open the variant picker from model details and confirm the selected variant matches the catalog card, including file name, size, and RAM-fit status.
 - Change the Hugging Face token state, then reopen a gated or private model from the catalog and confirm the card plus detail screen agree on `Locked`, `Access denied`, or authorized access instead of showing stale access labels.
 - Download the selected GGUF variant and wait for verification to finish.
@@ -395,7 +403,9 @@ part of the production app surface.
 - Confirm an unsupported model, missing or mismatched projector, or failed multimodal initialization keeps text-only chat available without exposing an attachment action that cannot succeed.
 - Relaunch after a successful attachment send and confirm the message preview and attachment metadata restore with the conversation.
 - Delete an attachment message or conversation and confirm its app-owned attachment file is removed when cleanup runs.
-- Confirm new video attachment is unavailable and the UI does not claim direct-video or sampled-frame support.
+- On Android with a loaded vision model, attach a [short H.264 MP4](./multimodal-attachments.md#video-attachments) with visible changes and a soundtrack. Confirm that the preview says sound is omitted, remove the clip and reattach it.
+- Send the clip, check for a response about the sampled frames and confirm the prepared file contains no audio track. Try a clip longer than two seconds and verify the error leaves the draft intact.
+- Load a text-only model and confirm that the video action is unavailable.
 - With an embedded-MTP model, confirm Model Controls exposes the MTP toggle, the model loads with MTP enabled, and a text response completes without affecting image/audio requests.
 - With a compatible Gemma model that uses a separate MTP draft GGUF, confirm the companion download, verification, storage accounting, and model-detail readiness state stay aligned.
 - Force a missing draft, failed draft download, or MTP initialization failure and confirm the base model remains usable through ordinary generation.
@@ -405,6 +415,7 @@ part of the production app surface.
 
 - Open `Chat` and send a prompt with a loaded model.
 - Confirm streaming, stop, and regenerate behavior.
+- On CPU, check [live prompt reuse](./parallel-requests.md#live-prompt-reuse) on a second text turn. Verify the native cached and fresh prompt counts. Switch chats and confirm the old prefix is no longer reused.
 - Switch to a different downloaded model from the chat header and confirm the current conversation stays open, the header updates to the selected model, and a `Model switched` system row appears in the transcript.
 - After switching models in chat, open Model Controls and confirm the active chat model shows `Apply & reload` instead of `Save load profile`.
 - Switch models more than once in the same conversation, then edit or regenerate an older user turn and confirm the rebuilt branch stays aligned with the intended active model.
@@ -413,7 +424,9 @@ part of the production app surface.
   committed partial prefix is recovered as stopped without duplicating the assistant turn
   or resurrecting a replaced branch.
 - While sending, confirm the header stays stable, does not add a redundant `Generating` label, and the composer does not visibly jump on Android.
-- With the Android keyboard open, confirm the composer keeps a small but visible gap above the keyboard instead of touching it or floating too high.
+- With the [reply indicator](./ui-architecture.md#waiting-for-a-reply) visible, check motion with Android QA controls hidden. Confirm the clock appears after five seconds and both the label and clock disappear when visible output begins. Stop once before output and once after partial output. Check the saved answer, draft and stop notice after each run.
+- On Android, start the app from a stopped state in each visual style. Open Chat for the first time and focus the composer. With the keyboard still open, increase and then reset its height (for example, use Gboard’s Resize tool). Check that the input stays visible with about 7 dp of space above the keyboard and keeps the draft.
+- Repeat in the lower window of split screen and after cancelling document selection. Check that the tabs hide while typing and return when the keyboard closes.
 - Confirm the preset and model chips stay aligned to the normal chat content inset and do not inherit extra left offset from the back-button slot.
 - On a device with a gesture area or home indicator, confirm the composer keeps safe bottom spacing and the send button never falls into the unsafe zone.
 - If the active model exposes reasoning, expand `Thinking` or `Thought` and confirm the main reply remains outside the inner reasoning bubble.
@@ -427,15 +440,18 @@ part of the production app surface.
 
 - Switch theme between `light`, `system`, and `dark`.
 - Switch language between English and Russian.
-- Open `Settings` and confirm the `Memory (RAM)` card refreshes while the screen stays open, the Android `App` memory value responds when loading or unloading a model, the RAM card shows conservative available memory instead of a misleading raw free-memory figure, and the RAM plus storage cards do not repeat the same free or available value in multiple places.
-- Open `Privacy & Disclosures` from `Settings` and confirm the content renders correctly.
+- With a model running, open `Settings` and check that memory and storage come first. Scroll down and tap the tab again to return to the readings.
+- Verify that Android's available RAM and the live `App` reading refresh on screen. With the same loaded profile, check that the estimated model RAM stays visible before and after the first reply. Any measured increase in app RAM should identify the sample used (load or first reply). Switch models and check the estimate and downloaded files against the new model. Unload it and check that the model readings clear.
+- Open the storage manager from the storage card. Check decimal units in English and Russian, including with large text. An unavailable free-space reading should display a dash. A full disk should show zero free space.
+- Compare a fully downloaded model on Home, in Settings and in Storage Manager. A model with a downloaded projector should include both files. A voice with a decoder should match the total in Read aloud. Count a shared file once in the app total. When only the decoder is missing, the download button should show the remaining bytes.
+- Open `Privacy` from `Settings`. Check that offline chat, attachments and voices, network activity, local storage and data controls are clear in both languages.
 - Open the Hugging Face token screen from `Settings`, verify save and clear both work, confirm the token field remains masked, and verify the education copy plus `Get token` external-link CTA.
-- Open `Presets` and confirm preset creation, editing, activation, and deletion still work.
+- Open `Instruction templates` and confirm preset creation, editing, activation, and deletion still work.
 
 ### Shared UI hardening follow-up
 
 - Review `Home`, `Chat`, `Models`, and `Settings` with the shared tab chrome and confirm tab labels, icon contrast, and header rhythm remain consistent.
-- Review `Conversations`, `Presets`, `Storage Manager`, `Privacy & Disclosures`, `Hugging Face Token`, `Model Details`, and the modal route and confirm routed back affordances stay in one visual zone.
+- Review `Conversations`, `Instruction templates`, `Storage Manager`, `Privacy`, `Hugging Face Token`, `Model Details`, and the modal route and confirm routed back affordances stay in one visual zone.
 - Recheck the shipped routes in both English and Russian at the defined dynamic-type checkpoints.
 - Run one approved iOS smoke pass plus one weak-device or low-memory Android pass when shared motion or typography changes.
 

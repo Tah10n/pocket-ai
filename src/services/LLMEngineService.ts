@@ -1,13 +1,31 @@
+import { hasToolProtocol, type LocalToolRequest } from './LocalToolRequest';
 import type {
   CompletionParams,
   LlamaContext,
   NativeBackendDeviceInfo,
+  ParallelStatus,
 } from 'llama.rn';
 import DeviceInfo from 'react-native-device-info';
+import { fileUriToNativePath } from '../utils/safeFilePath';
 import { Platform } from 'react-native';
 import appPackageJson from '../../package.json';
+import { getLlamaRuntimeDiagnostics } from './llamaRnModule';
 import { hardwareListenerService } from './HardwareListenerService';
 import { exactPromptTokenCache } from './ExactPromptTokenCache';
+import { getCompanionBindingIdentity } from '../utils/modelArtifacts';
+import { PreparedLlamaRequestCache } from './PreparedLlamaRequest';
+import { admitComparisonMemory, buildComparisonNativeProfile, supportsComparisonProfile, type ComparisonMemoryProfile } from './LLMEngineService.parallel';
+import { getAdapterGguf } from '../utils/ggufSelection';
+import { getDecisionOnlyGguf, getNativeDecisionOnlyMarker } from '../utils/modelRoles';
+import { bindThinkingCapability, isSameModelFile } from '../utils/modelThinkingProbe';
+import { ChatPromptSession, getReusedPromptTokens } from './ChatPromptSession';
+import { startParallelCompletion, enableParallelContext, disableParallelContext,
+  cancelParallelCompletions, hasPendingParallelRequests, getParallelContextStatus,
+  subscribeParallelStatus, type ParallelRequestState } from './LlamaParallelRequests';
+import { isPrivateStorageWritable } from './storage';
+import { getCompletionPromptTokenCount } from './LlamaPromptTokenCount';
+import { freezeGenerationParameters, resolveAdvancedSampling, type AdvancedGenerationParameters } from '../utils/generationControls';
+import { prepareStructuredOutput, validateStructuredOutputResult } from '../utils/structuredOutput';
 import {
   EngineBackendMode,
   type EngineBackendInitAttempt,
@@ -34,6 +52,7 @@ import {
 } from '../types/chat';
 import { registry } from './LocalStorageRegistry';
 import {
+  DEFAULT_MODEL_LOAD_PARAMETERS,
   getModelLoadParametersForModel,
   type ModelLoadParameters,
   UNKNOWN_MODEL_GPU_LAYERS_CEILING,
@@ -56,7 +75,7 @@ import {
   FITS_IN_RAM_HEADROOM_RATIO,
   resolveConservativeAvailableMemoryBudget,
 } from '../memory/budget';
-import { estimateAccurateMemoryFit } from '../memory/estimator';
+import { estimateAccurateMemoryFit, estimateLoadedProfileBytes, estimateResidentBytes } from '../memory/estimator';
 import type { EstimatorInput, MemoryFitResult, MemoryMetadataTrust } from '../memory/types';
 import {
   applyFailedCalibrationObservation,
@@ -74,6 +93,12 @@ import {
 } from '../utils/modelCapabilities';
 import { isMultimodalReadinessReusableForModel } from '../utils/multimodalReadiness';
 import { resolveKvCacheTypes } from '../utils/kvCache';
+import { resolveLoraProfileForLoad, type ResolvedLoraProfile } from './LoraProfileResolver';
+import {
+  assertAdvancedLoadParameterCombinations, buildAdvancedNativeLoadParams, getAdvancedLoadDiagnostics,
+  getAdvancedLoadProfileIdentity, getOptionalAdvancedLoadProfileIdentity, getEffectiveAdvancedLoadProfileIdentity,
+  isPublicKvCacheType, sanitizeAdvancedLoadParameters, getLoraAdapterMemoryBytes, type LoraProfileAdapter,
+} from '../utils/advancedLoadProfile';
 import { inferenceBackendService } from './InferenceBackendService';
 import { resolveInferenceProfileCandidates, type ResolvedInferenceProfile } from './resolveInferenceProfile';
 import { readAutotuneResult } from './InferenceAutotuneStore';
@@ -90,6 +115,7 @@ import {
   areThinkingCapabilitySnapshotsEqual,
   getErrorMessageText,
   getModelInfoString,
+  getModelLoadRamIncrease,
   isConversationAlternationError,
   isProbableMemoryFailure,
   readNumericMetadata,
@@ -169,14 +195,14 @@ import { getReadinessStatusForProjectorLifecycle, projectorArtifactService } fro
 import {
   MAX_CHAT_IMAGE_ATTACHMENTS,
   normalizeChatAttachmentMediaPath,
-  getChatImageAttachmentMediaPaths,
   summarizeChatImageAttachments,
 } from '../utils/chatImageAttachments';
+import { getChatVisionAttachmentMediaPaths } from '../utils/chatVideoAttachments';
+import { assertMediaDecoderAdmission } from './VideoPreparationService';
 import {
   sanitizeMultimodalFailureCategory,
   sanitizeMultimodalFailureReason,
 } from '../utils/multimodalFailureReason';
-import { getLlmContentPartSignatureEntry } from '../utils/llmContentPartSignature';
 import type {
   MultimodalDiagnosticsSummary,
   MultimodalReadinessState,
@@ -189,6 +215,8 @@ export interface LoadModelOptions {
   forceReload?: boolean;
   allowUnsafeMemoryLoad?: boolean;
   loadParamsOverride?: Partial<ModelLoadParameters>;
+  /** Replace the complete requested profile; omitted fields use runtime defaults. */
+  loadParamsMode?: 'patch' | 'replace';
   preferLastWorkingProfile?: boolean;
   /**
    * Explicit user retry from the separately named thinking-detection action.
@@ -210,6 +238,24 @@ export type BackendAvailability = {
 };
 
 type StateListener = (state: EngineState) => void;
+export type ComparisonCompletionOutcome = { status: 'success'; result: LlamaCompletionResult }
+  | { status: 'cancelled' } | { status: 'error'; error: unknown };
+export type ComparisonSamplingParams = Pick<CompletionParams,
+  'temperature' | 'top_p' | 'top_k' | 'min_p' | 'penalty_repeat' | 'seed' | 'n_predict'
+  | 'enable_thinking' | 'reasoning_format' | 'thinking_budget_tokens'>;
+type ComparisonVariant = { params?: ComparisonSamplingParams; generation?: LlmChatCompletionOptions['generation'] };
+const COMPARISON_SAMPLING_KEYS = new Set(['temperature', 'top_p', 'top_k', 'min_p', 'penalty_repeat',
+  'seed', 'n_predict', 'enable_thinking', 'reasoning_format', 'thinking_budget_tokens']);
+export interface CompareChatCompletionsOptions {
+  messages: LlmChatMessage[];
+  expectedModelId: string;
+  variants: readonly [ComparisonVariant, ComparisonVariant];
+  isCurrent: () => boolean;
+  signal?: AbortSignal;
+  onToken?: (index: 0 | 1, token: Parameters<NonNullable<LlmChatCompletionOptions['onToken']>>[0]) => void;
+  onState?: (index: 0 | 1, state: ParallelRequestState) => void;
+  onNativeStatus?: (status: ParallelStatus) => void;
+}
 type ChatCompletionReasoningFormat = NonNullable<NonNullable<LlmChatCompletionOptions['params']>['reasoning_format']>;
 const APP_VERSION = typeof appPackageJson?.version === 'string' ? appPackageJson.version : 'unknown';
 const DEFAULT_CONTEXT_SIZE = 4096;
@@ -217,11 +263,13 @@ const DEFAULT_LLAMA_NATIVE_MICRO_BATCH_TOKENS = 512;
 const DEFAULT_LLAMA_NATIVE_MULTIMODAL_BATCH_TOKENS = 512;
 const DEFAULT_LLAMA_NATIVE_MULTIMODAL_IMAGE_MAX_TOKENS = 512;
 const MAX_NATIVE_LOG_COUNT = 120;
-const MAX_ADDITIONAL_STOP_WORDS_CACHE_ENTRIES = 8;
 const MODEL_LOAD_PROGRESS_MIN_PERCENT_DELTA = 2;
 const MODEL_LOAD_PROGRESS_MAX_PUBLISH_INTERVAL_MS = 250;
 const CONTEXT_OPERATION_UNLOAD_DRAIN_TIMEOUT_MS = 5000;
 const CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS = 5000;
+// An active CPU batch can acknowledge Stop immediately but keep the slot
+// until decode returns. Share the two existing waits across both signals.
+const QUEUED_COMPLETION_INTERRUPT_TIMEOUT_MS = 2 * CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS;
 const CONTEXT_OPERATION_UNLOAD_TIMEOUT_MESSAGE = 'Timed out waiting for active context operations during unload';
 const ACTIVE_COMPLETION_UNLOAD_TIMEOUT_MESSAGE = 'Timed out waiting for active completion during unload';
 const CONTEXT_OPERATION_STOP_MESSAGE = 'Prompt preparation was stopped before native completion started';
@@ -254,6 +302,9 @@ const BACKGROUND_CONTEXT_OPERATION_TIMEOUT_MESSAGE = 'A background model operati
 const ACTIVE_COMPLETION_STOP_TIMEOUT_MESSAGE = 'Timed out waiting for active completion to stop';
 const LOW_MEMORY_UNLOAD_FAILURE_MESSAGE = 'Failed to unload the model after a low-memory warning';
 const MAX_UNLOAD_RECLAIM_FRACTION_OF_TOTAL_MEMORY = 0.25;
+// Existing product budgets allow 8192 visible + 8192 reasoning tokens. Bound
+// every native request, including probability buffers, while preserving prefill.
+const MAX_COMPLETION_PREDICT_TOKENS = 16_384;
 const FALLBACK_STOP_WORDS = [
   '</s>',
   '<|end|>',
@@ -281,6 +332,16 @@ type CompletionStopWordsResolution = {
   templateType: string | null;
   templateStopCount: number;
   fallbackStopCount: number;
+};
+
+// Display only. A verified adapter change replaces just the LoRA allocation.
+// It invalidates calibration and process measurements for the old profile.
+type ActiveMemoryEstimate = {
+  modelId: string;
+  projectorId: string | null;
+  projectorBytes: number;
+  bytesWithoutLora: number;
+  loraBytes: number;
 };
 
 type CalibrationSession = {
@@ -363,9 +424,70 @@ type MultimodalReadinessRefreshRequest = {
 };
 
 type InternalLoadOptions = {
+  readonly lifecycleOwned?: boolean;
+  /** Only the active auxiliary transaction may restore its already cancelled tool owner. */
+  readonly restoreAuxiliaryOwner?: boolean;
+  /** Only the auxiliary transaction may restore the context held by this lease. */
+  readonly runOwner?: symbol;
   readonly backgroundReadinessRefresh?: MultimodalReadinessRefreshRequest;
   readonly contextRecoveryAttempt?: number;
 };
+
+export interface AuxiliaryContextRequest {
+  readonly modelId: string;
+  readonly initParams: LlamaContextInitParams;
+  readonly signal?: AbortSignal;
+  readonly beforeInit?: () => Promise<void>;
+  /** Explicit preparation budget; never changes local-tool action deadlines. */
+  readonly nativeDrainTimeoutMs?: number;
+  /** Includes chat selection, private-storage generation and artifact identity. */
+  readonly isCurrent: () => boolean;
+}
+
+export type AuxiliaryFailureStage = 'detach' | 'before_init' | 'backbone_init' | 'native_callback' | 'context_release' | 'restore';
+export interface AuxiliarySequenceRequest {
+  /** Closed timing boundaries only; observers cannot affect the context transaction. */
+  readonly observeTiming?: (stage: 'detach' | 'backbone_init' | 'context_release' | 'restore',
+    phase: 'started' | 'settled') => void;
+  /** Nonthrowing observation only; no error object or change to native ownership. */
+  readonly observeFailure?: (stage: AuxiliaryFailureStage) => void;
+  readonly runOwner?: symbol;
+  readonly signal?: AbortSignal;
+  /** Selection/permission check independent of the temporarily suspended chat context. */
+  readonly isCurrent: () => boolean;
+  /** Stable ownership, excluding Stop; permits exact-A restore only after confirmed drain. */
+  readonly isSelectionCurrent?: () => boolean;
+  /** Emitted only after a confirmed full-profile restore, including safe failure recovery. */
+  readonly onRestored?: (receipt: AuxiliaryRestoreReceipt) => void;
+}
+
+export interface AuxiliaryRestoreReceipt {
+  readonly previousContextIdentity: string;
+  readonly restoredContextIdentity: string;
+  readonly modelId: string;
+}
+
+export interface AuxiliaryContextSequence {
+  /** Phases and their native calls must be awaited sequentially. */
+  withContext: <T>(request: AuxiliaryContextRequest, operation: (context: LlamaContext) => Promise<T>) => Promise<T>;
+}
+
+/** Keeps the initial failure recoverable when native cleanup also fails closed. */
+export class AuxiliaryContextCleanupError extends AppError {
+  constructor(readonly operationError: unknown, readonly cleanupError: unknown) {
+    super('engine_recovery_required', 'The auxiliary operation failed and its native context could not be released.', {
+      cause: operationError,
+    });
+  }
+}
+
+type AuxiliaryOperationOwner = { modelId: string; cancelled: boolean; isCurrent?: () => boolean };
+
+function auxiliaryLoadProfileIdentity(profile: ModelLoadParameters | null): string {
+  return JSON.stringify(profile === null ? null : Object.fromEntries(
+    Object.entries(profile).sort(([left], [right]) => left.localeCompare(right)),
+  ));
+}
 
 function getDeviceModelForInitFailureIdentity(): string {
   try {
@@ -486,14 +608,10 @@ function countMessageTextContentOccurrences(message: LlmChatMessage): number {
   return getMessageTextContentParts(message).length;
 }
 
-function getMessageContentPartSignatureEntries(message: LlmChatMessage): string[] {
-  return message.contentParts?.map(getLlmContentPartSignatureEntry) ?? [];
-}
-
 function getMessageLegacyMediaPaths(message: LlmChatMessage): string[] {
   return normalizeMediaPaths([
     ...(message.mediaPaths ?? []),
-    ...getChatImageAttachmentMediaPaths(message.attachments),
+    ...getChatVisionAttachmentMediaPaths(message.attachments),
   ]);
 }
 
@@ -510,7 +628,7 @@ function getMessageMediaPathOccurrences(message: LlmChatMessage): string[] {
     ...getMessageContentPartImagePathOccurrences(message),
   ]);
   const attachmentMediaPaths = normalizeMediaPathOccurrences(
-    getChatImageAttachmentMediaPaths(message.attachments),
+    getChatVisionAttachmentMediaPaths(message.attachments),
   );
   if (explicitMediaPaths.length === 0) {
     return attachmentMediaPaths;
@@ -1329,6 +1447,19 @@ function normalizeMessagesForStrictRoleAlternation(
 
 class LLMEngineService {
   private context: LlamaContext | null = null;
+  private queuedPromptCache: { threadId?: string } | null = null;
+  private readonly promptSession = new ChatPromptSession();
+  private activeNativeInitParams: LlamaContextInitParams | null = null;
+  private nextParallelRequestId = 0;
+  private comparisonDiagnostics: ComparisonMemoryProfile | undefined;
+  private comparisonDiagnosticsOwner: { modelId: string; fileIdentity: string; profileIdentity: string } | undefined;
+  private comparisonOperation: {
+    controller: AbortController;
+    phase: AuxiliaryContextRequest;
+    cancelled: Set<0 | 1>;
+    handles: Map<0 | 1, ReturnType<typeof startParallelCompletion>>;
+    drains: Promise<unknown>[];
+  } | null = null;
   private contextGeneration = 0;
   private activeContextSize = DEFAULT_CONTEXT_SIZE;
   private activeGpuLayers: number | null = null;
@@ -1352,6 +1483,10 @@ class LLMEngineService {
   private initDevices: string[] | null = null;
   private initCacheTypeK: string | null = null;
   private initCacheTypeV: string | null = null;
+  private requestedLoadParameters: ModelLoadParameters | null = null;
+  private effectiveLoadParameters: ModelLoadParameters | null = null;
+  private activeLoraAdapters: ResolvedLoraProfile['adapters'] = [];
+  private uncertainLoraPaths = new Set<string>();
   private initFlashAttnType: 'auto' | 'on' | 'off' | null = null;
   private initUseMmap: boolean | null = null;
   private initUseMlock: boolean | null = null;
@@ -1362,7 +1497,7 @@ class LLMEngineService {
   private initNBatch: number | null = null;
   private initNUbatch: number | null = null;
   private initKvUnified: boolean | null = null;
-  private additionalStopWordsCache: Map<string, TemplateAdditionalStopWordsResolution> = new Map();
+  private preparedRequestCache = new PreparedLlamaRequestCache();
   private state: EngineState = {
     status: EngineStatus.IDLE,
     loadProgress: 0,
@@ -1377,18 +1512,108 @@ class LLMEngineService {
   private hwUnsubscribe?: () => void;
   private initPromise: Promise<void> | null = null;
   private operationQueue: Promise<void> = Promise.resolve();
+  private exclusiveOperationCount = 0;
+  private localToolRun: {
+    token: symbol; controller: AbortController; settled: Promise<void>;
+    contextIdentity: string; loadIdentity: string; handoffActive: boolean;
+    assertSelectionCanPublish: () => void;
+  } | null = null;
+
+  /** Reserve between completions without holding the non-reentrant native queue. */
+  public beginLocalToolRun(expectedModelId: string) {
+    if (this.localToolRun || this.auxiliaryOperation || this.autotuneReserved
+      || this.exclusiveOperationCount > 0 || this.isUnloading || this.initPromise
+      || this.hasActiveCompletion() || this.contextOperationRunner.hasActiveChatBlocking()) {
+      throw new AppError('engine_busy', 'The engine is busy.');
+    }
+    this.assertExpectedCompletionModel(expectedModelId);
+    this.getReadyContextOrThrow();
+    const contextIdentity = this.getPromptContextIdentity();
+    const modelAtStart = registry.getModel(expectedModelId);
+    const modelIdentity = modelAtStart ? getCompanionBindingIdentity(modelAtStart) : null;
+    const loadIdentity = auxiliaryLoadProfileIdentity(this.getEffectiveLoadParameters());
+    const controller = new AbortController();
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>(resolve => { resolveSettled = resolve; });
+    const owner = { token: Symbol('local-tool-run'), controller, settled,
+      contextIdentity, loadIdentity, handoffActive: false, assertSelectionCanPublish: (): void => undefined };
+    // Preempt passive probes just like ordinary prompt preparation. The native
+    // queue retains their raw work until it drains before admitting this owner.
+    const release = this.beginPromptPreparation();
+    this.localToolRun = owner;
+    let finished = false;
+    const assertSelectionCanPublish = () => {
+      if (finished || this.localToolRun !== owner
+        || (() => {
+          const current = registry.getModel(expectedModelId);
+          return (current ? getCompanionBindingIdentity(current) : null) !== modelIdentity;
+        })()) {
+        throw new AppError('engine_busy', 'The local tool run was cancelled.');
+      }
+    };
+    owner.assertSelectionCanPublish = assertSelectionCanPublish;
+    const assertCanPublish = () => {
+      assertSelectionCanPublish();
+      if (owner.handoffActive || this.getPromptContextIdentity() !== owner.contextIdentity
+        || auxiliaryLoadProfileIdentity(this.getEffectiveLoadParameters()) !== owner.loadIdentity) {
+        throw new AppError('engine_busy', 'The local tool run was cancelled.');
+      }
+      this.assertExpectedCompletionModel(expectedModelId);
+    };
+    return {
+      token: owner.token,
+      signal: controller.signal,
+      // Stop prevents further actions, but a settled parsed reply still belongs
+      // to this lease until its context/model identity changes or it finishes.
+      assertCanPublish,
+      // This check does not authorize native chat dispatch while A is suspended.
+      assertSelectionCurrent: () => {
+        assertSelectionCanPublish();
+        if (controller.signal.aborted) throw new AppError('engine_busy', 'The local tool run was cancelled.');
+      },
+      assertRestorationSelectionCurrent: assertSelectionCanPublish,
+      assertCurrent: () => {
+        assertCanPublish();
+        if (controller.signal.aborted) {
+          throw new AppError('engine_busy', 'The local tool run was cancelled.');
+        }
+      },
+      finish: () => {
+        if (finished) return;
+        finished = true;
+        release();
+        if (this.localToolRun === owner) this.localToolRun = null;
+        resolveSettled();
+      },
+    };
+  }
+
+  private assertLocalToolRunOwner(token?: symbol, allowCancelledRestore = false): void {
+    if (this.localToolRun && (this.localToolRun.token !== token
+      || (this.localToolRun.controller.signal.aborted && !allowCancelledRestore))) {
+      throw new AppError('engine_busy', 'A local tool run owns the engine.');
+    }
+    if (token && !this.localToolRun) throw new AppError('engine_busy', 'The local tool run has ended.');
+  }
+
+  private auxiliaryOperation: AuxiliaryOperationOwner | null = null;
+  private auxiliaryRestoreError: string | undefined;
+  private autotuneReserved = false;
   private contextOperationRunner = new ContextOperationRunner();
   private completionRunner = new ActiveCompletionRunner<LlamaCompletionResult>();
   private isUnloading = false;
   private activeCalibrationSession: CalibrationSession | null = null;
+  private activeMemoryEstimate: ActiveMemoryEstimate | null = null;
   private loadedArtifactIdentity: LoadedModelArtifactIdentity | null = null;
   private activeMultimodalContext: ActiveMultimodalContext | null = null;
   private configuredSpeculativeDecoding: ModelSpeculativeDecodingConfig | null = null;
   private activeSpeculativeDecoding: ModelSpeculativeDecodingConfig | null = null;
+  private activeSpeculativeDraftPath: string | null = null;
   private speculativeDecodingFallbackReason: MtpFallbackReason | null = null;
   private speculativeDraftSizeBytes: number | null = null;
   private speculativeMemorySession: SpeculativeMemorySession | null = null;
   private lastCompletionTelemetry: InferenceCompletionTelemetry | null = null;
+  private lastGenerationDiagnostics: NonNullable<EngineState['diagnostics']>['generation'] | null = null;
   private activePromptStateCachePolicy: PromptStateCachePolicy | null = null;
   private loadedContextDisablesContextShiftForMultimodal = false;
   private pendingMultimodalReadinessRefresh: MultimodalReadinessRefreshRequest | null = null;
@@ -1476,6 +1701,11 @@ class LLMEngineService {
 
   constructor() {
     this.hwUnsubscribe = hardwareListenerService.subscribe((status) => {
+      if (status.isLowMemory && this.auxiliaryOperation) {
+        // B's handle is local to the auxiliary transaction. Invalidate its
+        // result/restore now; the native operation still owns memory until drain.
+        this.invalidateAuxiliaryContextOperation();
+      }
       if (status.isLowMemory && this.context) {
         this.handleLowMemoryUnload();
       }
@@ -1508,15 +1738,19 @@ class LLMEngineService {
 
   private setContext(context: LlamaContext | null): void {
     if (this.context !== context) {
+      this.activeMemoryEstimate = null;
       this.activeMultimodalContext = null;
       this.activeSpeculativeDecoding = null;
+      this.activeSpeculativeDraftPath = null;
       this.pendingMultimodalReadinessRefresh = null;
       this.loadedContextDisablesContextShiftForMultimodal = false;
     }
     this.context = context;
+    this.queuedPromptCache = null;
+    this.promptSession.reset();
     this.contextGeneration += 1;
     exactPromptTokenCache.invalidateContext();
-    this.additionalStopWordsCache.clear();
+    this.preparedRequestCache.clear();
   }
 
   private toPositiveByteCount(value: unknown): number | null {
@@ -2075,11 +2309,11 @@ class LLMEngineService {
   }
 
   public hasActiveContextOperation(): boolean {
-    return this.contextOperationRunner.hasActive() || this.orphanedContextOperationDrains.size > 0;
+    return this.localToolRun !== null || this.contextOperationRunner.hasActive() || this.orphanedContextOperationDrains.size > 0;
   }
 
   public hasActiveChatBlockingContextOperation(): boolean {
-    return this.contextOperationRunner.hasActiveChatBlocking();
+    return this.localToolRun !== null || this.contextOperationRunner.hasActiveChatBlocking();
   }
 
   public beginPromptPreparation(): () => void {
@@ -2098,6 +2332,9 @@ class LLMEngineService {
     // Establish the cache boundary synchronously. Promise rejection propagates
     // through microtasks, so waiting for it alone leaves an immediate retry able
     // to join the cancelled in-flight entry.
+    const toolRunAtCancellation = this.localToolRun;
+    toolRunAtCancellation?.controller.abort();
+    if (toolRunAtCancellation) void this.interruptActiveCompletion().catch(() => undefined);
     exactPromptTokenCache.detachInFlight();
     this.contextOperationRunner.cancelGenerationOwned(
       new AppError('engine_busy', CONTEXT_OPERATION_STOP_MESSAGE),
@@ -2117,6 +2354,10 @@ class LLMEngineService {
         this.state.activeModelId ?? null,
         new AppError('engine_busy', CONTEXT_OPERATION_STOP_TIMEOUT_MESSAGE),
       );
+    }
+    if (toolRunAtCancellation
+      && await this.waitForUnloadPromise(toolRunAtCancellation.settled, timeoutMs) === 'timed_out') {
+      return 'timed_out';
     }
     return drainResult;
   }
@@ -2284,6 +2525,9 @@ class LLMEngineService {
   }
 
   private persistActiveModelIdSettingBestEffort(activeModelId: string | null): void {
+    // Candidate contexts never replace the user's selection, even if restoring
+    // the original model fails. Chat can retry it with the original drafts.
+    if (this.auxiliaryOperation || this.autotuneReserved) return;
     try {
       updateSettings({ activeModelId });
     } catch (error) {
@@ -2447,6 +2691,10 @@ class LLMEngineService {
       await drainPromise;
       if (context) {
         await releaseLlamaContext(context);
+        if (this.context === null) {
+          this.activeLoraAdapters = [];
+          this.uncertainLoraPaths.clear();
+        }
       }
     })
       .catch((error) => {
@@ -2705,83 +2953,14 @@ class LLMEngineService {
     return this.waitForActiveContextOperations().then(() => undefined);
   }
 
-  private buildAdditionalStopWordsCacheKey({
-    generation,
-    messages,
-    enableThinking,
-    reasoningFormat,
-  }: {
-    generation: number;
-    messages: LlmChatMessage[];
-    enableThinking: boolean;
-    reasoningFormat: ChatCompletionReasoningFormat;
-  }): string {
-    return [
-      this.state.activeModelId ?? 'unknown-model',
-      generation,
-      enableThinking ? 'thinking:on' : 'thinking:off',
-      `reasoning:${reasoningFormat}`,
-      'generation-prompt:on',
-      `messages:${this.buildChatMessagesCacheSignature(messages)}`,
-    ].join('|');
-  }
-
-  private buildChatMessagesCacheSignature(messages: LlmChatMessage[]): string {
-    let hash = 2166136261;
-    for (const message of messages) {
-      hash = this.updateCacheHash(hash, message.role);
-      hash = this.updateCacheHash(hash, '\u0000');
-      hash = this.updateCacheHash(hash, String(message.content.length));
-      hash = this.updateCacheHash(hash, '\u0001');
-      hash = this.updateCacheHash(hash, message.content);
-      hash = this.updateCacheHash(hash, '\u0002');
-      const mediaPaths = getMessageMediaPaths(message);
-      hash = this.updateCacheHash(hash, String(mediaPaths.length));
-      hash = this.updateCacheHash(hash, '\u0003');
-      for (const mediaPath of mediaPaths) {
-        hash = this.updateCacheHash(hash, mediaPath);
-        hash = this.updateCacheHash(hash, '\u0004');
-      }
-      const contentPartEntries = getMessageContentPartSignatureEntries(message);
-      hash = this.updateCacheHash(hash, String(contentPartEntries.length));
-      hash = this.updateCacheHash(hash, '\u0005');
-      for (const contentPartEntry of contentPartEntries) {
-        hash = this.updateCacheHash(hash, contentPartEntry);
-        hash = this.updateCacheHash(hash, '\u0006');
-      }
-    }
-
-    return `${messages.length}:${hash.toString(36)}`;
-  }
-
-  private updateCacheHash(hash: number, value: string): number {
-    let nextHash = hash >>> 0;
-    for (let i = 0; i < value.length; i += 1) {
-      nextHash ^= value.charCodeAt(i);
-      nextHash = Math.imul(nextHash, 16777619) >>> 0;
-    }
-    return nextHash;
-  }
-
   private normalizeAdditionalStopWords(stops: unknown[]): string[] {
     return Array.from(
       new Set(
         stops
           .filter((stop): stop is string => typeof stop === 'string')
-          .map((stop) => stop.trim())
           .filter((stop) => stop.length > 0),
       ),
     );
-  }
-
-  private copyTemplateStopWordsResolution(
-    resolution: TemplateAdditionalStopWordsResolution,
-  ): TemplateAdditionalStopWordsResolution {
-    return {
-      stopWords: [...resolution.stopWords],
-      strictRoleSystemNormalization: resolution.strictRoleSystemNormalization,
-      templateType: resolution.templateType,
-    };
   }
 
   private shouldIncludeFallbackStopWords(templateType: string | null, templateStopCount: number): boolean {
@@ -2811,7 +2990,6 @@ class LLMEngineService {
           ...(shouldIncludeFallbackStops ? FALLBACK_STOP_WORDS : []),
           ...templateStops,
         ]
-          .map((stop) => stop.trim())
           .filter((stop) => stop.length > 0),
       ),
     );
@@ -2838,76 +3016,7 @@ class LLMEngineService {
       templateStopCount: resolution.templateStopCount,
       fallbackStopCount: resolution.fallbackStopCount,
       stopCount: resolution.stopWords.length,
-      resolvedStops: resolution.stopWords,
     });
-  }
-
-  private async resolveTemplateAdditionalStopWords({
-    context,
-    generation,
-    messages,
-    enableThinking,
-    reasoningFormat,
-  }: {
-    context: LlamaContext;
-    generation: number;
-    messages: LlmChatMessage[];
-    enableThinking: boolean;
-    reasoningFormat: ChatCompletionReasoningFormat;
-  }): Promise<TemplateAdditionalStopWordsResolution> {
-    const cacheKey = this.buildAdditionalStopWordsCacheKey({
-      generation,
-      messages,
-      enableThinking,
-      reasoningFormat,
-    });
-    const cached = this.additionalStopWordsCache.get(cacheKey);
-    if (cached) {
-      this.assertContextStillCurrent(context, generation);
-      return this.copyTemplateStopWordsResolution(cached);
-    }
-
-    try {
-      this.assertContextStillCurrent(context, generation);
-      const formatted = await getFormattedChatFromContext({
-        context,
-        messages,
-        options: {
-          enable_thinking: enableThinking,
-          reasoning_format: reasoningFormat,
-          add_generation_prompt: true,
-        },
-      });
-      this.assertContextStillCurrent(context, generation);
-
-      const normalizedStops = this.normalizeAdditionalStopWords(formatted.additional_stops);
-      const resolution: TemplateAdditionalStopWordsResolution = {
-        stopWords: normalizedStops,
-        strictRoleSystemNormalization: resolveStrictRoleSystemNormalization(formatted),
-        templateType: readFormattedChatType(formatted),
-      };
-      this.additionalStopWordsCache.set(cacheKey, resolution);
-      if (this.additionalStopWordsCache.size > MAX_ADDITIONAL_STOP_WORDS_CACHE_ENTRIES) {
-        const oldestCacheKey = this.additionalStopWordsCache.keys().next().value;
-        if (oldestCacheKey) {
-          this.additionalStopWordsCache.delete(oldestCacheKey);
-        }
-      }
-      return this.copyTemplateStopWordsResolution(resolution);
-    } catch (error) {
-      this.assertContextStillCurrent(context, generation);
-      if (process.env.NODE_ENV !== 'test') {
-        console.warn(
-          '[LLMEngine] Failed to resolve template stop tokens',
-          getSanitizedTemplateFormatterErrorMetadata(error),
-        );
-      }
-      return {
-        stopWords: [],
-        strictRoleSystemNormalization: 'plain',
-        templateType: null,
-      };
-    }
   }
 
   public async getBackendAvailability(): Promise<BackendAvailability> {
@@ -3093,6 +3202,7 @@ class LLMEngineService {
   }
 
   private buildCalibrationKeyString({
+    allocationIdentity,
     ggufMetadata,
     verifiedFileSizeBytes,
     contextTokens,
@@ -3107,6 +3217,7 @@ class LLMEngineService {
     nBatch,
     nUbatch,
   }: {
+    allocationIdentity?: string;
     ggufMetadata?: Record<string, unknown>;
     verifiedFileSizeBytes: number;
     contextTokens: number;
@@ -3122,6 +3233,7 @@ class LLMEngineService {
     nUbatch?: number;
   }): string | null {
     const key = createCalibrationKey({
+      allocationIdentity,
       deviceModel: this.resolveCalibrationDeviceModel(),
       osMajor: this.resolveCalibrationOsMajor(),
       ggufMetadata,
@@ -3247,6 +3359,8 @@ class LLMEngineService {
   }
 
   private resolveMaxSafeLoadProfile({
+    allocationIdentity,
+    loraSizeBytes,
     ggufMetadata,
     resolvedModelSizeBytes,
     verifiedFileSizeBytes,
@@ -3262,6 +3376,8 @@ class LLMEngineService {
     hasMmproj = false,
     preferGpuLayers = false,
   }: {
+    allocationIdentity?: string;
+    loraSizeBytes?: number;
     ggufMetadata?: Record<string, unknown>;
     resolvedModelSizeBytes: number;
     verifiedFileSizeBytes: number | null;
@@ -3299,6 +3415,7 @@ class LLMEngineService {
       );
       const calibrationKey = verifiedFileSizeBytes !== null
         ? this.buildCalibrationKeyString({
+            allocationIdentity,
             ggufMetadata,
             verifiedFileSizeBytes,
             contextTokens: normalizedContext,
@@ -3315,6 +3432,7 @@ class LLMEngineService {
 
       const fit = estimateAccurateMemoryFit({
         input: {
+          loraSizeBytes,
           modelSizeBytes: resolvedModelSizeBytes,
           verifiedFileSizeBytes: verifiedFileSizeBytes ?? undefined,
           ...(multimodalSizeBytes ? { multimodalSizeBytes } : null),
@@ -3484,7 +3602,7 @@ class LLMEngineService {
       return;
     }
 
-    const snapshot = await getFreshMemorySnapshot(0).catch(() => null);
+    const snapshot = await getFreshMemorySnapshot(0, { afterInFlight: true }).catch(() => null);
 
     if (speculativeMemorySession && this.speculativeMemorySession === speculativeMemorySession) {
       speculativeMemorySession.afterFirstTokenSnapshot = snapshot;
@@ -3510,12 +3628,20 @@ class LLMEngineService {
    * Initialize the llama.rn engine and load a GGUF model from disk.
    */
   public async load(modelId: string, options?: LoadModelOptions): Promise<void> {
+    this.assertLocalToolRunOwner();
+    if (this.auxiliaryOperation) {
+      throw new AppError('engine_busy', 'An auxiliary model check is using the engine. Please retry.');
+    }
     this.cancelScheduledContextRecovery();
     const retryMarker = options?.retryBlockedCapabilityProbes === true
       ? this.captureThinkingCapabilityProbeBlockedMarker(modelId)
       : null;
     try {
       await this.loadWithProjectorResolutionOperationCache(modelId, options, new Map());
+      if (this.state.status === EngineStatus.READY && this.state.activeModelId === modelId && this.auxiliaryRestoreError) {
+        this.auxiliaryRestoreError = undefined;
+        this.updateState(this.state);
+      }
     } catch (error) {
       // A retry request is transactional: terminal recovery, lifecycle, memory,
       // or initialization failures must not consume the persisted consent gate.
@@ -3545,8 +3671,19 @@ class LLMEngineService {
     if (recoveryAttempt !== undefined && this.contextRecoveryAttempt !== recoveryAttempt) {
       return;
     }
+    if (this.auxiliaryOperation && !internalOptions.lifecycleOwned) {
+      throw new AppError('engine_busy', 'An auxiliary model check is using the engine. Please retry.');
+    }
 
-    await this.runExclusiveOperation(async () => {
+    const loadOperation = async () => {
+      if (internalOptions.runOwner && (!internalOptions.lifecycleOwned || !this.auxiliaryOperation
+        || this.localToolRun?.token !== internalOptions.runOwner || !this.localToolRun.handoffActive)) {
+        throw new AppError('engine_busy', 'The local tool context handoff is unavailable.');
+      }
+      const restoringOwnedAuxiliary = internalOptions.restoreAuxiliaryOwner === true
+        && internalOptions.lifecycleOwned === true && this.auxiliaryOperation !== null
+        && this.localToolRun?.token === internalOptions.runOwner && this.localToolRun?.handoffActive === true;
+      this.assertLocalToolRunOwner(internalOptions.runOwner, restoringOwnedAuxiliary);
       if (recoveryAttempt !== undefined && this.contextRecoveryAttempt !== recoveryAttempt) {
         return;
       }
@@ -3563,8 +3700,10 @@ class LLMEngineService {
       const allowUnsafeMemoryLoad = options?.allowUnsafeMemoryLoad === true;
       const persistedLoadParams = getModelLoadParametersForModel(modelId);
       const resolvedLoadParams = options?.loadParamsOverride
-        ? { ...persistedLoadParams, ...options.loadParamsOverride }
+        ? { ...(options.loadParamsMode === 'replace' ? DEFAULT_MODEL_LOAD_PARAMETERS : persistedLoadParams), ...options.loadParamsOverride }
         : persistedLoadParams;
+      const advancedProfileChanged = this.requestedLoadParameters !== null
+        && getAdvancedLoadProfileIdentity(resolvedLoadParams) !== getAdvancedLoadProfileIdentity(this.requestedLoadParameters);
       const fallbackDownloadMarker = this.resolveArtifactFallbackDownloadMarker(model);
       let resolvedArtifactInfo: ResolvedModelArtifactInfo | null = null;
       let isCurrentLoadedArtifact = false;
@@ -3592,6 +3731,7 @@ class LLMEngineService {
         this.state.activeModelId && (
           this.state.activeModelId !== modelId
           || forceReload
+          || advancedProfileChanged
           || !isCurrentLoadedArtifact
           || shouldReloadLoadedContextForMultimodalContextShift
         ),
@@ -3601,6 +3741,7 @@ class LLMEngineService {
         this.state.status === EngineStatus.READY &&
         this.state.activeModelId === modelId &&
         !forceReload &&
+        !advancedProfileChanged &&
         isCurrentLoadedArtifact &&
         !shouldReloadLoadedContextForMultimodalContextShift
       ) {
@@ -3727,10 +3868,393 @@ class LLMEngineService {
         options?.retryBlockedCapabilityProbes === true,
       );
       await this.initPromise;
-    });
+    };
+    if (internalOptions.lifecycleOwned) await loadOperation();
+    else await this.runExclusiveOperation(loadOperation);
+  }
+
+  public hasAuxiliaryContextOperation(): boolean {
+    return this.auxiliaryOperation !== null;
+  }
+
+  /** Excludes auxiliary work through autotune's preparation and candidate gaps. */
+  public reserveAutotuneContext(): () => void {
+    this.assertLocalToolRunOwner();
+    this.assertNoOrphanedContextReleasePending();
+    if (this.auxiliaryOperation || this.autotuneReserved || this.exclusiveOperationCount > 0 || this.isUnloading) {
+      throw new AppError('engine_busy', 'The engine is busy. Retry after the current operation finishes.');
+    }
+    this.autotuneReserved = true;
+    // Candidate loads replace the native context but never own the chat draft.
+    this.state = { ...this.state, autotuneOwnerModelId: this.state.activeModelId ?? null };
+    this.notifyStateListeners();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.autotuneReserved = false;
+      this.state = { ...this.state, autotuneOwnerModelId: undefined };
+      this.notifyStateListeners();
+    };
+  }
+
+  public invalidateAuxiliaryContextOperation(): void {
+    if (this.auxiliaryOperation) this.auxiliaryOperation.cancelled = true;
+  }
+
+  /** History deletion and storage lock must not leave a resumable chat in the live slot. */
+  public async clearLiveChatSession(threadId?: string): Promise<void> {
+    // The two JS caches key by content and can include several conversations.
+    // Only the live sequence has a single owner and needs a native operation.
+    this.preparedRequestCache.clear();
+    exactPromptTokenCache.invalidateContext();
+    if (threadId !== undefined && this.queuedPromptCache?.threadId !== threadId) return;
+    this.promptSession.reset();
+    if (!this.context || !this.queuedPromptCache) return;
+    this.assertContextRecoveryNotRequired();
+    if (this.auxiliaryOperation || this.autotuneReserved || this.exclusiveOperationCount > 0
+      || this.hasActiveCompletion() || this.hasActiveContextOperation() || this.isUnloading || this.initPromise) {
+      throw new AppError('chat_history_busy', 'The chat model is still in use. Please retry after it finishes.');
+    }
+    const { context, generation } = this.getReadyContextOrThrow();
+    const modelId = this.state.activeModelId ?? '';
+    const owner: AuxiliaryOperationOwner = { modelId, cancelled: false };
+    // Reserve synchronously. A load, prompt or auxiliary job may not race the native clear.
+    this.auxiliaryOperation = owner;
+    try {
+      await this.runExclusiveOperation(async () => {
+        this.assertContextStillCurrent(context, generation);
+        const clearing = context.clearCache(true);
+        const drainPromise = clearing.then(() => undefined, () => undefined);
+        const outcome = await this.waitForUnloadPromise(drainPromise, 30_000);
+        if (outcome === 'timed_out') {
+          const error = new AppError('engine_recovery_required', 'The native chat cache is still being cleared.');
+          this.detachCurrentContextAfterTimedOutOperation(modelId, error, { drainPromise });
+          throw error;
+        }
+        await clearing;
+        this.queuedPromptCache = null;
+      });
+    } finally {
+      if (this.auxiliaryOperation === owner) this.auxiliaryOperation = null;
+    }
+  }
+
+  /** File deletion must cross this barrier even while the visible chat is idle. */
+  public assertModelResourcesIdle(resourcePaths?: readonly string[]): void {
+    this.assertNoOrphanedContextReleasePending();
+    let contextOwnsResources = Boolean(this.context);
+    if (this.context && resourcePaths !== undefined) {
+      // Compare native consumers' original paths, not mutable registry metadata.
+      const main = this.loadedArtifactIdentity?.resolvedPath;
+      const projector = this.activeMultimodalContext?.projectorResolvedPath;
+      const draft = this.activeSpeculativeDraftPath;
+      const unknownOwnership = !main
+        || (this.activeMultimodalContext !== null && !projector)
+        || (this.activeSpeculativeDecoding?.mode === 'draft_model' && !draft);
+      const heldPaths = [main, projector, draft, ...this.activeLoraAdapters.map(adapter => adapter.path), ...this.uncertainLoraPaths].filter((path): path is string => Boolean(path))
+        .map(fileUriToNativePath);
+      contextOwnsResources = unknownOwnership || resourcePaths.some(path => heldPaths.includes(fileUriToNativePath(path)));
+    }
+    if (contextOwnsResources || this.initPromise || this.auxiliaryOperation || this.autotuneReserved || this.exclusiveOperationCount > 0 || this.isUnloading
+      || this.hasActiveCompletion() || this.hasActiveContextOperation()) {
+      throw new AppError('engine_busy', 'Model resources are still in use. Please retry after the operation finishes.');
+    }
+  }
+
+  /** Holds the lifecycle queue until asynchronous file/storage mutation settles. */
+  public async runWithIdleModelResources<T>(operation: () => Promise<T>, resourcePaths?: readonly string[]): Promise<T> {
+    this.assertModelResourcesIdle(resourcePaths);
+    // runExclusiveOperation reserves synchronously before its first await. Loads
+    // admitted later queue behind deletion; auxiliary admission sees the lease.
+    return this.runExclusiveOperation(operation);
+  }
+
+  public async runWithAuxiliaryContext<T>(
+    request: AuxiliaryContextRequest,
+    operation: (context: LlamaContext) => Promise<T>,
+  ): Promise<T> {
+    return this.runWithAuxiliarySequence(request, sequence => sequence.withContext(request, operation));
+  }
+
+  /** One lifecycle lease spans A -> B -> C -> A; phase changes never re-enter its queue. */
+  public async runWithAuxiliarySequence<T>(
+    request: AuxiliarySequenceRequest,
+    operation: (sequence: AuxiliaryContextSequence) => Promise<T>,
+  ): Promise<T> {
+    this.assertLocalToolRunOwner(request.runOwner);
+    this.assertNoOrphanedContextReleasePending();
+    if (this.auxiliaryOperation || this.autotuneReserved || this.exclusiveOperationCount > 0 || this.hasActiveCompletion()
+      || this.contextOperationRunner.hasActiveChatBlocking() || this.isUnloading || this.initPromise) {
+      throw new AppError('engine_busy', 'The engine is busy. Retry after the current operation finishes.');
+    }
+    const toolOwner = request.runOwner ? this.localToolRun : null;
+    if (toolOwner) {
+      toolOwner.assertSelectionCanPublish();
+      if (toolOwner.handoffActive || this.getPromptContextIdentity() !== toolOwner.contextIdentity
+        || auxiliaryLoadProfileIdentity(this.getEffectiveLoadParameters()) !== toolOwner.loadIdentity) {
+        throw new AppError('engine_busy', 'The local tool context changed before auxiliary work.');
+      }
+    }
+    const owner: AuxiliaryOperationOwner = { modelId: '', cancelled: false };
+    this.auxiliaryOperation = owner;
+    this.auxiliaryRestoreError = undefined;
+    this.cancelScheduledContextRecovery();
+    const selectionCurrent = () => {
+      try {
+        if (owner.cancelled || !(request.isSelectionCurrent ?? request.isCurrent)()) return false;
+        if (toolOwner) {
+          if (this.localToolRun !== toolOwner || (!request.isSelectionCurrent && toolOwner.controller.signal.aborted)) return false;
+          toolOwner.assertSelectionCanPublish();
+        }
+        return true;
+      } catch { return false; }
+    };
+    const isCurrent = () => {
+      try {
+        return !request.signal?.aborted && !toolOwner?.controller.signal.aborted
+          && selectionCurrent() && request.isCurrent();
+      } catch { return false; }
+    };
+    const assertCurrent = () => {
+      if (!isCurrent()) throw new AppError('engine_busy', 'The auxiliary model check was cancelled.');
+    };
+    owner.isCurrent = selectionCurrent;
+    let failureObserved = false;
+    const observeFailure = (stage: AuxiliaryFailureStage) => {
+      if (failureObserved) return;
+      failureObserved = true;
+      try { request.observeFailure?.(stage); } catch { /* Diagnostics cannot change the transaction. */ }
+    };
+    const observeTiming = (stage: 'detach' | 'backbone_init' | 'context_release' | 'restore', phase: 'started' | 'settled') => {
+      try { request.observeTiming?.(stage, phase); } catch { /* Diagnostics cannot change ownership. */ }
+    };
+    // Notify auto-load observers before detaching A. No native handles are published.
+    this.updateState(this.state);
+    try {
+      return await this.runExclusiveOperation(async () => {
+        assertCurrent();
+        const previousModelId = this.context ? this.state.activeModelId : undefined;
+        const previousContextIdentity = this.getPromptContextIdentity();
+        const previousProfile = this.getEffectiveLoadParameters();
+        const previousProfileIdentity = auxiliaryLoadProfileIdentity(previousProfile);
+        const previousArtifact = this.loadedArtifactIdentity ? { ...this.loadedArtifactIdentity } : null;
+        const previousMultimodal = this.activeMultimodalContext ? { ...this.activeMultimodalContext } : null;
+        const previousLora = this.activeLoraAdapters.map(adapter => ({ ...adapter }));
+        const previousModel = previousModelId ? registry.getModel(previousModelId) : undefined;
+        const previousBinding = previousModel ? getCompanionBindingIdentity(previousModel) : null;
+        // Restore the actual loaded profile, including temporary CPU/context
+        // overrides. Saved defaults can describe a different allocation.
+        const previousLoadParams = previousModelId ? previousProfile ?? {
+          ...getModelLoadParametersForModel(previousModelId),
+          contextSize: this.activeContextSize,
+          gpuLayers: this.initGpuLayers ?? this.activeGpuLayers,
+          backendPolicy: this.activeBackendMode === 'unknown' ? this.effectiveBackendPolicy ?? undefined : this.activeBackendMode,
+          selectedBackendDevices: this.initDevices,
+          mtpEnabled: this.activeSpeculativeDecoding !== null,
+          ...(isPublicKvCacheType(this.initCacheTypeK) ? { cacheTypeK: this.initCacheTypeK } : {}),
+          ...(isPublicKvCacheType(this.initCacheTypeV) ? { cacheTypeV: this.initCacheTypeV } : {}),
+          ...(this.initFlashAttnType ? { flashAttention: this.initFlashAttnType } : {}),
+          ...(this.initUseMmap !== null ? { useMmap: this.initUseMmap } : {}),
+          ...(this.initUseMlock !== null ? { useMlock: this.initUseMlock } : {}),
+          cpuThreads: this.initNThreads,
+          cpuMask: this.initCpuMask,
+          ...(this.initCpuStrict !== null ? { cpuStrict: this.initCpuStrict } : {}),
+          nBatch: this.initNBatch,
+          nUbatch: this.initNUbatch,
+          kvUnified: this.initKvUnified,
+          parallelSlots: 1,
+        } satisfies ModelLoadParameters : undefined;
+        let result!: T;
+        let operationError: unknown;
+        let restorationReceipt: AuxiliaryRestoreReceipt | undefined;
+        let phaseActive = false;
+        let sequenceFinished = false;
+        let phaseDrain: Promise<unknown> | null = null;
+        const withContext: AuxiliaryContextSequence['withContext'] = async <R>(
+          phase: AuxiliaryContextRequest, nativeCallback: (context: LlamaContext) => Promise<R>,
+        ): Promise<R> => {
+          if (sequenceFinished || phaseActive) throw new AppError('engine_busy', 'Auxiliary phases must run sequentially.');
+          assertCurrent();
+          const nativeDrainTimeoutMs = phase.nativeDrainTimeoutMs ?? 30_000;
+          if (!Number.isSafeInteger(nativeDrainTimeoutMs) || nativeDrainTimeoutMs < 1_000 || nativeDrainTimeoutMs > 600_000) {
+            throw new AppError('action_failed', 'The auxiliary operation budget is invalid.');
+          }
+          phaseActive = true;
+          owner.modelId = phase.modelId;
+          let auxiliaryContext: LlamaContext | null = null;
+          let initStarted = false;
+          const assertPhaseCurrent = () => {
+            assertCurrent();
+            let phaseCurrent = false;
+            try { phaseCurrent = phase.isCurrent(); } catch { /* Unknown selection ownership fails closed. */ }
+            if (phase.signal?.aborted || !phaseCurrent) {
+              // A pure Stop blocks phases but does not invalidate stable model/chat ownership.
+              if (!phase.signal?.aborted && !request.signal?.aborted) owner.cancelled = true;
+              throw new AppError('engine_busy', 'The auxiliary model operation was cancelled.');
+            }
+          };
+          const work = (async () => {
+            let phaseOperationFailed = false;
+            let phaseOperationError: unknown;
+            let failureStage: AuxiliaryFailureStage = 'before_init';
+            try {
+              assertPhaseCurrent();
+              await phase.beforeInit?.();
+              assertPhaseCurrent();
+              this.assertNoOrphanedContextReleasePending();
+              initStarted = true;
+              failureStage = 'backbone_init';
+              observeTiming('backbone_init', 'started');
+              try {
+                auxiliaryContext = await this.awaitModelInitWithProgressWatchdog(
+                  progress => initLlamaContext({ ...phase.initParams,
+                    n_parallel: this.comparisonOperation?.phase === phase ? 2 : 1,
+                    state_cache_budget_mb: DISABLED_PROMPT_STATE_CACHE_BUDGET_MB,
+                    state_cache_max_checkpoints: PROMPT_STATE_CACHE_MAX_CHECKPOINTS }, progress), () => undefined,
+                );
+              } finally { observeTiming('backbone_init', 'settled'); }
+              assertPhaseCurrent();
+              // Serial embedding and reranking have no stop method. Await the
+              // actual callback, retaining native ownership throughout its drain.
+              let value!: R;
+              let nativeOperationError: unknown;
+              failureStage = 'native_callback';
+              const nativeOperation = Promise.resolve().then(() => nativeCallback(auxiliaryContext!)).then(
+                next => { value = next; }, error => { nativeOperationError = error; },
+              );
+              const drain = await this.waitForUnloadPromise(nativeOperation, nativeDrainTimeoutMs);
+              if (drain === 'timed_out') {
+                this.scheduleOrphanedContextRelease({ activeModelId: null, context: auxiliaryContext,
+                  drainPromise: nativeOperation });
+                auxiliaryContext = null;
+                const timeoutError = this.recordOrphanedContextReleaseTerminalError({
+                  message: DETACHED_CONTEXT_RELEASE_STILL_OWNED_MESSAGE, reason: 'drain_timeout',
+                });
+                this.beginBoundedOrphanedContextReleaseWatch();
+                throw timeoutError;
+              }
+              if (nativeOperationError) throw nativeOperationError;
+              assertPhaseCurrent();
+              return value;
+            } catch (error) {
+              observeFailure(failureStage);
+              phaseOperationFailed = true;
+              phaseOperationError = error;
+              throw error;
+            } finally {
+              try {
+                if (auxiliaryContext || (initStarted && !this.orphanedContextReleaseError)) {
+                  observeTiming('context_release', 'started');
+                  try {
+                    if (auxiliaryContext) await this.releaseNativeContextsConfirmed(auxiliaryContext);
+                    else await this.releaseNativeContextsConfirmed();
+                  } finally { observeTiming('context_release', 'settled'); }
+                }
+              } catch (cleanupError) {
+                observeFailure('context_release');
+                if (phaseOperationFailed) throw new AuxiliaryContextCleanupError(phaseOperationError, cleanupError);
+                throw cleanupError;
+              } finally { phaseActive = false; }
+            }
+          })();
+          phaseDrain = work;
+          // If a caller forgets to await a phase, the transaction still owns and
+          // drains it before restoration. Preserve the original phase rejection.
+          void work.catch(() => undefined);
+          return work;
+        };
+        let sequenceFailureStage: AuxiliaryFailureStage = 'detach';
+        try {
+          // Completion admission observes auxiliaryOperation synchronously, so no
+          // new user generation can start between this check and the detach.
+          if (this.hasActiveCompletion()) throw new AppError('engine_busy', 'A response is being generated.');
+          if (toolOwner) toolOwner.handoffActive = true;
+          if (this.context) {
+            observeTiming('detach', 'started');
+            try { await this.unloadInternal({ preservePromptPreparation: true }); }
+            finally { observeTiming('detach', 'settled'); }
+          }
+          assertCurrent();
+          sequenceFailureStage = 'native_callback';
+          result = await operation({ withContext });
+          assertCurrent();
+        } catch (error) {
+          observeFailure(sequenceFailureStage);
+          operationError = error;
+        } finally {
+          sequenceFinished = true;
+          if (phaseDrain) {
+            try { await phaseDrain; } catch (error) { operationError ??= error; }
+          }
+        }
+        if (previousModelId && selectionCurrent() && !this.orphanedContextReleaseError) {
+          observeTiming('restore', 'started');
+          try {
+            const currentModel = registry.getModel(previousModelId);
+            if ((currentModel ? getCompanionBindingIdentity(currentModel) : null) !== previousBinding) {
+              throw new AppError('engine_busy', 'The previous chat model changed during auxiliary work.');
+            }
+            await this.loadWithProjectorResolutionOperationCache(previousModelId, {
+              loadParamsOverride: previousLoadParams, loadParamsMode: 'replace',
+              preferLastWorkingProfile: true,
+            }, new Map(), { lifecycleOwned: true, runOwner: request.runOwner, restoreAuxiliaryOwner: true });
+            if (!selectionCurrent() && this.context) {
+              await this.unloadInternal({ preservePromptPreparation: true });
+            } else {
+              const restoreMatches = (!previousProfile || auxiliaryLoadProfileIdentity(this.getEffectiveLoadParameters()) === previousProfileIdentity)
+                && (previousArtifact === null ? this.loadedArtifactIdentity === null
+                  : this.loadedArtifactIdentity !== null && this.areLoadedModelArtifactIdentitiesEqual(previousArtifact, this.loadedArtifactIdentity))
+                && JSON.stringify(previousMultimodal) === JSON.stringify(this.activeMultimodalContext)
+                && JSON.stringify(previousLora) === JSON.stringify(this.activeLoraAdapters);
+              if (!restoreMatches) {
+                if (this.context) await this.unloadInternal({ preservePromptPreparation: true });
+                throw new AppError('engine_recovery_required', 'The previous chat model profile could not be restored exactly.');
+              }
+              if (toolOwner) {
+                // Only this verified internal handoff can move the lease to a
+                // new epoch. Old token/prepared-request caches remain invalid.
+                toolOwner.contextIdentity = this.getPromptContextIdentity();
+                toolOwner.loadIdentity = previousProfileIdentity;
+                toolOwner.handoffActive = false;
+              }
+              restorationReceipt = { previousContextIdentity,
+                restoredContextIdentity: this.getPromptContextIdentity(), modelId: previousModelId };
+            }
+          } catch (error) {
+            observeFailure('restore');
+            if (this.orphanedContextReleaseError) throw error;
+            this.auxiliaryRestoreError = 'The auxiliary check ended, but the previous chat model could not be restored.';
+            this.updateState({ ...this.state, status: EngineStatus.ERROR, lastError: this.auxiliaryRestoreError });
+            throw new AppError('model_load_failed', this.auxiliaryRestoreError, { details: { phase: 'auxiliary_restore' } });
+          } finally { observeTiming('restore', 'settled'); }
+        }
+        if (restorationReceipt && isCurrent()) request.onRestored?.(restorationReceipt);
+        // Stop must not replace an unconfirmed native teardown failure with cancellation.
+        if (operationError instanceof AppError && operationError.code === 'engine_recovery_required') throw operationError;
+        assertCurrent();
+        if (operationError) throw operationError;
+        return result;
+      });
+    } finally {
+      this.auxiliaryOperation = null;
+      this.updateState(this.state);
+    }
   }
 
   public async unload(): Promise<void> {
+    const toolRun = this.localToolRun;
+    if (toolRun) {
+      toolRun.controller.abort();
+      await this.interruptActiveCompletion();
+      if (await this.waitForUnloadPromise(toolRun.settled, CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS) === 'timed_out') {
+        throw new AppError('engine_busy', 'Local document work is still stopping.');
+      }
+    }
+    if (this.auxiliaryOperation) {
+      this.invalidateAuxiliaryContextOperation();
+      throw new AppError('engine_busy', 'An auxiliary model is still using native resources. Retry after it finishes.');
+    }
     this.cancelScheduledContextRecovery();
     await this.waitForOrphanedContextRelease();
     await this.runExclusiveOperation(async () => {
@@ -3744,6 +4268,241 @@ class LLMEngineService {
     }
   }
 
+  /** Profile compatibility only. Request validation and fresh memory admission still run at start. */
+  public supportsChatComparison(): boolean {
+    const metadata = this.context?.model?.metadata;
+    if (!metadata || typeof metadata !== 'object' || !('general.architecture' in metadata)) return false;
+    return this.activeNativeInitParams !== null && !!this.effectiveLoadParameters
+      && !!this.loadedArtifactIdentity?.sizeBytes
+      && ['llama', 'qwen2', 'qwen3'].includes(String(metadata['general.architecture']))
+      && !this.activeMultimodalContext && !this.activeSpeculativeDecoding
+      && supportsComparisonProfile(this.activeNativeInitParams, this.activeContextSize);
+  }
+
+  /** An explicit transient same-model allocation; the existing auxiliary owner restores A exactly. */
+  public async compareChatCompletions(options: CompareChatCompletionsOptions): Promise<readonly [ComparisonCompletionOutcome, ComparisonCompletionOutcome]> {
+    if (!this.comparisonOperation) {
+      this.comparisonDiagnostics = undefined;
+      this.comparisonDiagnosticsOwner = undefined;
+      this.updateState(this.state);
+    }
+    this.assertExpectedCompletionModel(options.expectedModelId);
+    this.assertContextRecoveryNotRequired();
+    const { context: originalContext } = this.getReadyContextOrThrow();
+    const nativeProfile = this.activeNativeInitParams;
+    const profile = this.getEffectiveLoadParameters();
+    const artifact = this.loadedArtifactIdentity;
+    const metadata: Record<string, unknown> = Object.fromEntries(Object.entries(originalContext.model?.metadata ?? {}));
+    if (this.comparisonOperation || !nativeProfile || !profile || !artifact?.sizeBytes
+      || !this.supportsChatComparison()
+      || hasToolProtocol(options.messages)
+      || options.messages.some(message => (message.attachments?.length ?? 0) > 0
+        || (message.mediaPaths?.length ?? 0) > 0 || message.contentParts?.some(part => part.type !== 'text'))) {
+      throw new AppError('action_failed', 'Comparison requires a supported CPU text model without media, tools, or speculative decoding.');
+    }
+    const loraBytes = getLoraAdapterMemoryBytes(profile.loraAdapters);
+    if (loraBytes === null) throw new AppError('model_memory_insufficient', 'The selected adapters do not have verified memory sizes.');
+    const originalModel = registry.getModel(options.expectedModelId);
+    if (!originalModel) throw new AppError('chat_model_not_loaded', 'The comparison model is no longer available.');
+    const capturedBinding = getCompanionBindingIdentity(originalModel);
+    const capturedSavedProfile = JSON.stringify(getModelLoadParametersForModel(options.expectedModelId));
+    const selectionCurrent = () => {
+      const model = registry.getModel(options.expectedModelId);
+      return isPrivateStorageWritable() && options.isCurrent() && Boolean(model)
+        && getCompanionBindingIdentity(model!) === capturedBinding
+        && JSON.stringify(getModelLoadParametersForModel(options.expectedModelId)) === capturedSavedProfile;
+    };
+    const messages = options.messages.map(message => ({ role: message.role, content: message.content,
+      ...(message.contentParts ? { contentParts: message.contentParts.map(part => ({ ...part })) } : {}) }));
+    const now = Math.floor(Date.now() / 1000);
+    const variants = options.variants.map(variant => ({ params: { ...variant.params },
+      generation: freezeGenerationParameters(variant.generation, now) }));
+    for (const variant of variants) {
+      // Formatting, parser, grammar and media fields belong only to PreparedLlamaRequest.
+      if (Object.entries(variant.params).some(([key, value]) => !COMPARISON_SAMPLING_KEYS.has(key)
+        || (typeof value === 'number' && !Number.isFinite(value)))) {
+        throw new AppError('action_failed', 'Comparison accepts only finite request-local sampling parameters.');
+      }
+      const numericBounds: readonly [keyof ComparisonSamplingParams, number, number, boolean][] = [
+        ['temperature', 0, 2, false], ['top_p', 0, 1, false], ['min_p', 0, 1, false],
+        ['top_k', 0, 10_000, true], ['penalty_repeat', 0, 2, false],
+        ['seed', -1, 0xffffffff, true], ['thinking_budget_tokens', -1, 512, true],
+      ];
+      if (numericBounds.some(([key, min, max, integer]) => {
+        const value = variant.params[key];
+        return value !== undefined && (typeof value !== 'number' || value < min || value > max
+          || (integer && !Number.isSafeInteger(value)));
+      }) || (variant.params.enable_thinking !== undefined && typeof variant.params.enable_thinking !== 'boolean')
+        || (variant.params.reasoning_format !== undefined && !['none', 'auto', 'deepseek'].includes(variant.params.reasoning_format))) {
+        throw new AppError('action_failed', 'The comparison sampling parameters are outside their supported bounds.');
+      }
+      const limit = variant.params.n_predict ?? 384;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 512) {
+        throw new AppError('action_failed', 'Comparison answers must have a token limit from 1 to 512.');
+      }
+    }
+    const initParams = buildComparisonNativeProfile({ ...nativeProfile,
+      lora_list: this.activeLoraAdapters.map(adapter => ({ ...adapter })) }, this.activeContextSize);
+    const controller = new AbortController();
+    const phase: AuxiliaryContextRequest = { modelId: options.expectedModelId, initParams,
+      signal: controller.signal, isCurrent: selectionCurrent, nativeDrainTimeoutMs: 120_000,
+      beforeInit: async () => {
+        this.comparisonDiagnostics = admitComparisonMemory({ params: initParams, metadata,
+          modelBytes: artifact.sizeBytes!, loraBytes, snapshot: await getFreshMemorySnapshot(0) });
+        this.comparisonDiagnosticsOwner = { modelId: options.expectedModelId, fileIdentity: capturedBinding,
+          profileIdentity: auxiliaryLoadProfileIdentity(profile) };
+        this.updateState(this.state);
+      } };
+    const owner = { controller, phase, cancelled: new Set<0 | 1>(),
+      handles: new Map<0 | 1, ReturnType<typeof startParallelCompletion>>(), drains: [] as Promise<unknown>[] };
+    this.comparisonOperation = owner;
+    const abort = () => {
+      controller.abort();
+      for (const index of [0, 1] as const) {
+        owner.cancelled.add(index);
+        void owner.handles.get(index)?.cancel().catch(() => undefined);
+      }
+    };
+    options.signal?.addEventListener('abort', abort);
+    if (options.signal?.aborted) abort();
+    try {
+      return await this.runWithAuxiliarySequence({ isCurrent: selectionCurrent,
+        isSelectionCurrent: selectionCurrent, signal: controller.signal }, sequence => sequence.withContext(phase, async context => {
+        const epoch = this.contextGeneration;
+        const assertCurrent = () => {
+          if (controller.signal.aborted || !selectionCurrent()) throw new AppError('engine_busy', 'Comparison was cancelled.');
+        };
+        if (initParams.lora_list?.length) {
+          const loaded = await context.getLoadedLoraAdapters();
+          if (loaded.length !== initParams.lora_list.length || loaded.some((adapter, index) => {
+            const expected = initParams.lora_list![index];
+            return fileUriToNativePath(adapter.path) !== fileUriToNativePath(expected.path)
+              || Math.fround(adapter.scaled ?? 1) !== Math.fround(expected.scaled ?? 1);
+          })) throw new AppError('model_load_failed', 'Comparison could not confirm the selected adapters.');
+        }
+        const preparedVariants: { params: CompletionParams; output: ReturnType<typeof prepareStructuredOutput> }[] = [];
+        // Both formatter/parser/tokenizer paths finish before native decode starts.
+        for (const variant of variants) {
+          assertCurrent();
+          const output = prepareStructuredOutput(variant.generation.output);
+          const enableThinking = output.mode === 'text' && (variant.params.enable_thinking ?? false);
+          const reasoningFormat = output.mode === 'text'
+            ? variant.generation.reasoningFormat ?? variant.params.reasoning_format ?? 'none' : 'none';
+          const prepared = await this.preparedRequestCache.prepare({ context, epoch, messages,
+            generation: variant.generation, enableThinking, reasoningFormat });
+          assertCurrent();
+          const tokenized = await tokenizeFormattedPrompt({ context, prompt: prepared.completion.prompt ?? '' });
+          assertCurrent();
+          const count = getCompletionPromptTokenCount(context, tokenized);
+          const limit = variant.params.n_predict ?? 384;
+          if (count + limit + 16 > (initParams.n_ctx ?? 0) / 2) {
+            throw new AppError('message_too_long', 'The comparison prompt and answer exceed the per-request context budget.');
+          }
+          const sampling = resolveAdvancedSampling(variant.generation);
+          if (sampling.ignore_eos && (prepared.completion.grammar || prepared.completion.json_schema)) {
+            throw new AppError('action_failed', 'Ignoring EOS cannot be combined with an output grammar.');
+          }
+          const stops = this.resolveCompletionStopWords({
+            stopWords: this.normalizeAdditionalStopWords(prepared.formatted.additional_stops),
+            strictRoleSystemNormalization: resolveStrictRoleSystemNormalization(prepared.formatted),
+            templateType: readFormattedChatType(prepared.formatted),
+          });
+          preparedVariants.push({ output, params: { ...prepared.completion, ...sampling,
+            ...variant.params, n_predict: limit, enable_thinking: enableThinking, reasoning_format: reasoningFormat,
+            temperature: variant.params.temperature ?? 0.7, top_p: variant.params.top_p ?? 0.9,
+            top_k: variant.params.top_k ?? 40, min_p: variant.params.min_p ?? 0.05,
+            penalty_repeat: variant.params.penalty_repeat ?? 1, seed: variant.params.seed ?? -1,
+            thinking_budget_tokens: enableThinking
+              ? variant.generation.thinkingBudgetTokens ?? variant.params.thinking_budget_tokens ?? -1 : -1,
+            stop: [...new Set([...stops.stopWords, ...(variant.generation.stop ?? [])])] } });
+        }
+        assertCurrent();
+        await enableParallelContext(context, { n_parallel: 2, n_batch: initParams.n_batch ?? 512 });
+        let subscriptionCurrent = true;
+        const subscription = subscribeParallelStatus(context, status => options.onNativeStatus?.(status),
+          () => subscriptionCurrent && !controller.signal.aborted && selectionCurrent());
+        void subscription.catch(() => undefined);
+        const requestOwner = `comparison-${epoch}-${++this.nextParallelRequestId}`;
+        const profileIdentity = JSON.stringify({ policy: 'text-comparison-v1', profile, initParams,
+          slots: 2, perRequestContextTokens: (initParams.n_ctx ?? 0) / 2 });
+        const outcomes: [ComparisonCompletionOutcome, ComparisonCompletionOutcome] = [{ status: 'cancelled' }, { status: 'cancelled' }];
+        const jobs: Promise<void>[] = [];
+        try {
+          if ((await getParallelContextStatus(context)).n_parallel !== 2) {
+            throw new AppError('action_failed', 'The runtime did not confirm two comparison slots.');
+          }
+          await subscription;
+          assertCurrent();
+          // Subscribing does not emit an initial queue snapshot.
+          // Give native QA a pre-admission timing anchor without prompt content.
+          const initialStatus = await getParallelContextStatus(context);
+          try { options.onNativeStatus?.(initialStatus); } catch { /* Diagnostics cannot change ownership. */ }
+          assertCurrent();
+          for (const index of [0, 1] as const) {
+            if (owner.cancelled.has(index)) { options.onState?.(index, 'cancelled'); continue; }
+            const prepared = preparedVariants[index];
+            const handle = startParallelCompletion({ context,
+              identity: { id: `${requestOwner}-${index}`, ownerId: requestOwner, modelId: options.expectedModelId,
+                fileIdentity: capturedBinding, contextEpoch: epoch, profileIdentity, outputMode: prepared.output.mode },
+              params: prepared.params,
+              onState: state => { if (selectionCurrent()) options.onState?.(index, state); },
+              onToken: data => {
+                if (owner.cancelled.has(index) || controller.signal.aborted || !selectionCurrent()) return;
+                options.onToken?.(index, { token: data.token ?? '', content: data.content,
+                  ...(data.content !== undefined ? { contentMode: 'cumulative' as const } : {}),
+                  ...(data.reasoning_content !== undefined ? { reasoningContent: data.reasoning_content,
+                    reasoningContentMode: 'cumulative' as const } : {}), accumulatedText: data.accumulated_text });
+              } });
+            owner.handles.set(index, handle);
+            owner.drains.push(handle.promise);
+            if (owner.cancelled.has(index) || controller.signal.aborted) void handle.cancel().catch(() => undefined);
+            jobs.push(handle.promise.then(result => {
+              if (owner.cancelled.has(index) || handle.state === 'cancelled' || !selectionCurrent()) return;
+              const validation = prepared.output.mode === 'text' ? undefined : validateStructuredOutputResult(prepared.output, {
+                content: result.content ?? (result.reasoning_content ? '' : result.text ?? ''),
+                interrupted: result.interrupted, stoppedLimit: result.stopped_limit,
+                truncated: result.truncated, contextFull: result.context_full });
+              if (validation && (validation.status === 'invalid' || validation.status === 'incomplete'
+                || result.interrupted || result.stopped_limit || result.truncated || result.context_full)) {
+                outcomes[index] = { status: 'error', error: new AppError('action_failed', 'The comparison answer did not complete its output constraints.') };
+                return;
+              }
+              outcomes[index] = { status: 'success', result: { ...result,
+                ...(validation ? { structuredOutput: validation } : {}) } };
+            }, error => { outcomes[index] = owner.cancelled.has(index) ? { status: 'cancelled' } : { status: 'error', error }; }));
+          }
+          const nativeDrain = Promise.all(jobs).then(() => undefined);
+          const completion = nativeDrain.then((): LlamaCompletionResult => ({}));
+          this.completionRunner.start(completion, () => undefined);
+          this.completionRunner.attachDriver(completion, nativeDrain);
+          try { await nativeDrain; }
+          finally { this.completionRunner.clearIfActive(completion); }
+          return outcomes;
+        } finally {
+          // Admission failures in a neighbouring request do not release an accepted native owner.
+          await Promise.allSettled(jobs);
+          subscriptionCurrent = false;
+          await subscription.then(remove => remove(), () => undefined);
+          await disableParallelContext(context);
+        }
+      }));
+    } finally {
+      options.signal?.removeEventListener('abort', abort);
+      // A phase watchdog can return before a native job. Keep its individual Stop
+      // handles available throughout quarantine, until the actual jobs settle.
+      const clear = () => { if (this.comparisonOperation === owner) this.comparisonOperation = null; };
+      if (owner.drains.length) void Promise.allSettled(owner.drains).then(clear);
+      else clear();
+    }
+  }
+
+  public async stopComparisonVariant(index: 0 | 1): Promise<void> {
+    const owner = this.comparisonOperation;
+    if (!owner) return;
+    owner.cancelled.add(index);
+    await owner.handles.get(index)?.cancel();
+  }
+
   public async chatCompletion({
     messages,
     expectedModelId,
@@ -3751,7 +4510,22 @@ class LLMEngineService {
     multimodalReadiness,
     onToken,
     params,
+    generation,
+    toolRequest,
+    runOwner,
+    promptTurn,
   }: LlmChatCompletionOptions): Promise<LlamaCompletionResult> {
+    this.assertLocalToolRunOwner(runOwner);
+    const predictTokens = params?.n_predict === undefined ? 512 : params.n_predict;
+    if (!Number.isSafeInteger(predictTokens) || predictTokens < 0 || predictTokens > MAX_COMPLETION_PREDICT_TOKENS) {
+      throw new AppError('action_failed', 'The completion token budget must be an integer from 0 to 16384.');
+    }
+    const requestGeneration = freezeGenerationParameters(generation);
+    const sampling = resolveAdvancedSampling(requestGeneration);
+    const output = prepareStructuredOutput(toolRequest?.phase === 'tools' ? undefined : requestGeneration.output);
+    if (this.auxiliaryOperation) {
+      throw new AppError('engine_busy', 'An auxiliary model check is using the engine. Please retry.');
+    }
     if (this.isUnloading) {
       throw new AppError('engine_unloading', 'The model engine is unloading. Please wait a moment.');
     }
@@ -3847,6 +4621,10 @@ class LLMEngineService {
           ? { ...this.configuredSpeculativeDecoding }
           : null;
         const completionStartedAtMs = Date.now();
+        await assertMediaDecoderAdmission(requestMessages, requestMediaPaths, requestMediaPathOccurrenceCount, () => {
+          this.assertCompletionNotInterrupted(interruptGeneration);
+          this.assertContextStillCurrent(context, contextGeneration);
+        });
         let firstTokenAtMs: number | null = null;
         let didUseSpeculativeCompletionFallback = false;
         try {
@@ -3886,18 +4664,27 @@ class LLMEngineService {
           disableSpeculative = false,
         ) => {
           this.assertCompletionNotInterrupted(interruptGeneration);
-          const enableThinking = params?.enable_thinking ?? false;
-          const reasoningFormat: ChatCompletionReasoningFormat = params?.reasoning_format ?? 'none';
-          const templateStopResolution = await this.trackContextOperation(async (cancellation) => {
+          const enableThinking = output.mode === 'text' && (params?.enable_thinking ?? false);
+          const reasoningFormat: ChatCompletionReasoningFormat = output.mode === 'text'
+            ? requestGeneration.reasoningFormat ?? params?.reasoning_format ?? 'none' : 'none';
+          const prepared = await this.trackContextOperation(async (cancellation) => {
             cancellation.throwIfCancelled();
             this.assertCompletionNotInterrupted(interruptGeneration);
-            const resolution = await this.resolveTemplateAdditionalStopWords({
+            const resolution = await this.preparedRequestCache.prepare({
               context,
-              generation: contextGeneration,
+              epoch: contextGeneration,
               messages: completionMessages,
+              generation: requestGeneration,
               enableThinking,
               reasoningFormat,
+              toolRequest,
+            }).catch((error: unknown) => {
+              if (process.env.NODE_ENV !== 'test') {
+                console.warn('[LLMEngine] Failed to prepare chat template', getSanitizedTemplateFormatterErrorMetadata(error));
+              }
+              throw error;
             });
+            this.assertContextStillCurrent(context, contextGeneration);
             cancellation.throwIfCancelled();
             this.assertCompletionNotInterrupted(interruptGeneration);
             return resolution;
@@ -3909,6 +4696,14 @@ class LLMEngineService {
               CONTEXT_OPERATION_COMPLETION_DRAIN_TIMEOUT_MESSAGE,
             ),
           });
+          if (sampling.ignore_eos && (prepared.completion.grammar || prepared.completion.json_schema)) {
+            throw new AppError('action_failed', 'Ignoring EOS cannot be combined with a template output grammar.');
+          }
+          const templateStopResolution: TemplateAdditionalStopWordsResolution = {
+            stopWords: this.normalizeAdditionalStopWords(prepared.formatted.additional_stops),
+            strictRoleSystemNormalization: resolveStrictRoleSystemNormalization(prepared.formatted),
+            templateType: readFormattedChatType(prepared.formatted),
+          };
           strictRoleSystemNormalization = templateStopResolution.strictRoleSystemNormalization;
           this.assertCompletionNotInterrupted(interruptGeneration);
 
@@ -3916,8 +4711,9 @@ class LLMEngineService {
           this.recordResolvedCompletionStopWords(resolvedStops);
 
           const completionParams: CompletionParams = {
-            messages: completionMessages,
-            n_predict: params?.n_predict ?? 512,
+            ...prepared.completion,
+            ...sampling,
+            n_predict: predictTokens,
             temperature: params?.temperature ?? 0.7,
             top_p: params?.top_p ?? 0.9,
             top_k: params?.top_k ?? 40,
@@ -3925,7 +4721,8 @@ class LLMEngineService {
             penalty_repeat: params?.penalty_repeat ?? 1,
             enable_thinking: enableThinking,
             reasoning_format: reasoningFormat,
-            stop: resolvedStops.stopWords,
+            stop: Array.from(new Set([...resolvedStops.stopWords, ...(requestGeneration.stop ?? [])])),
+            seed: -1,
           };
 
           if (activeSpeculativeConfig) {
@@ -3937,7 +4734,7 @@ class LLMEngineService {
                 };
           }
 
-          if (requestMediaPaths.length > 0) {
+          if (requestMediaPaths.length > 0 && !completionParams.media_paths) {
             completionParams.media_paths = requestMediaPaths;
           }
 
@@ -3949,6 +4746,8 @@ class LLMEngineService {
           // reuses a previously-supplied value across completions. (`llama.rn` treats -1 as unset.)
           if (!enableThinking) {
             completionParams.thinking_budget_tokens = -1;
+          } else if (requestGeneration.thinkingBudgetTokens !== undefined) {
+            completionParams.thinking_budget_tokens = requestGeneration.thinkingBudgetTokens;
           } else if (typeof params?.thinking_budget_tokens === 'number' && Number.isFinite(params.thinking_budget_tokens)) {
             completionParams.thinking_budget_tokens = Math.max(0, Math.round(params.thinking_budget_tokens));
           } else {
@@ -3959,7 +4758,82 @@ class LLMEngineService {
           this.assertExpectedCompletionModel(expectedModelId);
           this.assertCompletionNotInterrupted(interruptGeneration);
 
-          return await runCompletionOnContext({
+          this.lastGenerationDiagnostics = {
+            outputMode: output.mode,
+            templateSource: requestGeneration.template?.chatTemplate ? 'custom' : 'model',
+            formatter: prepared.formatted.type === 'jinja' || prepared.formatted.type === 'llama-chat'
+              ? prepared.formatted.type : 'unknown',
+            nProbs: sampling.n_probs ?? 0,
+            prefill: completionParams.n_predict === 0,
+            hasPrefillText: Boolean(requestGeneration.template?.prefillText),
+          };
+          this.updateState(this.state);
+          const executeCompletion = async (request: Parameters<typeof runCompletionOnContext>[0]) => {
+            // Keep prefill and probability probes on the exclusive decoder. Neither
+            // must inherit sequence zero from a previously queued answer.
+            if (request.params.n_predict === 0 || (request.params.n_probs ?? 0) > 0
+              || runOwner || toolRequest || hasToolProtocol(requestMessages)
+              || requestMediaInputOccurrenceCount > 0 || activeSpeculativeConfig) {
+              // Slot zero overwrites the KV sequence without updating the serial
+              // decoder's prefix and checkpoints. Invalidate both before reuse.
+              this.promptSession.reset();
+              if (this.queuedPromptCache) {
+                await context.clearCache(true);
+                this.assertContextStillCurrent(context, contextGeneration);
+                this.assertExpectedCompletionModel(expectedModelId);
+                this.assertCompletionNotInterrupted(interruptGeneration);
+                this.queuedPromptCache = null;
+              }
+              return runCompletionOnContext(request);
+            }
+            await enableParallelContext(context, { n_parallel: 1, n_batch: this.initNBatch ?? 512 });
+            // Bound silence, not total answer length: long CPU answers can keep
+            // making progress well beyond the initial prompt-processing budget.
+            let watchdog = setTimeout(() => this.quarantineQueuedCompletion(context), 120_000);
+            try {
+              this.assertContextStillCurrent(context, contextGeneration);
+              this.assertCompletionNotInterrupted(interruptGeneration);
+              const id = `chat-${contextGeneration}-${++this.nextParallelRequestId}`;
+              this.queuedPromptCache = { threadId: promptTurn?.threadId };
+              const session = this.promptSession.begin(this.activeBackendMode === 'cpu'
+                && context.gpu === false && this.activeGpuLayers === 0 && this.initNParallel === 1
+                && output.mode === 'text'
+                && !requestGeneration.template?.prefillText && !requestGeneration.template?.chatTemplate
+                ? promptTurn : undefined);
+              const nativeParams = session ? { ...request.params, memory_session: session.key } : request.params;
+              const queued = await startParallelCompletion({ ...request, params: nativeParams, context, onToken: data => {
+                if (this.context !== context || this.contextGeneration !== contextGeneration) return;
+                clearTimeout(watchdog);
+                watchdog = setTimeout(() => this.quarantineQueuedCompletion(context), 120_000);
+                request.onToken?.(data);
+              }, identity: {
+                id, ownerId: id, modelId: expectedModelId ?? this.state.activeModelId ?? '',
+                fileIdentity: JSON.stringify(this.loadedArtifactIdentity), contextEpoch: contextGeneration,
+                profileIdentity: auxiliaryLoadProfileIdentity(this.getEffectiveLoadParameters()), outputMode: output.mode,
+              } }).promise;
+              // An unload may have started while the native callback was draining.
+              // Preserve its terminal result without publishing stale sequence ownership.
+              if (!session || this.isUnloading || this.context !== context || this.contextGeneration !== contextGeneration
+                || this.completionInterruptGeneration !== interruptGeneration) return queued;
+              this.promptSession.finish(session, queued);
+              if (this.lastGenerationDiagnostics) {
+                const reusedPromptTokens = getReusedPromptTokens(queued);
+                if (reusedPromptTokens !== undefined) {
+                  this.lastGenerationDiagnostics = { ...this.lastGenerationDiagnostics, reusedPromptTokens };
+                }
+              }
+              return queued;
+            } finally {
+              clearTimeout(watchdog);
+              try { await disableParallelContext(context); }
+              catch (cause) {
+                throw this.recordOrphanedContextReleaseTerminalError({ reason: 'release_failed', cause,
+                  message: 'The native queue could not confirm an idle shutdown. Reload requires recovery.',
+                  activeModelId: expectedModelId ?? this.state.activeModelId ?? null });
+              }
+            }
+          };
+          return await executeCompletion({
             context,
             params: completionParams,
             onToken: (data) => {
@@ -3991,7 +4865,8 @@ class LLMEngineService {
             return await runCompletion(completionMessages, markTokensStreamed);
           } catch (error) {
             if (
-              !activeSpeculativeConfig
+              toolRequest !== undefined
+              || !activeSpeculativeConfig
               || requestMediaInputOccurrenceCount > 0
               || hasStreamedTokens
               || isConversationAlternationError(error)
@@ -4011,6 +4886,34 @@ class LLMEngineService {
         };
 
         const finalizeCompletionResult = (result: LlamaCompletionResult): LlamaCompletionResult => {
+          const probabilities = result.completion_probabilities;
+          const maxProbabilityTokens = 64;
+          const probabilityLimit = sampling.n_probs ?? 0;
+          result = {
+            ...result,
+            ...(output.mode !== 'text' ? { structuredOutput: validateStructuredOutputResult(output, {
+              content: result.content ?? (result.reasoning_content ? '' : result.text ?? ''),
+              interrupted: result.interrupted,
+              stoppedLimit: result.stopped_limit,
+              truncated: result.truncated,
+              contextFull: result.context_full,
+            }) } : {}),
+            ...(probabilities ? {
+              completion_probabilities: probabilityLimit > 0
+                ? probabilities.slice(0, maxProbabilityTokens).map((entry) => ({
+                    content: entry.content.slice(0, 256),
+                    probs: entry.probs.slice(0, probabilityLimit).map((item) => ({
+                      tok_id: item.tok_id, tok_str: item.tok_str.slice(0, 256), prob: item.prob,
+                    })),
+                  })) : [],
+              probabilitiesSummary: probabilityLimit > 0 ? {
+                requested: probabilityLimit,
+                retainedTokens: Math.min(probabilities.length, maxProbabilityTokens),
+                totalTokens: probabilities.length,
+                truncated: probabilities.length > maxProbabilityTokens,
+              } : undefined,
+            } : {}),
+          };
           const telemetry = buildInferenceCompletionTelemetry({
             result,
             mtpSupported: configuredSpeculativeDecoding !== null,
@@ -4026,6 +4929,19 @@ class LLMEngineService {
           });
 
           this.lastCompletionTelemetry = telemetry;
+          if (this.lastGenerationDiagnostics) {
+            this.lastGenerationDiagnostics = { ...this.lastGenerationDiagnostics,
+              probabilities: result.probabilitiesSummary ? {
+                retainedTokens: result.probabilitiesSummary.retainedTokens,
+                truncated: result.probabilitiesSummary.truncated,
+              } : undefined,
+              timings: {
+                tokensPredicted: telemetry.tokensPredicted, tokensEvaluated: telemetry.tokensEvaluated,
+                predictedPerSecond: telemetry.predictedPerSecond, promptPerSecond: telemetry.promptPerSecond,
+                timeToFirstTokenMs: telemetry.timeToFirstTokenMs,
+              },
+            };
+          }
           performanceMonitor.mark('llm.mtp.completion', {
             requested: telemetry.mtp.requested,
             attempted: telemetry.mtp.attempted,
@@ -4051,7 +4967,7 @@ class LLMEngineService {
             await runCompletionWithSpeculativeFallback(requestMessages),
           ));
         } catch (error) {
-          if (isConversationAlternationError(error)) {
+          if (isConversationAlternationError(error) && !toolRequest && !hasToolProtocol(requestMessages)) {
             if (hasStreamedTokens && onToken) {
               console.warn(
                 '[LLMEngine] Conversation alternation error after streaming started; skipping retry to avoid duplicate output',
@@ -4094,6 +5010,243 @@ class LLMEngineService {
     this.completionRunner.attachDriver(completionTask, completionDriver);
 
     return completionTask;
+  }
+
+  /** Evaluate the actual chat prompt without creating an assistant history item. */
+  public async prefillPrompt(options: Omit<LlmChatCompletionOptions, 'onToken'>): Promise<LlamaCompletionResult> {
+    return this.chatCompletion({ ...options, params: { ...options.params, n_predict: 0 } });
+  }
+
+  /** Active load settings commit only after this receipt; persistence belongs to the controller. */
+  public async applyLoadProfileTransaction(
+    modelId: string,
+    options: LoadModelOptions,
+    isCurrent: () => boolean,
+  ): Promise<ModelLoadParameters> {
+    this.assertContextRecoveryNotRequired();
+    if (this.auxiliaryOperation || this.autotuneReserved || this.exclusiveOperationCount > 0
+      || this.hasActiveCompletion() || this.hasActiveContextOperation() || this.isUnloading || this.initPromise) {
+      throw new AppError('engine_busy', 'The engine is busy. Retry after the current operation finishes.');
+    }
+    this.assertExpectedCompletionModel(modelId);
+    this.getReadyContextOrThrow();
+    const previous = this.getEffectiveLoadParameters();
+    const model = registry.getModel(modelId);
+    if (!previous || !model) throw new AppError('engine_not_ready', 'The applied model profile is unavailable.');
+    const identity = getCompanionBindingIdentity(model);
+    const owner: { modelId: string; cancelled: boolean; isCurrent?: () => boolean } = { modelId, cancelled: false };
+    const selectionCurrent = () => {
+      try {
+        const current = registry.getModel(modelId);
+        return !owner.cancelled && isCurrent() && current !== undefined
+          && getCompanionBindingIdentity(current) === identity;
+      } catch { return false; }
+    };
+    const staleError = () => new AppError('engine_busy', 'The load settings change was cancelled because the model selection changed.');
+    owner.isCurrent = selectionCurrent;
+    this.auxiliaryOperation = owner;
+    this.cancelScheduledContextRecovery();
+    this.updateState(this.state);
+    try {
+      return await this.runExclusiveOperation(async () => {
+        if (!selectionCurrent()) throw staleError();
+        try {
+          await this.loadWithProjectorResolutionOperationCache(modelId, {
+            ...options, forceReload: true, loadParamsMode: 'replace',
+            loadParamsOverride: options.loadParamsMode === 'replace'
+              ? options.loadParamsOverride : { ...previous, ...options.loadParamsOverride },
+          }, new Map(), { lifecycleOwned: true });
+        } catch (loadError) {
+          if (this.orphanedContextReleaseError || this.orphanedContextReleasePromise) {
+            throw new AppError('engine_recovery_required', 'Native resources are still in use. Wait for recovery before changing the load profile.');
+          }
+          if (!selectionCurrent()) {
+            if (this.context) await this.unloadInternal();
+            throw staleError();
+          }
+          try {
+            await this.loadWithProjectorResolutionOperationCache(modelId, {
+              forceReload: true, loadParamsOverride: previous, loadParamsMode: 'replace', preferLastWorkingProfile: false,
+            }, new Map(), { lifecycleOwned: true });
+          } catch {
+            this.updateState({ ...this.state, status: EngineStatus.ERROR,
+              lastError: 'The previous load profile could not be restored. Reload the model.' });
+            throw new AppError('engine_recovery_required', 'The previous load profile could not be restored. Reload the model.');
+          }
+          if (!selectionCurrent()) {
+            if (this.context) await this.unloadInternal();
+            throw staleError();
+          }
+          if (loadError instanceof AppError && (
+            loadError.code === 'model_load_blocked' || loadError.code === 'model_memory_warning'
+            || loadError.code === 'model_memory_insufficient'
+          )) throw loadError;
+          throw new AppError('model_load_failed', 'The new load profile failed. The previous effective profile was restored.');
+        }
+        if (!selectionCurrent()) {
+          if (this.context) await this.unloadInternal();
+          throw staleError();
+        }
+        const confirmed = this.getEffectiveLoadParameters();
+        if (!confirmed || this.state.status !== EngineStatus.READY || this.state.activeModelId !== modelId) {
+          throw new AppError('engine_recovery_required', 'The native load profile was not confirmed. Reload the model.');
+        }
+        return confirmed;
+      });
+    } finally {
+      if (this.auxiliaryOperation === owner) this.auxiliaryOperation = null;
+      this.updateState(this.state);
+    }
+  }
+
+  /** Apply only verified artifact references while holding the sole native owner. */
+  public async applyLoraConfiguration(
+    modelId: string,
+    selection: readonly LoraProfileAdapter[],
+    options: { signal?: AbortSignal; isCurrent?: () => boolean } = {},
+  ): Promise<LoraProfileAdapter[]> {
+    this.assertContextRecoveryNotRequired();
+    if (this.auxiliaryOperation || this.autotuneReserved || this.exclusiveOperationCount > 0
+      || this.hasActiveCompletion() || this.hasActiveContextOperation() || this.isUnloading || this.initPromise) {
+      throw new AppError('engine_busy', 'The engine is busy. Retry after the current operation finishes.');
+    }
+    this.assertExpectedCompletionModel(modelId);
+    const { context, generation: contextGeneration } = this.getReadyContextOrThrow();
+    const model = registry.getModel(modelId);
+    const previousProfile = this.getEffectiveLoadParameters();
+    if (!model || !previousProfile) throw new AppError('engine_not_ready', 'The applied model profile is unavailable.');
+    const baseIdentity = getCompanionBindingIdentity(model);
+    const owner: { modelId: string; cancelled: boolean; isCurrent?: () => boolean } = { modelId, cancelled: false };
+    this.auxiliaryOperation = owner;
+    this.cancelScheduledContextRecovery();
+    const isCurrent = () => {
+      try {
+        const currentModel = registry.getModel(modelId);
+        return !owner.cancelled && !options.signal?.aborted && (options.isCurrent?.() ?? true)
+          && currentModel !== undefined && getCompanionBindingIdentity(currentModel) === baseIdentity;
+      } catch { return false; }
+    };
+    owner.isCurrent = isCurrent;
+    const assertCurrent = () => {
+      if (!isCurrent()) throw new AppError('engine_busy', 'The adapter change was cancelled because the model selection changed.');
+    };
+    this.updateState(this.state);
+    try {
+      return await this.runExclusiveOperation(async () => {
+        assertCurrent();
+        this.assertContextStillCurrent(context, contextGeneration);
+        const resolved = await resolveLoraProfileForLoad(model, selection);
+        assertCurrent();
+        this.assertContextStillCurrent(context, contextGeneration);
+        if (resolved.sizeBytes > 0) {
+          const snapshot = await getFreshMemorySnapshot(0).catch(() => null);
+          const available = snapshot ? resolveConservativeAvailableMemoryBudget(snapshot, { strictFreeCap: true }) : null;
+          const reserve = 2 * resolved.sizeBytes + 64 * 1024 * 1024;
+          if (available === null || available < reserve || snapshot?.lowMemory || snapshot?.pressureLevel === 'critical') {
+            throw new AppError('model_memory_insufficient', 'There is not enough verified free memory to apply these adapters safely.');
+          }
+          assertCurrent();
+        }
+        if (typeof context.applyLoraAdapters !== 'function' || typeof context.removeLoraAdapters !== 'function'
+          || typeof context.getLoadedLoraAdapters !== 'function' || typeof context.clearCache !== 'function') {
+          throw new AppError('model_incompatible', 'This native runtime does not expose adapter management.');
+        }
+        for (const adapter of [...this.activeLoraAdapters, ...resolved.adapters]) this.uncertainLoraPaths.add(adapter.path);
+        this.updateState({ ...this.state, status: EngineStatus.INITIALIZING, lastError: undefined });
+        let nativeError: unknown;
+        // No cancellation race can release this owner before the raw native task
+        // settles. apply may have removed/loaded only part of the previous set.
+        const nativeOperation = (async () => {
+          if (resolved.adapters.length === 0) await context.removeLoraAdapters();
+          else await context.applyLoraAdapters(resolved.adapters.map(adapter => ({ ...adapter })));
+          const loaded = await context.getLoadedLoraAdapters();
+          if (!Array.isArray(loaded) || loaded.length !== resolved.adapters.length
+            || !loaded.every((adapter, index) => {
+              const expected = resolved.adapters[index];
+              return typeof adapter.path === 'string' && fileUriToNativePath(adapter.path) === fileUriToNativePath(expected.path)
+                && typeof (adapter.scaled ?? 1) === 'number'
+                && Math.fround(adapter.scaled ?? 1) === Math.fround(expected.scaled);
+            })) throw new Error('Adapter readback did not match the requested set.');
+          this.promptSession.reset();
+          await context.clearCache(true);
+        })().catch((error: unknown) => { nativeError = error; });
+        const outcome = await this.waitForUnloadPromise(nativeOperation, 30_000);
+        if (outcome === 'timed_out') {
+          const error = new AppError('engine_recovery_required', 'Adapter changes are still using native resources. Wait for recovery before retrying.');
+          this.detachCurrentContextAfterTimedOutOperation(modelId, error, { drainPromise: nativeOperation });
+          throw error;
+        }
+        if (nativeError || !isCurrent()) {
+          // On cancellation never restore a now-obsolete chat/variant. On partial
+          // failure rebuild the previously confirmed context instead of assuming
+          // native apply/remove was atomic.
+          try {
+            await this.unloadInternal();
+            if (isCurrent()) {
+              await this.loadWithProjectorResolutionOperationCache(modelId, {
+                forceReload: true, loadParamsOverride: previousProfile, loadParamsMode: 'replace', preferLastWorkingProfile: false,
+              }, new Map(), { lifecycleOwned: true });
+              if (!isCurrent() && this.context) await this.unloadInternal();
+            }
+          } catch {
+            this.updateState({ ...this.state, status: EngineStatus.ERROR,
+              lastError: 'The previous adapter configuration could not be restored. Reload the model.' });
+            throw new AppError('engine_recovery_required', 'The previous adapter configuration could not be restored. Reload the model.');
+          }
+          if (!isCurrent()) throw new AppError('engine_busy', 'The adapter change was cancelled.');
+          throw new AppError('model_load_failed', 'The adapter change failed. The previous model configuration was restored.');
+        }
+        this.activeLoraAdapters = resolved.adapters.map(adapter => ({ ...adapter }));
+        this.uncertainLoraPaths.clear();
+        const loraAdapters = resolved.profile.map(adapter => ({ ...adapter }));
+        this.requestedLoadParameters = { ...(this.requestedLoadParameters ?? previousProfile), loraAdapters };
+        this.effectiveLoadParameters = { ...previousProfile, loraAdapters };
+        if (this.activeMemoryEstimate?.modelId === modelId) {
+          this.activeMemoryEstimate.loraBytes = resolved.sizeBytes;
+        }
+        // Old observations do not prove the allocation or behavior of this set.
+        this.activeCalibrationSession = null;
+        this.speculativeMemorySession = null;
+        this.lastCompletionTelemetry = null;
+        this.lastGenerationDiagnostics = null;
+        this.setContext(context);
+        this.updateState({ ...this.state, status: EngineStatus.READY, lastError: undefined });
+        return loraAdapters.map(adapter => ({ ...adapter }));
+      });
+    } finally {
+      if (this.auxiliaryOperation === owner) this.auxiliaryOperation = null;
+      this.updateState(this.state);
+    }
+  }
+
+  /** Advanced private diagnostics, serialized with all other context operations. */
+  public async inspectTokens(text: string, expectedModelId?: string): Promise<{
+    tokenCount: number; tokens: number[]; detokenized: string; truncated: boolean;
+  }> {
+    this.assertLocalToolRunOwner();
+    if (text.length > 16_384) throw new AppError('action_failed', 'Token inspection is limited to 16384 characters.');
+    this.assertContextRecoveryNotRequired();
+    this.assertExpectedCompletionModel(expectedModelId);
+    if (this.activeCompletionPromise || this.auxiliaryOperation || this.isUnloading) {
+      throw new AppError('engine_busy', 'Wait for the current model operation to finish.');
+    }
+    return this.trackContextOperation(async (cancellation) => {
+      cancellation.throwIfCancelled();
+      if (this.auxiliaryOperation || this.activeCompletionPromise || this.isUnloading) {
+        throw new AppError('engine_busy', 'Wait for the current model operation to finish.');
+      }
+      this.assertExpectedCompletionModel(expectedModelId);
+      const { context, generation: contextGeneration } = this.getReadyContextOrThrow();
+      this.assertLocalToolRunOwner();
+      const result = await tokenizeFormattedPrompt({ context, prompt: text });
+      cancellation.throwIfCancelled();
+      this.assertContextStillCurrent(context, contextGeneration);
+      const tokens = result.tokens.slice(0, 4096);
+      const detokenized = await context.detokenize(tokens);
+      cancellation.throwIfCancelled();
+      this.assertContextStillCurrent(context, contextGeneration);
+      return { tokenCount: result.tokens.length, tokens, detokenized, truncated: tokens.length < result.tokens.length };
+    }, { priority: 'prompt_preparation' });
   }
 
   private async probeThinkingCapability(
@@ -4445,7 +5598,8 @@ class LLMEngineService {
   }
 
   private launchThinkingCapabilityProbe(modelId: string): void {
-    if (this.shouldSkipThinkingCapabilityProbe(registry.getModel(modelId), modelId)) {
+    const probeModel = registry.getModel(modelId);
+    if (!probeModel || this.shouldSkipThinkingCapabilityProbe(probeModel, modelId)) {
       return;
     }
 
@@ -4474,10 +5628,12 @@ class LLMEngineService {
 
       if (thinkingCapability && isProbeStillCurrent()) {
         const model = registry.getModel(modelId);
-        if (model && isProbeStillCurrent() && !areThinkingCapabilitySnapshotsEqual(model.thinkingCapability, thinkingCapability)) {
+        if (model && isProbeStillCurrent() && isSameModelFile(model, probeModel)
+          && model.downloadedAt === probeModel.downloadedAt
+          && !areThinkingCapabilitySnapshotsEqual(model.thinkingCapability, thinkingCapability)) {
           registry.updateModel({
             ...model,
-            thinkingCapability,
+            thinkingCapability: bindThinkingCapability(model, thinkingCapability),
           });
         }
       }
@@ -4510,12 +5666,18 @@ class LLMEngineService {
   public async countPromptTokens({
     messages,
     params,
+    generation,
+    toolRequest,
+    runOwner,
     multimodalReadiness,
     expectedModelId,
     chatBlocking = true,
     allowMediaFallback = false,
   }: {
     messages: LlmChatMessage[];
+    generation?: AdvancedGenerationParameters;
+    toolRequest?: LocalToolRequest;
+    runOwner?: symbol;
     params?: {
       enable_thinking?: boolean;
       reasoning_format?: 'none' | 'auto' | 'deepseek';
@@ -4526,6 +5688,13 @@ class LLMEngineService {
     chatBlocking?: boolean;
     allowMediaFallback?: boolean;
   }): Promise<number> {
+    this.assertLocalToolRunOwner(runOwner);
+    if (this.auxiliaryOperation) {
+      throw new AppError('engine_busy', 'An auxiliary model check is using the engine. Please retry.');
+    }
+    const requestGeneration = freezeGenerationParameters(generation);
+    // Validate constraints before any native formatting/tokenization.
+    prepareStructuredOutput(requestGeneration.output);
     if (this.isUnloading) {
       throw new AppError('engine_unloading', 'The model engine is unloading. Please wait a moment.');
     }
@@ -4616,8 +5785,9 @@ class LLMEngineService {
 
     return this.trackContextOperation(async (cancellation) => {
       cancellation.throwIfCancelled();
+      this.assertLocalToolRunOwner(runOwner);
 
-      if (this.activeCompletionPromise) {
+      if (this.activeCompletionPromise || this.auxiliaryOperation) {
         throw new AppError('engine_busy', 'A response is already being generated.');
       }
 
@@ -4630,17 +5800,25 @@ class LLMEngineService {
       let strictRoleSystemNormalization: StrictRoleSystemNormalization = 'plain';
       const countTokens = async (promptMessages: LlmChatMessage[]) => {
         this.assertContextStillCurrent(context, contextGeneration);
+        await assertMediaDecoderAdmission(
+          promptMessages, shouldUseMediaPaths ? mediaPaths : [], mediaPathOccurrenceCount, () => {
+            cancellation.throwIfCancelled();
+            this.assertContextStillCurrent(context, contextGeneration);
+          },
+        );
         let formatted: LlamaFormattedChatResult;
         try {
-          formatted = await getFormattedChatFromContext({
+          const prepared = await this.preparedRequestCache.prepare({
             context,
+            epoch: contextGeneration,
             messages: promptMessages,
-            options: {
-              enable_thinking: params?.enable_thinking ?? false,
-              reasoning_format: params?.reasoning_format ?? 'none',
-              add_generation_prompt: params?.add_generation_prompt,
-            },
+            generation: requestGeneration,
+            enableThinking: params?.enable_thinking ?? false,
+            reasoningFormat: requestGeneration.reasoningFormat ?? params?.reasoning_format ?? 'none',
+            addGenerationPrompt: params?.add_generation_prompt,
+            toolRequest,
           });
+          formatted = { ...prepared.formatted, prompt: prepared.completion.prompt ?? '' };
         } catch (error) {
           this.assertContextStillCurrent(context, contextGeneration);
           throw error;
@@ -4666,13 +5844,13 @@ class LLMEngineService {
         }
 
         this.assertContextStillCurrent(context, contextGeneration);
-        return tokenized.tokens.length;
+        return getCompletionPromptTokenCount(context, tokenized);
       };
 
       try {
         return await countTokens(requestMessages);
       } catch (error) {
-        if (isConversationAlternationError(error)) {
+        if (isConversationAlternationError(error) && !toolRequest && !hasToolProtocol(requestMessages)) {
           console.warn('[LLMEngine] Retrying prompt token count after normalizing chat roles for strict templates');
           const normalizedMessages = normalizeMessagesForStrictRoleAlternation(requestMessages, {
             systemNormalization: strictRoleSystemNormalization,
@@ -4729,7 +5907,7 @@ class LLMEngineService {
     });
   }
 
-  public async stopCompletion(): Promise<void> {
+  private invalidatePromptPreparationForStop(): void {
     // Prompt token counting may still be outside the context runner while it
     // awaits model initialization. Invalidate that pre-admission work as part
     // of the same stop boundary without touching lifecycle-owned warmup. Detach
@@ -4737,7 +5915,32 @@ class LLMEngineService {
     // cancellation rejection is still crossing the promise microtask queue.
     exactPromptTokenCache.detachInFlight();
     this.contextOperationRunner.invalidateChatBlocking();
+  }
+
+  public async stopCompletion(): Promise<void> {
+    this.localToolRun?.controller.abort();
+    this.invalidatePromptPreparationForStop();
     await this.stopCompletionInternal({ drainPromptPreparation: true });
+  }
+
+  private quarantineQueuedCompletion(context: LlamaContext): AppError | null {
+    if (this.context !== context || !hasPendingParallelRequests(context)) return null;
+    const rawDriver = this.activeCompletionDriverPromise;
+    if (!rawDriver) return null;
+    const modelId = this.state.activeModelId ?? null;
+    const error = new AppError('engine_recovery_required', DETACHED_CONTEXT_RELEASE_STILL_OWNED_MESSAGE);
+    // Mark request-local callbacks cancelled synchronously; acknowledgement is
+    // still retained by the raw driver and cannot authorize an early release.
+    void cancelParallelCompletions(context).catch(() => undefined);
+    // The caller may settle now, but release stays behind the entire raw driver,
+    // including its terminal/status/Stop acknowledgement and queue shutdown.
+    this.detachCurrentContextAfterTimedOutOperation(modelId, error, {
+      drainPromise: rawDriver.then(() => undefined, () => undefined),
+      warningMessage: '[LLMEngine] Queued completion timed out; detached active context',
+    });
+    this.recordOrphanedContextReleaseTerminalError({ message: error.message,
+      activeModelId: modelId, reason: 'drain_timeout' });
+    return error;
   }
 
   private async stopCompletionInternal({
@@ -4745,6 +5948,11 @@ class LLMEngineService {
   }: {
     drainPromptPreparation: boolean;
   }): Promise<void> {
+    if (this.comparisonOperation) {
+      this.comparisonOperation.controller.abort();
+      await Promise.all(([0, 1] as const).map(index => this.stopComparisonVariant(index)));
+      return;
+    }
     this.completionRunner.interruptIfActive();
 
     if (drainPromptPreparation && this.hasActiveChatBlockingContextOperation()) {
@@ -4755,11 +5963,23 @@ class LLMEngineService {
     }
 
     if (this.context) {
-      await this.context.stopCompletion();
+      if (hasPendingParallelRequests(this.context)) {
+        const context = this.context;
+        const driver = this.activeCompletionDriverPromise;
+        const stop = cancelParallelCompletions(context);
+        if (!drainPromptPreparation) await stop; // Unload owns its existing stop/drain watchdog.
+        else if (await this.waitForUnloadPromise(stop, CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS) === 'timed_out'
+          && this.activeCompletionDriverPromise === driver) {
+          const error = this.quarantineQueuedCompletion(context);
+          if (error) throw error;
+        }
+      }
+      else await this.context.stopCompletion();
     }
   }
 
   public async interruptActiveCompletion(): Promise<void> {
+    this.localToolRun?.controller.abort();
     const activeCompletion = this.activeCompletionDriverPromise;
     if (!activeCompletion) {
       return;
@@ -4772,15 +5992,29 @@ class LLMEngineService {
       }
     }
 
-    try {
-      await this.stopCompletion();
-    } catch (error) {
-      console.warn('[LLMEngine] Failed to interrupt active completion', buildSafeErrorLogDetails(error));
+    if (this.activeCompletionDriverPromise !== activeCompletion) return;
+    const context = this.context;
+    let drain = activeCompletion;
+    let timeoutMs = CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS;
+    if (context && !this.comparisonOperation && hasPendingParallelRequests(context)) {
+      this.invalidatePromptPreparationForStop();
+      this.completionRunner.interruptIfActive();
+      // Cancellation closes callbacks now. Keep ownership through the terminal
+      // event, native slot release, Stop acknowledgement and queue shutdown.
+      drain = Promise.allSettled([cancelParallelCompletions(context), activeCompletion]);
+      timeoutMs = QUEUED_COMPLETION_INTERRUPT_TIMEOUT_MS;
+    } else {
+      try {
+        await this.stopCompletion();
+      } catch (error) {
+        console.warn('[LLMEngine] Failed to interrupt active completion', buildSafeErrorLogDetails(error));
+      }
     }
 
     try {
-      const stopResult = await this.waitForUnloadPromise(activeCompletion, CONTEXT_OPERATION_STOP_DRAIN_TIMEOUT_MS);
-      if (stopResult === 'timed_out') {
+      const stopResult = await this.waitForUnloadPromise(drain, timeoutMs);
+      if (stopResult === 'timed_out' && this.activeCompletionDriverPromise === activeCompletion) {
+        if (context && this.quarantineQueuedCompletion(context)) return;
         this.completionRunner.rejectActive(
           new AppError('engine_busy', ACTIVE_COMPLETION_STOP_TIMEOUT_MESSAGE),
         );
@@ -4796,6 +6030,33 @@ class LLMEngineService {
 
   public getState(): EngineState {
     return this.state;
+  }
+
+  /** Read existing load measurements without probing the device or exposing the model path. */
+  public getActiveModelUsage(modelId: string) {
+    if (!modelId || this.state.activeModelId !== modelId || this.state.status !== EngineStatus.READY
+      || !this.context || this.isUnloading || this.autotuneReserved || this.auxiliaryOperation) return null;
+    const calibration = this.activeCalibrationSession;
+    const session = calibration ?? this.speculativeMemorySession;
+    // Mapped weights may first become resident on the first decode.
+    const increase = session?.modelId === modelId
+      ? getModelLoadRamIncrease(session.beforeLoadSnapshot, session.afterModelInitSnapshot, session.afterFirstTokenSnapshot)
+      : null;
+    // Process growth can be much smaller than the model even when positive.
+    // Keep the estimate separate and require the actual projector to match.
+    const projector = this.activeMultimodalContext;
+    const estimate = this.activeMemoryEstimate;
+    const estimatedRamBytes = estimate?.modelId === modelId
+      && estimate.projectorId === (projector?.projectorId ?? null)
+      && estimate.projectorBytes === (projector?.projectorSizeBytes ?? 0)
+      ? this.toPositiveByteCount(estimate.bytesWithoutLora + estimate.loraBytes)
+      : null;
+    return {
+      ramIncreaseBytes: increase?.bytes ?? null,
+      ramIncreasePhase: increase?.phase ?? null,
+      estimatedRamBytes,
+      fileBytes: this.loadedArtifactIdentity?.sizeBytes ?? null,
+    };
   }
 
   /**
@@ -4881,7 +6142,10 @@ class LLMEngineService {
     return this.safeModeLoadLimits ? { ...this.safeModeLoadLimits } : null;
   }
 
-  public ensurePersistedCapabilitySnapshot(model: ModelMetadata | undefined): {
+  public ensurePersistedCapabilitySnapshot(
+    model: ModelMetadata | undefined,
+    measured?: Pick<ModelMetadata, 'gguf' | 'metadataTrust' | 'size'>,
+  ): {
     modelLayerCount: number | null;
     gpuLayersCeiling: number;
   } | null {
@@ -4889,12 +6153,18 @@ class LLMEngineService {
       return null;
     }
 
-    const resolvedCapability = resolveModelCapabilitySnapshot(model);
-    if (!resolvedCapability.isCurrentPersisted && registry.getModel(model.id)) {
-      registry.updateModel({
-        ...model,
-        capabilitySnapshot: resolvedCapability.snapshot,
-      });
+    const resolvedCapability = resolveModelCapabilitySnapshot(measured ? { ...model, ...measured } : model);
+    if (!resolvedCapability.isCurrentPersisted) {
+      // The sheet may have opened before a download or a native probe finished.
+      // Never write its older model object back over the live registry entry.
+      const current = registry.getModel(model.id);
+      if (current && isSameModelFile(model, current) && current.downloadedAt === model.downloadedAt) {
+        const updated = measured ? { ...current, ...measured } : current;
+        const latest = resolveModelCapabilitySnapshot(updated);
+        if (!latest.isCurrentPersisted) {
+          registry.updateModel({ ...updated, capabilitySnapshot: latest.snapshot });
+        }
+      }
     }
 
     return {
@@ -4982,6 +6252,23 @@ class LLMEngineService {
     return Array.isArray(this.initDevices) ? [...this.initDevices] : [];
   }
 
+  /** Private native configuration for controlled QA phases; never include it in diagnostics or evidence. */
+  public getEffectiveNativeInitParameters(): LlamaContextInitParams | null {
+    return this.activeNativeInitParams ? JSON.parse(JSON.stringify({
+      ...this.activeNativeInitParams, lora_list: this.activeLoraAdapters.map(adapter => ({ ...adapter })),
+    })) as LlamaContextInitParams : null;
+  }
+
+  /** Private configuration snapshot for transactional restore and response provenance. */
+  public getEffectiveLoadParameters(): ModelLoadParameters | null {
+    return this.effectiveLoadParameters ? {
+      ...this.effectiveLoadParameters,
+      ...sanitizeAdvancedLoadParameters(this.effectiveLoadParameters),
+      ...(this.effectiveLoadParameters.selectedBackendDevices
+        ? { selectedBackendDevices: [...this.effectiveLoadParameters.selectedBackendDevices] } : {}),
+    } : null;
+  }
+
   private buildSpeculativeDecodingDiagnostics(): EngineSpeculativeDecodingDiagnostics | null {
     const configured = this.configuredSpeculativeDecoding;
     if (!configured) {
@@ -4994,13 +6281,22 @@ class LLMEngineService {
         ? Math.round(value)
         : undefined
     );
-    const beforeLoadAppBytes = toBytes(memorySession?.beforeLoadSnapshot?.appUsedBytes);
+    const before = memorySession?.beforeLoadSnapshot;
+    const after = memorySession?.afterModelInitSnapshot;
+    const beforeRss = toBytes(before?.appResidentBytes);
+    const afterRss = toBytes(after?.appResidentBytes);
+    const beforeLoadAppBytes = toBytes(before?.appUsedBytes);
     const afterModelInitAppBytes = toBytes(memorySession?.afterModelInitSnapshot?.appUsedBytes);
     const afterFirstTokenAppBytes = toBytes(memorySession?.afterFirstTokenSnapshot?.appUsedBytes);
     const beforeLoadPssBytes = toBytes(memorySession?.beforeLoadSnapshot?.appPssBytes);
     const afterModelInitPssBytes = toBytes(memorySession?.afterModelInitSnapshot?.appPssBytes);
     const afterFirstTokenPssBytes = toBytes(memorySession?.afterFirstTokenSnapshot?.appPssBytes);
     const memory = {
+      // Android can reuse a PSS sample for multiple loads. Compare two
+      // distinct RSS readings when available, including a signed decrease.
+      ...(before && after && after.timestampMs > before.timestampMs && beforeRss && afterRss
+        ? { modelInitResidentDeltaBytes: afterRss - beforeRss }
+        : null),
       beforeLoadAppBytes,
       afterModelInitAppBytes,
       afterFirstTokenAppBytes,
@@ -5042,7 +6338,7 @@ class LLMEngineService {
   }
 
   private buildDiagnosticsSnapshot(): NonNullable<EngineState['diagnostics']> {
-    return buildEngineDiagnosticsSnapshot({
+    const diagnostics = buildEngineDiagnosticsSnapshot({
       activeBackendMode: this.activeBackendMode,
       activeBackendDevices: this.activeBackendDevices,
       activeBackendReasonNoGpu: this.activeBackendReasonNoGpu,
@@ -5076,6 +6372,22 @@ class LLMEngineService {
       speculativeDecodingDiagnostics: this.buildSpeculativeDecodingDiagnostics(),
       activePromptStateCachePolicy: this.activePromptStateCachePolicy,
     });
+    const comparisonModel = this.comparisonDiagnosticsOwner
+      ? registry.getModel(this.comparisonDiagnosticsOwner.modelId) : undefined;
+    const comparisonCurrent = this.comparisonDiagnosticsOwner && comparisonModel
+      && (this.comparisonOperation || (this.state.activeModelId === this.comparisonDiagnosticsOwner.modelId
+        && auxiliaryLoadProfileIdentity(this.getEffectiveLoadParameters()) === this.comparisonDiagnosticsOwner.profileIdentity))
+      && getCompanionBindingIdentity(comparisonModel) === this.comparisonDiagnosticsOwner.fileIdentity;
+    return { ...diagnostics, runtime: getLlamaRuntimeDiagnostics(this.context),
+      comparison: this.comparisonDiagnostics && comparisonCurrent ? { ...this.comparisonDiagnostics } : undefined,
+      generation: this.lastGenerationDiagnostics ? {
+        ...this.lastGenerationDiagnostics,
+        probabilities: this.lastGenerationDiagnostics.probabilities ? { ...this.lastGenerationDiagnostics.probabilities } : undefined,
+        timings: this.lastGenerationDiagnostics.timings ? { ...this.lastGenerationDiagnostics.timings } : undefined,
+      } : undefined,
+      requestedAdvancedLoad: getAdvancedLoadDiagnostics(this.requestedLoadParameters),
+      effectiveAdvancedLoad: getAdvancedLoadDiagnostics(this.effectiveLoadParameters),
+    };
   }
 
   private recordRecentMultimodalDiagnostics({
@@ -5960,9 +7272,37 @@ class LLMEngineService {
 
     this.activeMultimodalContext = null;
     try {
-      await releaseMultimodalFromContext(context);
+      const rawRelease = releaseMultimodalFromContext(context);
+      let releaseFailed = false;
+      let releaseError: unknown;
+      const releaseSettlement = rawRelease.catch((error: unknown) => {
+        releaseFailed = true;
+        releaseError = error;
+      });
+      const outcome = await this.waitForUnloadPromise(releaseSettlement, CONTEXT_OPERATION_UNLOAD_DRAIN_TIMEOUT_MS);
+      if (outcome === 'timed_out') {
+        const timeoutError = this.recordOrphanedContextReleaseTerminalError({
+          message: DETACHED_CONTEXT_RELEASE_STILL_OWNED_MESSAGE,
+          reason: 'drain_timeout',
+          activeModelId: activeMultimodal.modelId,
+        });
+        // A late settled projector release permits targeted context cleanup, but
+        // never global release or B initialization while that native call runs.
+        if (this.auxiliaryOperation) {
+          this.auxiliaryRestoreError = 'The previous chat model needs an explicit reload after resource cleanup.';
+        }
+        this.detachCurrentContextAfterTimedOutOperation(activeMultimodal.modelId, timeoutError, {
+          drainPromise: rawRelease.catch(() => undefined),
+          warningMessage: '[LLMEngine] Multimodal release timed out; retaining detached ownership',
+        });
+        throw timeoutError;
+      }
+      // The drain helper reports settlement for both fulfillment and rejection.
+      // A settled native failure must preserve projector ownership/diagnostics.
+      if (releaseFailed) throw releaseError;
       return true;
     } catch (error) {
+      if (this.orphanedContextReleaseError) throw error;
       if (this.context === context && this.state.activeModelId === activeMultimodal.modelId) {
         this.activeMultimodalContext = activeMultimodal;
       }
@@ -5998,21 +7338,51 @@ class LLMEngineService {
       });
     }
 
-    try {
-      await releaseAllLlamaContexts();
-    } catch (cleanupError) {
-      console.warn('[LLMEngine] Failed to release llama contexts after failed initialize', {
-        modelId,
-        ...buildSafeErrorLogDetails(cleanupError),
+    await this.releaseNativeContextsConfirmed();
+  }
+
+  /** A JS timeout never releases native ownership. Failed cleanup stays blocked. */
+  private async releaseNativeContextsConfirmed(context?: LlamaContext): Promise<void> {
+    this.assertNoOrphanedContextReleasePending();
+    let releaseFailed = false;
+    let releaseError: unknown;
+    const rawRelease = (context ? releaseLlamaContext(context) : releaseAllLlamaContexts())
+      .catch(error => { releaseFailed = true; releaseError = error; });
+    const outcome = await this.waitForUnloadPromise(rawRelease, CONTEXT_OPERATION_UNLOAD_DRAIN_TIMEOUT_MS);
+    if (outcome === 'timed_out' || releaseFailed) {
+      throw this.recordOrphanedContextReleaseTerminalError({
+        message: DETACHED_CONTEXT_RELEASE_FAILURE_MESSAGE,
+        cause: releaseError,
+        reason: 'release_failed',
       });
     }
+    this.activeLoraAdapters = [];
+    this.uncertainLoraPaths.clear();
   }
 
   private updateState(newState: EngineState): void {
+    if (this.comparisonDiagnosticsOwner && !this.comparisonOperation && !this.auxiliaryOperation
+      && newState.activeModelId !== this.comparisonDiagnosticsOwner.modelId) {
+      this.comparisonDiagnostics = undefined;
+      this.comparisonDiagnosticsOwner = undefined;
+    }
+    let canPublishReady = true;
+    if (this.auxiliaryOperation?.isCurrent) {
+      try { canPublishReady = this.auxiliaryOperation.isCurrent(); }
+      catch { canPublishReady = false; }
+    }
     this.state = {
       ...newState,
+      ...(newState.status === EngineStatus.READY && !canPublishReady ? { status: EngineStatus.INITIALIZING } : {}),
+      autotuneOwnerModelId: this.autotuneReserved ? this.state.autotuneOwnerModelId ?? null : undefined,
+      auxiliaryOperation: this.auxiliaryOperation !== null,
+      auxiliaryRestoreError: this.auxiliaryRestoreError,
       diagnostics: this.buildDiagnosticsSnapshot(),
     };
+    this.notifyStateListeners();
+  }
+
+  private notifyStateListeners(): void {
     this.listeners.forEach((listener) => {
       try {
         listener(this.state);
@@ -6037,6 +7407,7 @@ class LLMEngineService {
   }
 
   private resetRuntimeTelemetry(): void {
+    this.activeNativeInitParams = null;
     this.resetBackendTelemetry();
     this.recentMultimodalDiagnostics = null;
     this.requestedGpuLayers = null;
@@ -6048,6 +7419,8 @@ class LLMEngineService {
     this.initDevices = null;
     this.initCacheTypeK = null;
     this.initCacheTypeV = null;
+    this.requestedLoadParameters = null;
+    this.effectiveLoadParameters = null;
     this.initFlashAttnType = null;
     this.initUseMmap = null;
     this.initUseMlock = null;
@@ -6066,6 +7439,7 @@ class LLMEngineService {
     this.speculativeDraftSizeBytes = null;
     this.speculativeMemorySession = null;
     this.lastCompletionTelemetry = null;
+    this.lastGenerationDiagnostics = null;
     this.activePromptStateCachePolicy = null;
   }
 
@@ -6155,6 +7529,7 @@ class LLMEngineService {
   }
 
   private async runExclusiveOperation<T>(operation: () => Promise<T>): Promise<T> {
+    this.exclusiveOperationCount += 1;
     const previousOperation = this.operationQueue;
     let releaseQueue: () => void = () => undefined;
 
@@ -6167,6 +7542,7 @@ class LLMEngineService {
     try {
       return await operation();
     } finally {
+      this.exclusiveOperationCount -= 1;
       releaseQueue();
     }
   }
@@ -6205,6 +7581,7 @@ class LLMEngineService {
       this.lastModelLoadErrorScope = null;
       this.isUnloading = false;
       this.activeCalibrationSession = null;
+      this.activeMemoryEstimate = null;
       this.loadedArtifactIdentity = null;
       this.safeModeLoadLimits = null;
       this.resetRuntimeTelemetry();
@@ -6224,6 +7601,14 @@ class LLMEngineService {
       });
 
       const loadParams = resolvedLoadParams ?? getModelLoadParametersForModel(modelId);
+      const advancedLoadParams = sanitizeAdvancedLoadParameters(loadParams);
+      const modelAtLoadStart = registry.getModel(modelId);
+      const resolvedLora = modelAtLoadStart
+        ? await resolveLoraProfileForLoad(modelAtLoadStart, advancedLoadParams.loraAdapters)
+        : { adapters: [], sizeBytes: 0, profile: [] };
+      if (advancedLoadParams.loraAdapters !== undefined) advancedLoadParams.loraAdapters = resolvedLora.profile;
+      let allocationIdentity = getOptionalAdvancedLoadProfileIdentity(advancedLoadParams);
+      const loraSizeBytes = resolvedLora.sizeBytes;
       const rawSystemMemorySnapshot = recentUnloadReclaim?.afterUnloadSnapshot
         ?? await getFreshMemorySnapshot(recentUnloadReclaim ? 0 : 1500).catch(() => null);
       const systemMemorySnapshot = this.withRecentUnloadReclaimableBudget(
@@ -6250,6 +7635,8 @@ class LLMEngineService {
       const kvCacheAvailableBudgetBytes = systemMemorySnapshot ? resolveConservativeAvailableMemoryBudget(systemMemorySnapshot) : null;
       let { cacheTypeK, cacheTypeV } = resolveKvCacheTypes({
         kvCacheType: loadParams.kvCacheType,
+        cacheTypeK: advancedLoadParams.cacheTypeK,
+        cacheTypeV: advancedLoadParams.cacheTypeV,
         requestedContextTokens: loadParams.contextSize,
         totalMemoryBytes: typeof resolvedTotalMemoryBytes === 'number' && Number.isFinite(resolvedTotalMemoryBytes) && resolvedTotalMemoryBytes > 0
           ? resolvedTotalMemoryBytes
@@ -6259,7 +7646,7 @@ class LLMEngineService {
 
       const resolveEffectiveFlashAttnType = (value: 'auto' | 'on' | 'off', layers: number): 'auto' | 'on' | 'off' => {
         const base = layers > 0 ? value : 'off';
-        return cacheTypeV !== 'f16' && base === 'off'
+        return cacheTypeV !== 'f16' && cacheTypeV !== 'f32' && base === 'off'
           ? 'auto'
           : base;
       };
@@ -6285,8 +7672,30 @@ class LLMEngineService {
         }
       }
 
+      const rejectDecisionOnly = (): never => {
+        // A metadata read or native init can outlive a registry update. Never
+        // attach a negative capability to a replacement file or an unverified download.
+        try {
+          const current = registry.getModel(modelId);
+          const decisionOnly = modelAtLoadStart && getNativeDecisionOnlyMarker(modelAtLoadStart);
+          if (decisionOnly && current?.localPath === localPath && modelAtLoadStart?.localPath === localPath
+            && current.size === fileInfo.size && current.downloadedAt === modelAtLoadStart.downloadedAt
+            && getNativeDecisionOnlyMarker(current)?.fileIdentity === decisionOnly.fileIdentity) {
+            registry.updateModel({ ...current, decisionOnly });
+          }
+        } catch (error) {
+          if (process.env.NODE_ENV !== 'test') {
+            console.warn('[LLMEngine] Failed to record model incompatibility', buildSafeErrorLogDetails(error));
+          }
+        }
+        throw new AppError('model_incompatible', 'This model cannot generate text.');
+      };
+      if (getDecisionOnlyGguf(modelInfo)) rejectDecisionOnly();
       const ggufArchitecture = getModelInfoString(modelInfo, 'general.architecture')?.toLowerCase() ?? null;
       const ggufType = getModelInfoString(modelInfo, 'general.type')?.toLowerCase() ?? null;
+      if (getAdapterGguf(modelInfo)) {
+        throw new AppError('model_incompatible', 'An adapter requires a separate base model.');
+      }
       if (ggufType === 'mmproj' || ggufArchitecture === 'clip') {
         // mmproj/CLIP projector GGUFs need a separate multimodal lifecycle. Never load them as
         // the primary language model context.
@@ -6316,13 +7725,17 @@ class LLMEngineService {
           architecture: ggufArchitecture,
           type: ggufType,
         },
-        loadParams,
+        loadParams: { ...loadParams, loraAdapters: undefined },
       };
 
       const cachedModel = registry.getModel(modelId);
       const configuredSpeculativeDecoding = cachedModel
         ? resolveSpeculativeDecodingWithEnabledOverride(cachedModel, loadParams.mtpEnabled)
         : undefined;
+      assertAdvancedLoadParameterCombinations(advancedLoadParams, configuredSpeculativeDecoding?.enabled);
+      if (configuredSpeculativeDecoding && advancedLoadParams.specDraftNMax !== undefined) {
+        configuredSpeculativeDecoding.maxDraftTokens = advancedLoadParams.specDraftNMax;
+      }
       this.configuredSpeculativeDecoding = configuredSpeculativeDecoding
         ? { ...configuredSpeculativeDecoding }
         : null;
@@ -6339,6 +7752,15 @@ class LLMEngineService {
           ? { ...configuredSpeculativeDecoding }
           : null;
       let speculativeDraftPath: string | undefined;
+      let speculativeDraftCacheTypeK = advancedLoadParams.specDraftCacheTypeK ?? 'f16';
+      let speculativeDraftCacheTypeV = advancedLoadParams.specDraftCacheTypeV ?? 'f16';
+      let draftProfile: EstimatorInput | null = null;
+      let draftAdmissionBytes = 0;
+      const draftGpuLayersFor = (layers: number) => {
+        const limit = advancedLoadParams.specDraftNGpuLayers;
+        const target = Math.max(0, Math.round(layers));
+        return limit === undefined || limit === -1 ? target : Math.max(0, Math.min(target, limit));
+      };
       const configuredDraftArtifact = cachedModel && speculativeDecodingForLoad?.mode === 'draft_model'
         ? getConfiguredMtpDraftArtifact(cachedModel)
         : undefined;
@@ -6360,12 +7782,37 @@ class LLMEngineService {
               modelId,
               artifact: draftArtifact,
             });
-            speculativeDraftPath = resolvedDraft.artifactPath;
+            // A restore makes the f16 defaults explicit. Both paths need the same draft allocation.
+            const draftMetadata = await loadLlamaModelInfo(resolvedDraft.artifactPath);
+            const { headDimK } = resolveKvCacheHeadDims(draftMetadata);
+            if (speculativeDraftCacheTypeK !== 'f16' && speculativeDraftCacheTypeK !== 'f32'
+              && (headDimK === null || headDimK % 32 !== 0)) {
+              speculativeDraftCacheTypeK = 'f16';
+            }
+            // Quantized draft V requires FA; this runtime does not expose a draft FA policy.
+            if (speculativeDraftCacheTypeV !== 'f16' && speculativeDraftCacheTypeV !== 'f32') speculativeDraftCacheTypeV = 'f16';
             speculativeDraftSizeBytes = typeof resolvedDraft.fileInfo.size === 'number'
               && Number.isFinite(resolvedDraft.fileInfo.size)
               && resolvedDraft.fileInfo.size > 0
               ? Math.round(resolvedDraft.fileInfo.size)
               : draftArtifact.sizeBytes;
+            const draftContext = typeof modelMaxContextTokens === 'number' && modelMaxContextTokens > 0
+              ? Math.min(loadParams.contextSize, modelMaxContextTokens)
+              : loadParams.contextSize;
+            draftProfile = {
+              modelSizeBytes: speculativeDraftSizeBytes,
+              verifiedFileSizeBytes: resolvedDraft.fileInfo.size ?? undefined,
+              metadataTrust: 'verified_local', ggufMetadata: draftMetadata,
+              runtimeParams: {
+                contextTokens: draftContext,
+                gpuLayers: draftGpuLayersFor(loadParams.backendPolicy === 'cpu' ? 0 : loadParams.gpuLayers ?? 0),
+                cacheTypeK: speculativeDraftCacheTypeK, cacheTypeV: speculativeDraftCacheTypeV,
+              },
+            };
+            const { breakdown } = estimateAccurateMemoryFit({ input: draftProfile, totalMemoryBytes: resolvedTotalMemoryBytes });
+            if (breakdown.weightsBytes <= 0 || breakdown.safetyMarginBytes <= 0) throw new Error('Draft allocation is unknown');
+            draftAdmissionBytes = estimateResidentBytes(breakdown) + breakdown.safetyMarginBytes;
+            speculativeDraftPath = resolvedDraft.artifactPath;
             speculativeDraftDownloadMarker = this.resolvePersistedCompanionDownloadMarker({
               modificationTime: resolvedDraft.fileInfo.modificationTime,
               integrity: draftArtifact.integrity,
@@ -6407,7 +7854,7 @@ class LLMEngineService {
       );
       const loadTimeProjectorSizeBytes = loadTimeProjectorMemory?.memoryFitSizeBytes;
       let loadTimeCompanionSizeBytes = (loadTimeProjectorSizeBytes ?? 0)
-        + (speculativeDecodingForLoad?.mode === 'draft_model' ? (speculativeDraftSizeBytes ?? 0) : 0);
+        + (speculativeDecodingForLoad?.mode === 'draft_model' ? draftAdmissionBytes : 0);
       const hasLoadTimeMmproj = loadTimeProjectorMemory !== null;
       const shouldDisableContextShiftForMultimodal = hasLoadTimeMmproj;
       const ggufMetadata = modelInfo !== null || cachedModel?.gguf
@@ -6423,13 +7870,15 @@ class LLMEngineService {
       //
       // In particular, quantized KV cache types require the per-head key/value dimensions to be
       // divisible by the quantization block size.
-      if (cacheTypeK !== 'f16' || cacheTypeV !== 'f16') {
+      if ((cacheTypeK !== 'f16' && cacheTypeK !== 'f32') || (cacheTypeV !== 'f16' && cacheTypeV !== 'f32')) {
         const { headDimK, headDimV } = resolveKvCacheHeadDims(ggufMetadata as unknown as Record<string, unknown> | undefined);
         const quantBlockSize = 32;
-        const missingK = cacheTypeK !== 'f16' && headDimK === null;
-        const missingV = cacheTypeV !== 'f16' && headDimV === null;
-        const incompatibleK = cacheTypeK !== 'f16' && headDimK !== null && headDimK % quantBlockSize !== 0;
-        const incompatibleV = cacheTypeV !== 'f16' && headDimV !== null && headDimV % quantBlockSize !== 0;
+        const quantizedK = cacheTypeK !== 'f16' && cacheTypeK !== 'f32';
+        const quantizedV = cacheTypeV !== 'f16' && cacheTypeV !== 'f32';
+        const missingK = quantizedK && headDimK === null;
+        const missingV = quantizedV && headDimV === null;
+        const incompatibleK = quantizedK && headDimK !== null && headDimK % quantBlockSize !== 0;
+        const incompatibleV = quantizedV && headDimV !== null && headDimV % quantBlockSize !== 0;
         const shouldFallback = missingK || missingV || incompatibleK || incompatibleV;
 
         if (shouldFallback) {
@@ -6474,17 +7923,31 @@ class LLMEngineService {
         ? Math.round(fileInfo.size)
         : null;
       const stableCapability = cachedModel
-        ? this.ensurePersistedCapabilitySnapshot({
-          ...cachedModel,
+        ? this.ensurePersistedCapabilitySnapshot(cachedModel, {
           gguf: ggufMetadata as ModelMetadata['gguf'],
           metadataTrust: modelInfo !== null ? 'verified_local' : cachedModel.metadataTrust,
           size: verifiedFileSizeBytes ?? cachedModel.size,
         })
         : null;
       const baseLoadProfileModelSizeBytes = verifiedFileSizeBytes ?? resolvedModelSizeBytes;
+      allocationIdentity = getEffectiveAdvancedLoadProfileIdentity(advancedLoadParams, {
+        ...advancedLoadParams, cacheTypeK, cacheTypeV,
+        specDraftCacheTypeK: speculativeDraftCacheTypeK,
+        specDraftCacheTypeV: speculativeDraftCacheTypeV,
+      });
+
+      const allocationIdentityForBuffers = (noExtraBufts: boolean) => getEffectiveAdvancedLoadProfileIdentity(
+        advancedLoadParams, {
+          ...advancedLoadParams, cacheTypeK, cacheTypeV,
+          specDraftCacheTypeK: speculativeDraftCacheTypeK,
+          specDraftCacheTypeV: speculativeDraftCacheTypeV,
+          noExtraBufts,
+        },
+      );
 
       const lastGoodProfile = preferLastWorkingProfile
         ? readLastGoodInferenceProfile({
+            allocationIdentity,
             modelId,
             contextSize: loadParams.contextSize,
             kvCacheType: loadParams.kvCacheType,
@@ -6543,6 +8006,7 @@ class LLMEngineService {
           && Number.isFinite(baseLoadProfileModelSizeBytes)
           && baseLoadProfileModelSizeBytes > 0
           ? baseLoadProfileModelSizeBytes + companionSizeBytes
+            + loraSizeBytes
           : baseLoadProfileModelSizeBytes;
         const { recommendedGpuLayers, gpuLayersCeiling } = this.resolveRecommendedLoadProfile({
           totalMemoryBytes: typeof resolvedTotalMemoryBytes === 'number'
@@ -6571,6 +8035,7 @@ class LLMEngineService {
           appMaxContextTokens: loadParams.contextSize,
           input: {
             modelSizeBytes: resolvedModelSizeBytes,
+            loraSizeBytes,
             verifiedFileSizeBytes: verifiedFileSizeBytes ?? undefined,
             ...(companionSizeBytes > 0 ? { multimodalSizeBytes: companionSizeBytes } : null),
             metadataTrust: metadataTrustForEstimator,
@@ -6586,6 +8051,7 @@ class LLMEngineService {
         });
         const requestedCalibrationKey = verifiedFileSizeBytes !== null
           ? this.buildCalibrationKeyString({
+            allocationIdentity,
             ggufMetadata,
             verifiedFileSizeBytes,
             contextTokens: resolvedContextSize,
@@ -6602,6 +8068,7 @@ class LLMEngineService {
           ? registry.getCalibrationRecord(requestedCalibrationKey)
           : undefined;
         const requestedEstimatorInput: EstimatorInput = {
+          loraSizeBytes,
           modelSizeBytes: resolvedModelSizeBytes,
           verifiedFileSizeBytes: verifiedFileSizeBytes ?? undefined,
           ...(companionSizeBytes > 0 ? { multimodalSizeBytes: companionSizeBytes } : null),
@@ -6737,6 +8204,8 @@ class LLMEngineService {
           configuredContextCeilingTokens,
           modelContextCeilingTokens,
           computeSafeProfile: () => this.resolveMaxSafeLoadProfile({
+            allocationIdentity: allocationIdentityForBuffers(true),
+            loraSizeBytes,
             ggufMetadata,
             resolvedModelSizeBytes,
             verifiedFileSizeBytes,
@@ -6778,7 +8247,7 @@ class LLMEngineService {
 
       this.requestedGpuLayers = requestedGpuLayers;
       // shouldUseLowMemoryContextParams is decided by the safe-load policy.
-      // Keep llama.cpp parallel slots disabled until the app implements the official parallel decoding flow.
+      // Ordinary loads keep one queued slot. Only the explicit comparison auxiliary phase allocates two.
       const resolvedParallelSlots = 1;
       const lowMemoryBatchParams = this.resolveLowMemoryBatchParams(
         finalContextSize,
@@ -6855,6 +8324,8 @@ class LLMEngineService {
       }
       let calibrationKeyForLoad = verifiedFileSizeBytes !== null
         ? this.buildCalibrationKeyString({
+          allocationIdentity: allocationIdentityForBuffers(advancedLoadParams.noExtraBufts === true
+            || (shouldUseLowMemoryContextParams && effectiveBatchParams !== null)),
           ggufMetadata,
           verifiedFileSizeBytes,
           contextTokens: finalContextSize,
@@ -6954,11 +8425,11 @@ class LLMEngineService {
       const backendInitAttempts: EngineBackendInitAttempt[] = [];
       const initAttemptGuard = new ModelInitAttemptGuard();
       const profileUsesNoExtraBufts = (profile: InitInferenceProfile): boolean => (
-        shouldUseLowMemoryContextParams
+        advancedLoadParams.noExtraBufts === true || (shouldUseLowMemoryContextParams
         && typeof profile.nBatch === 'number'
         && Number.isFinite(profile.nBatch)
         && typeof profile.nUbatch === 'number'
-        && Number.isFinite(profile.nUbatch)
+        && Number.isFinite(profile.nUbatch))
       );
       const publishBackendInitAttempts = () => {
         this.backendInitAttemptsSnapshot = backendInitAttempts;
@@ -6976,6 +8447,7 @@ class LLMEngineService {
         speculativeEnabled: boolean,
         promptStateCachePolicy: PromptStateCachePolicy,
       ): ModelInitAttemptIdentity => ({
+        allocationIdentity,
         backendMode: profile.backendMode,
         devices: profile.devices,
         nGpuLayers: Math.max(0, Math.round(layers)),
@@ -7005,6 +8477,7 @@ class LLMEngineService {
         speculativeConfig: ModelSpeculativeDecodingConfig | null,
         promptStateCachePolicy: PromptStateCachePolicy,
       ): ModelInitFailureBoundIdentity => ({
+        allocationIdentity,
         modelId,
         modelFileSizeBytes: verifiedFileSizeBytes,
         modelSha256: cachedModel?.downloadIntegrity?.sha256 ?? cachedModel?.sha256,
@@ -7242,6 +8715,7 @@ class LLMEngineService {
         const normalizedLayers = Math.max(0, Math.round(layers));
         const calibrationKey = verifiedFileSizeBytes !== null
           ? this.buildCalibrationKeyString({
+              allocationIdentity: allocationIdentityForBuffers(profileUsesNoExtraBufts(profile)),
               ggufMetadata,
               verifiedFileSizeBytes,
               contextTokens: finalContextSize,
@@ -7317,27 +8791,39 @@ class LLMEngineService {
         });
       };
 
+      const loadedRuntimeParams = (profile: InitInferenceProfile, layers: number, stateCacheBudgetMb: number) => ({
+        ...requestedEstimatorInput.runtimeParams,
+        contextTokens: finalContextSize,
+        gpuLayers: layers,
+        useMmap: profile.useMmap,
+        stateCacheBudgetMb,
+        nBatch: profile.nBatch,
+        nUbatch: profile.nUbatch,
+      });
+
       const applyCalibrationForGpuLayers = (
         nextGpuLayers: number,
         promptStateCachePolicy: PromptStateCachePolicy,
+        profile: InitInferenceProfile,
       ) => {
         const normalized = Math.max(0, Math.round(nextGpuLayers));
         resolvedGpuLayers = normalized;
         calibrationKeyForLoad = verifiedFileSizeBytes !== null
           ? this.buildCalibrationKeyString({
+              allocationIdentity: allocationIdentityForBuffers(profileUsesNoExtraBufts(profile)),
               ggufMetadata,
               verifiedFileSizeBytes,
               contextTokens: finalContextSize,
               gpuLayers: normalized,
               cacheTypeK,
               cacheTypeV,
-              useMmap: requestedUseMmap,
+              useMmap: profile.useMmap,
               hasMmproj: hasLoadTimeMmproj,
               stateCacheBudgetMb: promptStateCachePolicy.budgetMb,
               stateCacheMaxCheckpoints: promptStateCachePolicy.maxCheckpoints,
               stateCachePolicyVersion: promptStateCachePolicy.policyVersion,
-              nBatch: effectiveBatchParams?.nBatch,
-              nUbatch: effectiveBatchParams?.nUbatch,
+              nBatch: profile.nBatch,
+              nUbatch: profile.nUbatch,
             })
           : null;
         calibrationRecordForLoad = calibrationKeyForLoad
@@ -7353,19 +8839,7 @@ class LLMEngineService {
           predictedFitForLoad = estimateAccurateMemoryFit({
             input: {
               ...requestedEstimatorInput,
-              runtimeParams: {
-                ...requestedEstimatorInput.runtimeParams,
-                contextTokens: finalContextSize,
-                gpuLayers: normalized,
-                useMmap: requestedUseMmap,
-                stateCacheBudgetMb: promptStateCachePolicy.budgetMb,
-                ...(effectiveBatchParams
-                  ? {
-                      nBatch: effectiveBatchParams.nBatch,
-                      nUbatch: effectiveBatchParams.nUbatch,
-                    }
-                  : null),
-              },
+              runtimeParams: loadedRuntimeParams(profile, normalized, promptStateCachePolicy.budgetMb),
               calibrationRecord: calibrationRecordForLoad,
             },
             totalMemoryBytes: typeof resolvedTotalMemoryBytes === 'number' && Number.isFinite(resolvedTotalMemoryBytes) && resolvedTotalMemoryBytes > 0
@@ -7410,9 +8884,17 @@ class LLMEngineService {
           // combined with cache_type_v=q8_0/q4_0, llama.cpp returns a null context and
           // llama.rn can crash before surfacing the error.
           const resolvedFlashAttnType = resolveEffectiveFlashAttnType(flashAttnType, layers);
+          const nativeAdvanced = buildAdvancedNativeLoadParams(advancedLoadParams);
 
           return {
             model: modelPath,
+            ...(resolvedLora.adapters.length > 0 ? { lora_list: resolvedLora.adapters } : {}),
+            ...(nativeAdvanced.rope_freq_base !== undefined ? { rope_freq_base: nativeAdvanced.rope_freq_base } : {}),
+            ...(nativeAdvanced.rope_freq_scale !== undefined ? { rope_freq_scale: nativeAdvanced.rope_freq_scale } : {}),
+            ...(nativeAdvanced.swa_full !== undefined ? { swa_full: nativeAdvanced.swa_full } : {}),
+            ...(nativeAdvanced.n_cpu_moe !== undefined ? { n_cpu_moe: nativeAdvanced.n_cpu_moe } : {}),
+            ...(advancedLoadParams.noExtraBufts !== undefined || profileUsesNoExtraBufts(profile)
+              ? { no_extra_bufts: profileUsesNoExtraBufts(profile) } : {}),
             state_cache_budget_mb: promptStateCachePolicy.budgetMb,
             state_cache_max_checkpoints: promptStateCachePolicy.maxCheckpoints,
             ...(speculativeConfig
@@ -7420,6 +8902,9 @@ class LLMEngineService {
                   speculative: {
                     type: 'draft-mtp' as const,
                     n_max: speculativeConfig.maxDraftTokens,
+                    ...(advancedLoadParams.specDraftNMin !== undefined ? { n_min: advancedLoadParams.specDraftNMin } : {}),
+                    ...(advancedLoadParams.specDraftPMin !== undefined ? { p_min: advancedLoadParams.specDraftPMin } : {}),
+                    ...(advancedLoadParams.specDraftPSplit !== undefined ? { p_split: advancedLoadParams.specDraftPSplit } : {}),
                   },
                   ...(speculativeConfig.mode === 'draft_model' && speculativeDraftPath
                     ? {
@@ -7427,12 +8912,10 @@ class LLMEngineService {
                         // llama.rn defaults separate draft models to -1 (all GPU layers).
                         // Keep the optional drafter inside the same backend/safe-load plan as
                         // the target model instead of allowing an implicit full offload.
-                        spec_draft_n_gpu_layers: Math.max(0, Math.round(layers)),
-                        // Draft head dimensions are not part of the target GGUF metadata used by
-                        // our quantized-KV compatibility guard. Preserve llama.cpp's safe F16
-                        // defaults until the drafter itself can be inspected independently.
-                        spec_draft_cache_type_k: 'f16',
-                        spec_draft_cache_type_v: 'f16',
+                        spec_draft_n_gpu_layers: draftGpuLayersFor(layers),
+                        // Explicit draft cache formats were checked against the draft metadata.
+                        spec_draft_cache_type_k: speculativeDraftCacheTypeK,
+                        spec_draft_cache_type_v: speculativeDraftCacheTypeV,
                       }
                     : null),
                 }
@@ -7577,17 +9060,21 @@ class LLMEngineService {
           );
           try {
             this.assertNoOrphanedContextReleasePending();
+            this.activeLoraAdapters = resolvedLora.adapters.map(adapter => ({ ...adapter }));
+            const nativeInitParams = buildOptions(normalizedAttemptLayers, speculativeConfig, promptStateCachePolicy);
             const context = await this.awaitModelInitWithProgressWatchdog(
-              (progressListener) => initLlamaContext(
-                buildOptions(
-                  normalizedAttemptLayers,
-                  speculativeConfig,
-                  promptStateCachePolicy,
-                ),
-                progressListener,
-              ),
+              (progressListener) => initLlamaContext(nativeInitParams, progressListener),
               onProgress,
             );
+            this.activeNativeInitParams = nativeInitParams;
+            if (resolvedLora.adapters.length > 0) {
+              const loaded = await context.getLoadedLoraAdapters();
+              if (loaded.length !== resolvedLora.adapters.length || loaded.some((item, index) => (
+                fileUriToNativePath(item.path) !== fileUriToNativePath(resolvedLora.adapters[index].path)
+                || typeof (item.scaled ?? 1) !== 'number'
+                || Math.fround(item.scaled ?? 1) !== Math.fround(resolvedLora.adapters[index].scaled)
+              ))) throw new AppError('model_load_failed', 'The runtime did not confirm the requested adapter configuration.');
+            }
             const durationMs = Math.max(0, Date.now() - startedAtMs);
             const attempt = createInitAttemptRecord({
               profile,
@@ -7624,6 +9111,7 @@ class LLMEngineService {
               initAttemptGuard.recordProbableOom(identity);
               const calibrationKey = verifiedFileSizeBytes !== null
                 ? this.buildCalibrationKeyString({
+                    allocationIdentity: allocationIdentityForBuffers(profileUsesNoExtraBufts(profile)),
                     ggufMetadata,
                     verifiedFileSizeBytes,
                     contextTokens: finalContextSize,
@@ -7723,7 +9211,7 @@ class LLMEngineService {
               // init; the terminal state already blocks further loading.
               throw error;
             }
-            await releaseAllLlamaContexts().catch(() => undefined);
+            await this.releaseNativeContextsConfirmed();
             speculativeDecodingForLoad = null;
             this.speculativeDecodingFallbackReason = 'initialization_failed';
             initDiagnostics = {
@@ -7759,7 +9247,7 @@ class LLMEngineService {
           if (result.status === 'skipped') {
             return null;
           }
-          applyCalibrationForGpuLayers(0, result.promptStateCachePolicy);
+          applyCalibrationForGpuLayers(0, result.promptStateCachePolicy, profile);
           return {
             context: result.context,
             resolvedGpuLayers: 0,
@@ -7805,6 +9293,7 @@ class LLMEngineService {
             applyCalibrationForGpuLayers(
               normalizedLayers,
               result.promptStateCachePolicy,
+              profile,
             );
             return {
               context: result.context,
@@ -7856,6 +9345,7 @@ class LLMEngineService {
             applyCalibrationForGpuLayers(
               candidateLayers,
               result.promptStateCachePolicy,
+              profile,
             );
             return {
               context: result.context,
@@ -7894,6 +9384,7 @@ class LLMEngineService {
 
       const autotuneResult = normalizedBackendPolicy === 'auto'
         ? readAutotuneResult({
+            allocationIdentity,
             modelId,
             contextSize: loadParams.contextSize,
             kvCacheType: loadParams.kvCacheType,
@@ -8206,7 +9697,7 @@ class LLMEngineService {
                 : 'falling back to CPU profile';
               console.warn(`[LLMEngine] ${candidate.toUpperCase()} init returned CPU runtime, ${fallbackLabel}`);
             }
-            await releaseAllLlamaContexts().catch(() => undefined);
+            await this.releaseNativeContextsConfirmed();
             lastBackendInitError = new Error(
               reasonNoGPU || `${candidate.toUpperCase()} acceleration was not enabled.`,
             );
@@ -8240,20 +9731,22 @@ class LLMEngineService {
             : null;
 
           if (!actualGpu) {
-            applyCalibrationForGpuLayers(0, promptStateCachePolicy);
+            applyCalibrationForGpuLayers(0, promptStateCachePolicy, profile);
           } else if (candidateGpuLayers !== resolvedGpuLayers) {
-            applyCalibrationForGpuLayers(candidateGpuLayers, promptStateCachePolicy);
+            applyCalibrationForGpuLayers(candidateGpuLayers, promptStateCachePolicy, profile);
           }
 
           this.setContext(context);
           this.activeSpeculativeDecoding = speculativeDecodingForLoad
             ? { ...speculativeDecodingForLoad }
             : null;
+          this.activeSpeculativeDraftPath = speculativeDecodingForLoad?.mode === 'draft_model'
+            ? speculativeDraftPath ?? null : null;
           this.loadedContextDisablesContextShiftForMultimodal = shouldDisableContextShiftForMultimodal;
           gpuInitError = null;
           break;
         } catch (error) {
-          if (this.isModelInitWatchdogTerminalError(error)) {
+          if (this.isModelInitWatchdogTerminalError(error) || this.orphanedContextReleaseError) {
             // Terminal restart-required state: stop the candidate loop without
             // releasing memory a hung native init may still own.
             throw error;
@@ -8266,7 +9759,7 @@ class LLMEngineService {
             gpuInitError = error;
           }
 
-          await releaseAllLlamaContexts().catch(() => undefined);
+          await this.releaseNativeContextsConfirmed();
         }
       }
 
@@ -8275,6 +9768,9 @@ class LLMEngineService {
       if (!this.context) {
         throw lastBackendInitError ?? new Error('Failed to initialize inference backend');
       }
+      // The native check also covers legacy rank heads without a typed declaration.
+      // Fail outside the backend retry loop so normal cleanup releases this context.
+      if (this.context.model?.decision?.textGeneration === false) rejectDecisionOnly();
 
       // If the user explicitly requested an accelerator but we ended up initializing a CPU profile,
       // reflect that in the effective backend policy so diagnostics/UI make the fallback obvious.
@@ -8338,13 +9834,44 @@ class LLMEngineService {
         };
       }
 
-      const afterModelInitSnapshot = await getFreshMemorySnapshot(0).catch(() => null);
+      const afterModelInitSnapshot = await getFreshMemorySnapshot(0, { afterInFlight: true }).catch(() => null);
 
       if (this.speculativeMemorySession?.modelId === modelId) {
         this.speculativeMemorySession.afterModelInitSnapshot = afterModelInitSnapshot;
       }
 
       if (calibrationKeyForLoad && predictedFitForLoad) {
+        const draftActive = this.activeSpeculativeDecoding?.mode === 'draft_model';
+        const draftBytes = draftActive && draftProfile
+          ? estimateLoadedProfileBytes({
+              ...draftProfile,
+              runtimeParams: {
+                ...draftProfile.runtimeParams, contextTokens: finalContextSize, gpuLayers: draftGpuLayersFor(resolvedGpuLayers),
+              },
+            })
+          : 0;
+        const { breakdown } = predictedFitForLoad;
+        const admittedCompanions = (loadTimeProjectorSizeBytes ?? 0) + (draftActive ? draftAdmissionBytes : 0);
+        // Restoring the same allocation after speech or retrieval can select a different
+        // calibration record. Drop the draft reserve before computing companion overhead.
+        const bytesWithoutLora = resolvedInitProfile && resolvedPromptStateCachePolicy
+          && breakdown.multimodalBytes === admittedCompanions && (!draftActive || draftBytes > 0)
+          ? estimateLoadedProfileBytes({
+              ...requestedEstimatorInput,
+              runtimeParams: loadedRuntimeParams(resolvedInitProfile, resolvedGpuLayers, resolvedPromptStateCachePolicy.budgetMb),
+              multimodalSizeBytes: (loadTimeProjectorSizeBytes ?? 0) + draftBytes,
+              loraSizeBytes: 0,
+            })
+          : 0;
+        this.activeMemoryEstimate = bytesWithoutLora > 0
+          ? {
+              modelId,
+              projectorId: loadTimeProjectorMemory?.projectorId ?? null,
+              projectorBytes: loadTimeProjectorSizeBytes ?? 0,
+              bytesWithoutLora,
+              loraBytes: loraSizeBytes,
+            }
+          : null;
         this.activeCalibrationSession = {
           modelId,
           calibrationKey: calibrationKeyForLoad,
@@ -8367,6 +9894,26 @@ class LLMEngineService {
       }
 
       const reportedLoadedGpuLayers = this.resolveReportedLoadedGpuLayers(resolvedGpuLayers);
+      this.requestedLoadParameters = { ...loadParams, ...sanitizeAdvancedLoadParameters(loadParams) };
+      this.effectiveLoadParameters = {
+        ...this.requestedLoadParameters,
+        ...advancedLoadParams,
+        contextSize: finalContextSize,
+        gpuLayers: resolvedInitGpuLayers ?? reportedLoadedGpuLayers,
+        backendPolicy: this.activeBackendMode === 'unknown' ? loadParams.backendPolicy : this.activeBackendMode,
+        selectedBackendDevices: this.initDevices ? [...this.initDevices] : null,
+        cacheTypeK, cacheTypeV,
+        noExtraBufts: resolvedInitProfile ? profileUsesNoExtraBufts(resolvedInitProfile) : advancedLoadParams.noExtraBufts,
+        mtpEnabled: this.activeSpeculativeDecoding !== null,
+        ...(this.activeSpeculativeDecoding?.mode === 'draft_model' ? {
+          specDraftNGpuLayers: draftGpuLayersFor(resolvedInitGpuLayers ?? 0),
+          specDraftCacheTypeK: speculativeDraftCacheTypeK, specDraftCacheTypeV: speculativeDraftCacheTypeV,
+        } : {}),
+        flashAttention: this.initFlashAttnType ?? undefined,
+        useMmap: this.initUseMmap ?? undefined, useMlock: this.initUseMlock ?? undefined,
+        cpuThreads: this.initNThreads, cpuMask: this.initCpuMask, cpuStrict: this.initCpuStrict ?? undefined,
+        nBatch: this.initNBatch, nUbatch: this.initNUbatch, kvUnified: this.initKvUnified, parallelSlots: 1,
+      };
       this.activeContextSize = finalContextSize;
       this.activeGpuLayers = reportedLoadedGpuLayers;
       this.safeModeLoadLimits = shouldUseSafeLoadProfile
@@ -8386,6 +9933,7 @@ class LLMEngineService {
         // - CPU mode: persist when CPU was the intended policy, or when no accelerator last-good exists.
         if (didActuallyAccelerate || shouldPersistCpuFallback) {
           writeLastGoodInferenceProfile({
+            allocationIdentity: getEffectiveAdvancedLoadProfileIdentity(advancedLoadParams, this.effectiveLoadParameters),
             createdAtMs: Date.now(),
             modelId,
             contextSize: loadParams.contextSize,
@@ -8495,26 +10043,28 @@ class LLMEngineService {
       }
 
       this.updateState({ ...this.state, status: EngineStatus.READY, loadProgress: 1 });
-      updateSettings({ activeModelId: modelId });
+      if (!this.auxiliaryOperation && !this.autotuneReserved) updateSettings({ activeModelId: modelId });
 
       const modelForThinkingProbe = registry.getModel(modelId);
-      if (retryBlockedCapabilityProbes && modelForThinkingProbe?.thinkingCapability === undefined) {
-        // All awaited load work and ownership barriers have succeeded. This is
-        // the first safe point to consume explicit retry consent.
-        this.resetThinkingCapabilityProbeBlock(modelId);
-      }
-      const shouldProbeThinkingCapability = !this.shouldSkipThinkingCapabilityProbe(
-        retryBlockedCapabilityProbes && modelForThinkingProbe
-          ? { ...modelForThinkingProbe, thinkingProbeBlocked: undefined }
-          : modelForThinkingProbe,
-        modelId,
-      ) && (modelForThinkingProbe ? modelForThinkingProbe.thinkingCapability === undefined : true);
-
-      // Queue the passive probe only after the completion-priority projector
-      // operation so it cannot overtake the initial native owner.
-      const shouldLaunchThinkingProbe = process.env.NODE_ENV !== 'test';
-      if (shouldProbeThinkingCapability && shouldLaunchThinkingProbe) {
-        this.launchThinkingCapabilityProbe(modelId);
+      // File inspection may have filled in the missing size. A different
+      // download under this model ID must not consume the retry or the result.
+      if (modelAtLoadStart?.localPath === localPath && modelForThinkingProbe
+        && modelAtLoadStart.downloadedAt === modelForThinkingProbe.downloadedAt
+        && (isSameModelFile(modelAtLoadStart, modelForThinkingProbe)
+          || (verifiedFileSizeBytes !== null
+            && isSameModelFile({ ...modelAtLoadStart, size: verifiedFileSizeBytes }, modelForThinkingProbe)))) {
+        const retry = retryBlockedCapabilityProbes && modelForThinkingProbe.thinkingCapability === undefined;
+        if (retry) {
+          this.resetThinkingCapabilityProbeBlock(modelId);
+        }
+        const blocked = this.shouldSkipThinkingCapabilityProbe(
+          retry ? { ...modelForThinkingProbe, thinkingProbeBlocked: undefined } : modelForThinkingProbe,
+          modelId,
+        );
+        // The passive probe cannot overtake the completion-priority projector operation.
+        if (!blocked && !modelForThinkingProbe.thinkingCapability && process.env.NODE_ENV !== 'test') {
+          this.launchThinkingCapabilityProbe(modelId);
+        }
       }
       initTotalOutcome = 'success';
     } catch (error) {
@@ -8580,6 +10130,7 @@ class LLMEngineService {
         this.resetRuntimeTelemetry();
         this.updateState({
           status: EngineStatus.IDLE,
+          blockedLoadModelId: modelId,
           activeModelId: undefined,
           loadProgress: 0,
           lastError: undefined,
@@ -8618,7 +10169,7 @@ class LLMEngineService {
     }
   }
 
-  private async unloadInternal(): Promise<ModelUnloadReclaimEstimate | null> {
+  private async unloadInternal(options: { preservePromptPreparation?: boolean } = {}): Promise<ModelUnloadReclaimEstimate | null> {
     const previousModelId = this.state.activeModelId ?? null;
     const activeContextReclaimEstimate = this.context
       ? this.resolveActiveContextEstimatedReclaimableBytes()
@@ -8634,7 +10185,7 @@ class LLMEngineService {
       loadProgress: 0,
       lastError: undefined,
     });
-    this.contextOperationRunner.clearReservations('prompt_preparation');
+    if (!options.preservePromptPreparation) this.contextOperationRunner.clearReservations('prompt_preparation');
 
     try {
       const activeCompletion = this.activeCompletionDriverPromise;
@@ -8706,9 +10257,14 @@ class LLMEngineService {
             beforeUnloadSnapshot = await getFreshMemorySnapshot(0).catch(() => null);
           }
           await this.releaseActiveMultimodalContext();
-          await releaseAllLlamaContexts();
+          // This is a coordinated global teardown: the lifecycle queue owns the
+          // sole context, and setContext(null) invalidates its generation below.
+          await this.releaseNativeContextsConfirmed();
         }
       }
+    } catch (error) {
+      deferredContextReleaseError = this.orphanedContextReleaseError ?? toAppError(error);
+      throw error;
     } finally {
       if (!deferredContextReleaseError) {
         const calibrationSession = this.activeCalibrationSession;
@@ -8726,7 +10282,7 @@ class LLMEngineService {
         }
 
         if (calibrationSession || activeContextReclaimEstimate) {
-          const afterUnloadSnapshot = await getFreshMemorySnapshot(0).catch(() => null);
+          const afterUnloadSnapshot = await getFreshMemorySnapshot(0, { afterInFlight: true }).catch(() => null);
           if (calibrationSession) {
             calibrationSession.afterUnloadSnapshot = afterUnloadSnapshot;
           }

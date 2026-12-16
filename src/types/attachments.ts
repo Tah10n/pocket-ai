@@ -11,6 +11,7 @@ export type ChatAttachmentPathCategory = 'chat_attachment';
 export type ChatAttachmentSource =
   | 'photo_library'
   | 'document_picker'
+  | 'microphone'
   | 'derived_processor';
 
 export type ChatAttachmentRuntimeInput =
@@ -42,7 +43,7 @@ export type ChatDocumentAttachmentDraftErrorReason =
   | 'semantic_spreadsheet'
   | 'cancelled';
 
-export type ChatMediaAttachmentDraftKind = 'audio';
+export type ChatMediaAttachmentDraftKind = 'audio' | 'video';
 
 export type ChatMediaAttachmentDraftCopyStatus =
   | 'pending'
@@ -88,6 +89,11 @@ export interface ChatImageAttachmentMetadata {
 export interface ChatAudioAttachmentMetadata {
   format: 'wav' | 'mp3';
   durationMs?: number;
+  sampleRate?: number;
+  channels?: 1;
+  sampleCount?: number;
+  sourceSha256?: string;
+  preparationIdentity?: string;
 }
 
 export interface ChatDocumentAttachmentMetadata {
@@ -118,6 +124,8 @@ export interface ChatVideoAttachmentMetadata {
   durationMs?: number;
   width?: number;
   height?: number;
+  frameCount?: number;
+  sha256?: string;
   derivedAttachmentIds: string[];
   samplingVersion: number;
 }
@@ -171,4 +179,5 @@ export interface ChatMediaAttachmentDraft {
   copyStatus: ChatMediaAttachmentDraftCopyStatus;
   errorReason?: ChatMediaAttachmentDraftErrorReason;
   audio?: ChatAudioAttachmentMetadata;
+  video?: ChatVideoAttachmentMetadata;
 }

@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, TextInput, View } from 'react-native';
 import {
   AndroidBlurBoundaryProvider,
   AndroidBlurSampleTargetProvider,
@@ -124,7 +124,7 @@ describe('EffectSurface', () => {
     const surface = screen.getByTestId('unknown-effect-surface');
 
     expect(StyleSheet.flatten(surface.props.style)).toMatchObject({
-      backgroundColor: mockResolvedTheme.colors.surfaceOverlay,
+      backgroundColor: mockResolvedTheme.materials.chrome.header.neutral.accessibilityFallback.fill.color,
       borderColor: withMaterialPaintOpacity(mockResolvedTheme.colors.borderSubtle, 0.2),
       borderWidth: 1,
       boxShadow: [{
@@ -212,7 +212,7 @@ describe('EffectSurface', () => {
     expect(StyleSheet.flatten(
       screen.getByTestId('reduced-transparency-surface').props.style,
     )).toMatchObject({
-      backgroundColor: mockResolvedTheme.colors.surfaceOverlay,
+      backgroundColor: mockResolvedTheme.materials.chrome.header.neutral.accessibilityFallback.fill.color,
       borderColor: withMaterialPaintOpacity(mockResolvedTheme.colors.borderSubtle, 0.2),
       borderWidth: 1,
       boxShadow: [{
@@ -311,6 +311,29 @@ describe('EffectSurface', () => {
 
     expect(blurLayer?.props.blurTarget).toBe(target.sample.targetRef);
     expect(blurLayer?.props.blurReductionFactor).toBeGreaterThan(1);
+  });
+
+  it.each(['allowed', 'reduced'] as const)('keeps the composer input mounted as Android effects become %s', state => {
+    const composer = (transparencyState: 'unknown' | 'allowed' | 'reduced') => (
+      <MaterialEnvironmentProvider environment={createMaterialEnvironment('android', {
+        androidSdkVersion: 36,
+        androidLiquidGlassAvailable: true,
+        androidTargetBlurSupported: true,
+        transparencyState,
+      })}>
+        <EffectSurface material={{ role: 'chrome', variant: 'composer' }} shape="full">
+          <TextInput testID="draft" defaultValue="unsent" />
+        </EffectSurface>
+      </MaterialEnvironmentProvider>
+    );
+    const screen = render(composer('unknown'));
+    const input = screen.getByTestId('draft');
+    const hasShader = () => screen.UNSAFE_getAllByType(View)
+      .some(node => Object.prototype.hasOwnProperty.call(node.props, 'fallbackColor'));
+    expect(hasShader()).toBe(false);
+    screen.rerender(composer(state));
+    expect(Object.is(screen.getByTestId('draft'), input)).toBe(true);
+    expect(hasShader()).toBe(state === 'allowed');
   });
 
   it('passes semantic fallback paint and exact shape to the Android native renderer', () => {

@@ -1,11 +1,27 @@
 import React from 'react';
+import type { EngineBackendInitAttempt, EngineDiagnostics } from '../../src/types/models';
 import { StyleSheet, useWindowDimensions } from 'react-native';
 import { fireEvent, render } from '@testing-library/react-native';
 import { ModelParametersSheet } from '../../src/components/ui/ModelParametersSheet';
+import russian from '../../src/i18n/locales/ru.json';
+import english from '../../src/i18n/locales/en.json';
+import * as keyboard from '../../src/components/ui/ModalKeyboardBoundary';
 import { getNativeBottomSafeAreaInset, getNativeSafeAreaInset } from '../../src/utils/safeArea';
 import { motionTokens, screenLayoutMetrics } from '../../src/utils/themeTokens';
 
 let mockSafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+const mockScrollTo = jest.fn();
+
+jest.mock('../../src/components/ui/scroll-view', () => {
+  const R = jest.requireActual<typeof import('react')>('react');
+  const { ScrollView } = jest.requireActual<typeof import('react-native')>('react-native');
+  return {
+    ScrollView: R.forwardRef(function MockParametersScroll(props: import('react-native').ScrollViewProps, ref) {
+      R.useImperativeHandle(ref, () => ({ scrollTo: mockScrollTo }), []);
+      return R.createElement(ScrollView, props);
+    }),
+  };
+});
 
 jest.mock('react-native', () => {
   const actual = jest.requireActual('react-native');
@@ -56,6 +72,7 @@ jest.mock('../../src/services/GpuInfoService', () => ({
 }));
 
 const reactI18nextMock = jest.requireMock('react-i18next') as {
+  __setMockLanguage: (language: string) => void;
   __setTranslationOverride: (key: string, value: string, nextLanguage?: string) => void;
   __resetTranslations: () => void;
 };
@@ -127,6 +144,13 @@ function renderSheet(overrides: Partial<React.ComponentProps<typeof ModelParamet
   );
 }
 
+function setRussianUnitsForTest() {
+  reactI18nextMock.__setMockLanguage('ru');
+  for (const unit of ['tokenCountShort', 'tokenSpeedShort', 'millisecondsShort'] as const) {
+    reactI18nextMock.__setTranslationOverride(`chat.modelControls.${unit}`, russian.chat.modelControls[unit], 'ru');
+  }
+}
+
 describe('ModelParametersSheet', () => {
   beforeEach(() => {
     mockSafeAreaInsets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -137,13 +161,10 @@ describe('ModelParametersSheet', () => {
       fontScale: 1,
     });
     reactI18nextMock.__resetTranslations();
-    reactI18nextMock.__setTranslationOverride(
-      'chat.modelControls.descriptionForModel',
-      'Saved separately for {{modelLabel}}. Sampling changes apply immediately, while load settings use {{loadAction}}.',
-    );
     reactI18nextMock.__setTranslationOverride('chat.modelControls.reasoningUnsupported', 'Reasoning unavailable');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.reasoningRequired', 'Reasoning required');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.gpuLayersValue', 'GPU {{count}}');
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.tokenCountShort', '{{value}} tok');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.gpuLayersDisabledDescription', 'GPU layers disabled on CPU');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.runtimeLoadedValue', 'Loaded context {{contextSize}} gpu {{gpuLayers}}');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.backendBenchmarkProgressLoading', 'Loading {{backend}} {{index}}/{{total}}');
@@ -155,6 +176,63 @@ describe('ModelParametersSheet', () => {
     reactI18nextMock.__setTranslationOverride('chat.modelControls.mtpNativeSpeed', 'Native {{speed}} tok/s');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.mtpTtft', 'TTFT {{milliseconds}} ms');
     reactI18nextMock.__setTranslationOverride('chat.modelControls.mtpMemoryDelta', 'Memory {{memory}}');
+  });
+
+  it('keeps the five reasoning labels readable instead of fitting them into equal slices', () => {
+    const screen = renderSheet({ supportsReasoning: true });
+    for (const key of ['off', 'auto', 'low', 'medium', 'high']) {
+      const option = screen.getByTestId(`reasoning-effort-${key}`);
+      expect(StyleSheet.flatten(option.props.style).minHeight).toBeGreaterThanOrEqual(44);
+      expect(option.props.accessibilityLabel).toBeTruthy();
+    }
+  });
+
+  describe('CPU selection and accelerator diagnostics', () => {
+    const cpu: EngineBackendInitAttempt = {
+      candidate: 'cpu', nGpuLayers: 0, contextSize: 4096, cacheTypeK: 'f16', cacheTypeV: 'f16',
+      stateCacheBudgetMb: 0, stateCacheMaxCheckpoints: 0, stateCacheEnabled: false, stateCacheEligibility: 'unknown',
+      stateCachePolicyReason: 'unknown', stateCachePolicyVersion: 1, promptStateCacheBytes: 0, speculativeEnabled: true,
+      profileSource: 'cpu_fallback', probableOom: false, durationMs: 123, outcome: 'success',
+      actualGpu: false, reasonNoGPU: 'native_error',
+    };
+    const diagnostics: EngineDiagnostics = {
+      backendMode: 'cpu', backendDevices: [], requestedBackendPolicy: 'auto', requestedGpuLayers: 25,
+      loadedGpuLayers: 0, actualGpuAccelerated: false, backendInitAttempts: [cpu], reasonNoGPU: 'native_error',
+    };
+    const base = {
+      isGpuBackendAvailable: false, isNpuBackendAvailable: false, isBackendDiscoveryUnavailable: false,
+      loadedContextSize: 4096, loadedGpuLayers: 0, engineDiagnostics: diagnostics,
+    };
+    it('explains an automatic CPU choice once and avoids suggesting that a successful load failed', () => {
+      const screen = renderSheet(base);
+      expect(screen.getByTestId('model-parameters-auto-cpu')).toBeTruthy();
+      expect(screen.queryByText('chat.modelControls.runtimeBackendRequestedLayers')).toBeNull();
+      expect(screen.queryByText('chat.modelControls.runtimeBackendLoadedLayers')).toBeNull();
+      expect(screen.queryByText('chat.modelControls.runtimeGpuMismatchTitle')).toBeNull();
+      expect(screen.queryByText('chat.modelControls.runtimeBackendReason')).toBeNull();
+      expect(screen.queryByText(/native_error|layers=|gpu=no/)).toBeNull();
+    });
+    it.each([
+      { isSafeModeActive: true },
+      { isBackendDiscoveryUnavailable: true },
+      { isGpuBackendAvailable: true },
+      { isNpuBackendAvailable: true },
+      { engineDiagnostics: { ...diagnostics, requestedBackendPolicy: 'gpu' as const } },
+    ])('preserves the warning for an unexpected change or unknown device list (%#)', overrides => {
+      const screen = renderSheet({ ...base, ...overrides });
+      expect(screen.queryByTestId('model-parameters-auto-cpu')).toBeNull();
+      expect(screen.getByText('chat.modelControls.runtimeGpuMismatchTitle')).toBeTruthy();
+    });
+    it('keeps a failed accelerator attempt visible in the selected language', () => {
+      reactI18nextMock.__setMockLanguage('ru');
+      const failure = 'Недостаточно памяти';
+      reactI18nextMock.__setTranslationOverride('chat.modelControls.backendFailure.out_of_memory', failure, 'ru');
+      const screen = renderSheet({ ...base, engineDiagnostics: { ...diagnostics, backendInitAttempts: [
+        { ...cpu, candidate: 'gpu', nGpuLayers: 25, outcome: 'error', failureCategory: 'out_of_memory' }, cpu,
+      ] } });
+      expect(screen.getByText('chat.modelControls.runtimeGpuMismatchTitle')).toBeTruthy();
+      expect(screen.getByText(new RegExp(failure))).toBeTruthy();
+    });
   });
 
   it('shows backend policy controls on GPU-only devices', () => {
@@ -170,17 +248,146 @@ describe('ModelParametersSheet', () => {
     expect(screen.queryByTestId('backend-policy-npu')).toBeNull();
   });
 
-  it('uses the current load action in the model description', () => {
+  it('jumps to the measured load section after expansion and follows manual scrolling', () => {
+    const screen = renderSheet();
+    const load = screen.getByTestId('model-parameters-load');
+    const responses = screen.getByTestId('model-parameters-responses');
+    const loadSection = screen.getByTestId('model-parameters-load-section');
+    const scroll = screen.getByTestId('model-parameters-sheet-scroll');
+    expect(hasAncestorWithTestId(load, 'model-parameters-sheet-fixed-header')).toBe(true);
+    expect(hasAncestorWithTestId(loadSection, 'model-parameters-sheet-scroll')).toBe(true);
+    expect(responses.props.accessibilityState.selected).toBe(true);
+    mockScrollTo.mockClear();
+    fireEvent.press(load);
+    expect(mockScrollTo).not.toHaveBeenCalled();
+    for (const y of [825, 1650]) {
+      fireEvent(loadSection, 'layout', { nativeEvent: { layout: { y } } });
+      fireEvent.press(load);
+      expect(mockScrollTo).toHaveBeenLastCalledWith({ y, animated: false });
+      fireEvent.scroll(scroll, { nativeEvent: { contentOffset: { y } } });
+      expect(load.props.accessibilityState.selected).toBe(true);
+      fireEvent.press(responses);
+      expect(mockScrollTo).toHaveBeenLastCalledWith({ y: 0, animated: false });
+      fireEvent.scroll(scroll, { nativeEvent: { contentOffset: { y: 10 } } });
+      expect(responses.props.accessibilityState.selected).toBe(true);
+    }
+  });
+
+  it('uses the field name on individual reset buttons and only resets the chosen field', () => {
+    const onResetParamField = jest.fn();
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.resetField', 'Reset {{field}}');
+    const screen = renderSheet({
+      params: { ...baseGenerationParams, reasoningEffort: 'low' }, onResetParamField,
+    });
+    fireEvent.press(screen.getByLabelText('Reset chat.modelControls.reasoning'));
+    expect(onResetParamField).toHaveBeenCalledTimes(1);
+    expect(onResetParamField).toHaveBeenCalledWith('reasoningEffort');
+  });
+
+  it.each(['docked', 'short'] as const)('keeps space to edit with a %s keyboard and pending changes', mode => {
+    const keyboardMode = jest.spyOn(keyboard, 'useKeyboardViewportMode').mockReturnValue(mode);
+    try {
+      const screen = renderSheet({ showApplyReload: true });
+      expect(screen.queryByTestId('model-parameter-sections')).toBeNull();
+      expect(Boolean(screen.queryByTestId('model-parameters-sheet-fixed-header'))).toBe(mode !== 'short');
+      expect(hasAncestorWithTestId(screen.getByTestId('model-apply-footer'), 'model-parameters-sheet-scroll')).toBe(true);
+      const scroll = screen.getByTestId('model-parameters-sheet-scroll');
+      expect(StyleSheet.flatten(scroll.props.style).minHeight).toBe(0);
+      expect(scroll.props.keyboardShouldPersistTaps).toBe('handled');
+      expect(StyleSheet.flatten(scroll.props.style).maxHeight).toBeUndefined();
+    } finally {
+      keyboardMode.mockRestore();
+    }
+  });
+
+  it('never reserves stale fixed header height after the keyboard shortens the dialog', () => {
+    const keyboardMode = jest.spyOn(keyboard, 'useKeyboardViewportMode').mockReturnValue('normal');
+    try {
+      const view = renderSheet();
+      const header = view.getByTestId('model-parameters-sheet-fixed-header');
+      fireEvent(header, 'layout', { nativeEvent: { layout: { height: 160 } } });
+      keyboardMode.mockReturnValue('short');
+      mockSafeAreaInsets = { top: 24, bottom: 0, left: 0, right: 0 };
+      useWindowDimensionsMock.mockReturnValue({ width: 640, height: 220, scale: 1, fontScale: 1 });
+      fireEvent(header, 'layout', { nativeEvent: { layout: { height: 161 } } });
+      expect(view.queryByTestId('model-parameters-sheet-fixed-header')).toBeNull();
+      const style = StyleSheet.flatten(view.getByTestId('model-parameters-sheet-scroll').props.style);
+      expect(style).toMatchObject({ minHeight: 0, flexShrink: 1 });
+      expect(style.maxHeight).toBeUndefined();
+    } finally {
+      keyboardMode.mockRestore();
+    }
+  });
+
+  it.each([
+    ['en', english, 'Save load profile'],
+    ['ru', russian, 'Сохранить настройки'],
+  ] as const)('shows the active model and the current load action in %s', (language, locale, action) => {
+    reactI18nextMock.__setMockLanguage(language);
+    const pattern = locale.chat.modelControls.descriptionForModel;
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.descriptionForModel', pattern, language);
     const screen = renderSheet({
       applyAction: 'save',
-      applyButtonLabel: 'Save load profile',
+      applyButtonLabel: action,
     });
 
-    expect(
-      screen.getByText(
-        'Saved separately for Test Model. Sampling changes apply immediately, while load settings use Save load profile.',
-      ),
-    ).toBeTruthy();
+    expect(screen.getAllByText('Test Model')).toHaveLength(1);
+    const description = screen.getByText(pattern.replace('{{loadAction}}', action));
+    expect(hasAncestorWithTestId(description, 'model-parameters-load-section')).toBe(true);
+  });
+
+  it.each([
+    ['en', english, 'Tokens evaluated: 91 · generated: 1', 'Tokens reused from the previous turn: 1',
+      'Tokens with saved probabilities: 1.'],
+    ['ru', russian, 'Токенов обработано — 91 · создано — 1', 'Токенов из предыдущего запроса — 1',
+      'Токенов с сохранёнными вероятностями — 1.'],
+  ] as const)('labels a single generated token and reused prefix in %s', (language, locale, total, reused, saved) => {
+    reactI18nextMock.__setMockLanguage(language);
+    for (const key of ['tokens', 'reusedPrompt', 'retained'] as const) {
+      reactI18nextMock.__setTranslationOverride(`generationDiagnostics.${key}`, locale.generationDiagnostics[key], language);
+    }
+    const screen = renderSheet({
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [],
+        generation: {
+          outputMode: 'text', templateSource: 'model', formatter: 'jinja', nProbs: 1,
+          prefill: false, hasPrefillText: false, probabilities: { retainedTokens: 1, truncated: false },
+          reusedPromptTokens: 1, timings: { tokensEvaluated: 91, tokensPredicted: 1 },
+        },
+      },
+    });
+    expect(screen.getByTestId('generation-runtime-tokens')).toHaveTextContent(total);
+    expect(screen.getByTestId('generation-runtime-reused')).toHaveTextContent(reused);
+    expect(screen.getByTestId('generation-runtime-retained')).toHaveTextContent(saved);
+  });
+
+  it('shows the last runtime generation independently of newly selected controls', () => {
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.format', '{{mode}} / {{source}} / {{formatter}}');
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.probabilities', 'Candidates {{count}}');
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.retained', 'Retained {{count}} {{suffix}}');
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.tokens', 'Prompt {{prompt}}, generated {{generated}}');
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.promptSpeed', 'Prompt {{speed}} tokens/s');
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.generationSpeed', 'Generation {{speed}} tokens/s');
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.ttft', 'First token {{milliseconds}} ms');
+    const screen = renderSheet({ params: { ...baseGenerationParams, nProbs: 0, output: { mode: 'text' } },
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [], generation: {
+        outputMode: 'json_schema', templateSource: 'custom', formatter: 'jinja', nProbs: 10,
+        prefill: false, hasPrefillText: true, probabilities: { retainedTokens: 128, truncated: true },
+        timings: { tokensEvaluated: 33, tokensPredicted: 140, promptPerSecond: 21.5, predictedPerSecond: 0, timeToFirstTokenMs: 0 },
+      } } });
+    expect(screen.getByTestId('generation-runtime-format')).toHaveTextContent('advancedGeneration.choices.json_schema / generationDiagnostics.source.custom / generationDiagnostics.formatter.jinja');
+    expect(screen.getByTestId('generation-runtime-probabilities')).toHaveTextContent('Candidates 10');
+    expect(screen.getByTestId('generation-runtime-retained')).toHaveTextContent('Retained 128 generationDiagnostics.truncated');
+    expect(screen.getByTestId('generation-runtime-tokens')).toHaveTextContent('Prompt 33, generated 140');
+    expect(screen.getByTestId('generation-runtime-prompt-speed')).toHaveTextContent('Prompt 21.50 tokens/s');
+    expect(screen.getByTestId('generation-runtime-generation-speed')).toHaveTextContent('Generation 0.00 tokens/s');
+    expect(screen.getByTestId('generation-runtime-ttft')).toHaveTextContent('First token 0 ms');
+    expect(screen.getByRole('header', { name: 'generationDiagnostics.title' })).toBeTruthy();
+  });
+
+  it('does not infer completed runtime diagnostics from selected generation controls', () => {
+    const screen = renderSheet({ params: { ...baseGenerationParams, nProbs: 10, output: { mode: 'json_object' } },
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [] } });
+    expect(screen.queryByTestId('generation-runtime-diagnostics')).toBeNull();
   });
 
   it('shows the MTP control only for supported models and forwards On/Off changes', () => {
@@ -200,6 +407,46 @@ describe('ModelParametersSheet', () => {
 
     const unsupported = renderSheet({ mtpSupported: false });
     expect(unsupported.queryByTestId('mtp-toggle-on')).toBeNull();
+  });
+
+  it('prefers measured resident memory over a frozen PSS and skips single-token rates', () => {
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.ttft', 'First token {{milliseconds}} ms');
+    const timings = { tokensPredicted: 1, tokensEvaluated: 33, timeToFirstTokenMs: 850, predictedPerSecond: 894.5 };
+    const screen = renderSheet({
+      mtpSupported: true, mtpArtifactReady: true, mtpEnabled: true, onChangeMtpEnabled: jest.fn(),
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [],
+        generation: { outputMode: 'gbnf', formatter: 'jinja', templateSource: 'model', nProbs: 0,
+          prefill: false, hasPrefillText: false, timings },
+        speculativeDecoding: {
+          configured: true, enabled: true, active: true, mode: 'draft_model', maxDraftTokens: 3,
+          memory: { modelInitPssDeltaBytes: 0, modelInitResidentDeltaBytes: 128 * 1024 * 1024 },
+          lastCompletion: { ...timings, mtp: { requested: true, attempted: true, fallbackUsed: false,
+            draftTokens: 1, draftTokensAccepted: 0 } },
+        },
+      },
+    });
+    expect(screen.getByTestId('mtp-runtime-memory-delta')).toHaveTextContent('Memory 128.0 MiB');
+    expect(screen.queryByTestId('generation-runtime-generation-speed')).toBeNull();
+    expect(screen.queryByTestId('mtp-runtime-native-speed')).toBeNull();
+    expect(screen.getByTestId('generation-runtime-ttft')).toHaveTextContent('First token 850 ms');
+    expect(screen.getByTestId('mtp-runtime-ttft')).toHaveTextContent('TTFT 850 ms');
+  });
+
+  it('distinguishes active MTP from a media reply that did not use it', () => {
+    reactI18nextMock.__setTranslationOverride('chat.modelControls.mtpLastNotUsed', 'No MTP in the last reply');
+    const screen = renderSheet({
+      mtpSupported: true, mtpArtifactReady: true, mtpEnabled: true, onChangeMtpEnabled: jest.fn(),
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [],
+        speculativeDecoding: {
+          configured: true, enabled: true, active: true, mode: 'draft_model', maxDraftTokens: 3,
+          lastCompletion: { tokensEvaluated: 50, tokensPredicted: 12, mtp: {
+            requested: true, attempted: false, fallbackUsed: false, draftTokens: 0, draftTokensAccepted: 0,
+          } },
+        },
+      },
+    });
+    expect(screen.getByTestId('mtp-runtime-status')).toHaveTextContent('Status: Active');
+    expect(screen.getByTestId('mtp-runtime-draft-counters')).toHaveTextContent('No MTP in the last reply');
   });
 
   it('renders native MTP counters, throughput, TTFT, and measured memory delta', () => {
@@ -243,6 +490,37 @@ describe('ModelParametersSheet', () => {
     expect(screen.getByTestId('mtp-runtime-native-speed')).toHaveTextContent('Native 6.50 tok/s');
     expect(screen.getByTestId('mtp-runtime-ttft')).toHaveTextContent('TTFT 910 ms');
     expect(screen.getByTestId('mtp-runtime-memory-delta')).toHaveTextContent('Memory 64.0 MiB');
+  });
+
+  it('displays localized numbers for model settings, throughput and MTP memory', () => {
+    setRussianUnitsForTest();
+    for (const key of ['mtpMemoryDelta', 'mtpDraftSize', 'mtpNativeSpeed'] as const) {
+      reactI18nextMock.__setTranslationOverride(`chat.modelControls.${key}`, russian.chat.modelControls[key], 'ru');
+    }
+    reactI18nextMock.__setTranslationOverride('generationDiagnostics.promptSpeed', russian.generationDiagnostics.promptSpeed, 'ru');
+    const screen = renderSheet({
+      mtpSupported: true, mtpArtifactReady: true, mtpEnabled: true, onChangeMtpEnabled: jest.fn(),
+      engineDiagnostics: { backendMode: 'cpu', backendDevices: [],
+        generation: {
+          outputMode: 'text', templateSource: 'custom', formatter: 'jinja', nProbs: 0,
+          prefill: false, hasPrefillText: false,
+          timings: { tokensEvaluated: 33, tokensPredicted: 40, promptPerSecond: 21.5, predictedPerSecond: 6.5, timeToFirstTokenMs: 123 },
+        },
+        speculativeDecoding: {
+          configured: true, enabled: true, active: true, mode: 'draft_model', maxDraftTokens: 3,
+          draftModelBytes: 8 * 1024 * 1024, memory: { modelInitPssDeltaBytes: 64.5 * 1024 * 1024 },
+          lastCompletion: {
+            tokensPredicted: 40, tokensEvaluated: 33, predictedPerSecond: 6.5, timeToFirstTokenMs: 123,
+            mtp: { requested: true, attempted: true, fallbackUsed: false, draftTokens: 10, draftTokensAccepted: 6, acceptanceRate: 0.6 },
+          },
+        },
+      },
+    });
+    expect(screen.getByText('0,7')).toBeTruthy();
+    expect(screen.getByTestId('generation-runtime-prompt-speed')).toHaveTextContent('Обработка запроса — 21,50 ток/с');
+    expect(screen.getByTestId('mtp-runtime-native-speed')).toHaveTextContent('Нативная скорость генерации: 6,50 ток/с');
+    expect(screen.getByTestId('mtp-runtime-memory-delta')).toHaveTextContent('Изменение ОЗУ при запуске модели — 64,5 МиБ');
+    expect(screen.getByText(/8,0 МиБ/)).toBeTruthy();
   });
 
   it('reports a memory fallback instead of claiming MTP is active', () => {
@@ -370,6 +648,14 @@ describe('ModelParametersSheet', () => {
     expect(screen.getByText('GPU 3')).toBeTruthy();
     expect(screen.queryByText('8192 tok')).toBeNull();
     expect(screen.queryByText('GPU 20')).toBeNull();
+  });
+
+  it('uses the same localized token unit for output and loaded context limits', () => {
+    setRussianUnitsForTest();
+    const screen = renderSheet({ loadedContextSize: 2048, loadedGpuLayers: 3, showApplyReload: false });
+
+    expect(screen.getByText('512 ток.')).toBeTruthy();
+    expect(screen.getByText('2048 ток.')).toBeTruthy();
   });
 
   it('bounds the scroll area so load controls and the apply footer remain reachable', () => {
@@ -597,6 +883,7 @@ describe('ModelParametersSheet', () => {
   });
 
   it('shows cancelled autotune results and runs autotune when requested', () => {
+    setRussianUnitsForTest();
     const onRunAutotune = jest.fn();
     const screen = renderSheet({
       canRunAutotune: true,
@@ -621,6 +908,7 @@ describe('ModelParametersSheet', () => {
 
     expect(screen.getByText('chat.modelControls.backendBenchmarkCancelledNote')).toBeTruthy();
     expect(screen.getByText('chat.modelControls.backendBenchmarkResultsTitle')).toBeTruthy();
+    expect(screen.getByText(/25 ток\/с.*123 мс.*456 мс/)).toBeTruthy();
     expect(screen.getByTestId('backend-benchmark-run-button').props.hitSlop)
       .toMatchObject({ top: 4, right: 4, bottom: 4, left: 4 });
 
@@ -629,7 +917,14 @@ describe('ModelParametersSheet', () => {
     expect(onRunAutotune).toHaveBeenCalledTimes(1);
   });
 
-  it('does not render legacy raw autotune diagnostics', () => {
+  it.each([
+    ['ru', russian, 'Не удалось запустить', 'Устройств — 2'],
+    ['en', english, 'Failed', 'Devices — 2'],
+  ] as const)('localizes autotune results in %s without rendering raw diagnostics', (language, locale, failed, devices) => {
+    reactI18nextMock.__setMockLanguage(language);
+    for (const key of ['benchmarkFailed', 'runtimeBackendDevices'] as const) {
+      reactI18nextMock.__setTranslationOverride(`chat.modelControls.${key}`, locale.chat.modelControls[key], language);
+    }
     const sentinel = 'hf_PRIVATE_LEGACY_AUTOTUNE_SENTINEL';
     const screen = renderSheet({
       autotuneResult: {
@@ -651,8 +946,8 @@ describe('ModelParametersSheet', () => {
 
     const serializedTree = JSON.stringify(screen.toJSON());
     expect(serializedTree).not.toContain(sentinel);
-    expect(screen.getByText(/Failed/)).toBeTruthy();
-    expect(screen.getByText(/devices: 2/)).toBeTruthy();
+    expect(screen.getByText(new RegExp(failed))).toBeTruthy();
+    expect(screen.getByText(devices)).toBeTruthy();
   });
 
   it('shows running autotune progress and allows cancelling', () => {

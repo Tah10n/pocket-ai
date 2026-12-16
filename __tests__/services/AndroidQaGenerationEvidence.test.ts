@@ -6,6 +6,7 @@ import {
   buildAndroidQaPreparedGenerationEvidence,
   getAndroidQaGenerationEvidenceSnapshot,
   isAndroidQaGenerationGateArmed,
+  isAndroidQaUiControlsVisible,
   recordAndroidQaPreparedGenerationEvidence,
   releaseAndroidQaGenerationGate,
   resetAndroidQaGenerationEvidenceForTests,
@@ -18,6 +19,21 @@ import type { LlmChatMessage } from '../../src/types/chat';
 describe('AndroidQaGenerationEvidence', () => {
   beforeEach(() => {
     resetAndroidQaGenerationEvidenceForTests();
+  });
+
+  it('hides manual QA controls without disabling generation evidence or gates', () => {
+    const previous = process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS;
+    try {
+      process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS = '0';
+      expect(isAndroidQaUiControlsVisible()).toBe(false);
+      expect(getAndroidQaGenerationEvidenceSnapshot().enabled).toBe(true);
+      expect(armAndroidQaGenerationGate('before-first-output')).toBe(true);
+      process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS = '1';
+      expect(isAndroidQaUiControlsVisible()).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS;
+      else process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS = previous;
+    }
   });
 
   it('holds the first native output until the matching operation is released', async () => {
@@ -198,18 +214,26 @@ describe('AndroidQaGenerationEvidence', () => {
     expect(getAndroidQaGenerationEvidenceSnapshot().preparedGeneration).toBeNull();
   });
 
-  it('reduces streaming motion only for an explicit Android QA evidence bundle', () => {
+  it('keeps normal streaming motion for manual QA and freezes it for automated controls only', () => {
     const originalAndroidQa = process.env.EXPO_PUBLIC_ANDROID_QA;
+    const originalControls = process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS;
     try {
+      delete process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS;
       delete process.env.EXPO_PUBLIC_ANDROID_QA;
       expect(shouldReduceAndroidQaStreamingMotion()).toBe(false);
 
       process.env.EXPO_PUBLIC_ANDROID_QA = '1';
       expect(shouldReduceAndroidQaStreamingMotion()).toBe(true);
+      process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS = '0';
+      expect(shouldReduceAndroidQaStreamingMotion()).toBe(false);
+      process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS = '1';
+      expect(shouldReduceAndroidQaStreamingMotion()).toBe(true);
 
       process.env.EXPO_PUBLIC_ANDROID_QA = '0';
       expect(shouldReduceAndroidQaStreamingMotion()).toBe(false);
     } finally {
+      if (originalControls === undefined) delete process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS;
+      else process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS = originalControls;
       if (originalAndroidQa === undefined) {
         delete process.env.EXPO_PUBLIC_ANDROID_QA;
       } else {

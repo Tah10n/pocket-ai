@@ -6,6 +6,11 @@ provenance-aware APK path used by high-assurance device QA.
 For general development setup, see the main [README](../README.md). For the complete
 release flow, see the [Release Checklist](./release-checklist.md).
 
+The eSpeak-enabled application uses the direct Android GPL-compatible distribution route.
+Preserve the exact source commit and notices described in [DISTRIBUTION.md](../DISTRIBUTION.md).
+The local phonemizer module builds its pinned source archive offline through SDK CMake and
+verifies its complete bundled data manifest; `npm run phonemizer:verify` checks those inputs.
+
 ## Prerequisites
 
 - Install dependencies from the committed lockfile with `npm ci`.
@@ -14,6 +19,50 @@ release flow, see the [Release Checklist](./release-checklist.md).
   `sdk.dir=...`.
 - Install Rust through `rustup`. The document module pins Rust 1.97.1, Android NDK
   27.1.12297006, Android API 24, and `cargo-ndk` 4.1.2.
+
+The app pins **llama.rn 0.13.0**. Rebuild the native binary after changing
+the runtime, its source patches or a local native module. Expo updates are
+disabled. The package installer downloads the matching Android and iOS
+artifacts and checks the archive SHA-256. If lifecycle scripts were disabled,
+run the installer and the application's full postinstall before building.
+
+```bash
+node node_modules/llama.rn/install/download-native-artifacts.js
+npm run postinstall
+npm run verify:native-config
+```
+
+The verifier checks the manifest, lockfile, installed package, artifact
+receipts and required files. It also checks the [llama.rn source patch](../patches/llama-rn-0.13.0.js),
+the audio and phonemizer patches and the [speech files](../patches/verify-llama-voices.js).
+A stale voice asset or a source hash mismatch calls for a clean dependency install.
+Regenerate the Android project after changing the runtime pin.
+
+The [Expo plugin](../plugins/withLlamaSourceBuild.js) sets
+`rnllamaBuildFromSource=true`. Gradle builds the corrected core, including
+the vendored llama.cpp and codec.cpp sources. The wrapper rejects overrides.
+Keep the native build provenance and verify the packaged binary on a device.
+Download receipts and JavaScript `BuildInfo` alone cannot establish which
+native code ran.
+
+ARM64/universal wrappers also prepare a hash-pinned Hexagon **host** SDK subset to
+preserve the existing NPU backend during source compilation. The first setup downloads
+[SDK archive v6.4.0.2](https://github.com/snapdragon-toolchain/hexagon-sdk/releases/tag/v6.4.0.2)
+(706,737,852 bytes), verifies SHA-256, extracts only 60 required files (678,879 bytes),
+and deletes the archive. The subset lives under
+`node_modules/.cache/pocket-ai-android/hexagon-sdk/6.4.0.2`; it contains headers and the
+Android ARM64 FastRPC link stub, not a DSP compiler. Proprietary Qualcomm notices are
+retained; the SDK is not project source and is not covered by the app's license.
+The [manifest](../scripts/llama-hexagon-sdk-manifest.json) records archive and file hashes.
+An existing `HEXAGON_SDK_ROOT`/`HEXAGON_TOOLS_ROOT` is accepted only after matching these
+files. Python 3 is required for safe archive extraction and OpenCL kernel preparation.
+
+CPU emulator CI explicitly sets `ANDROID_SMOKE_TARGET_ABI=x86_64` and skips SDK setup.
+The generated Gradle guard rejects missing/drifted SDK inputs and ARM64 backend narrowing.
+EAS uses the same helper through `eas-build-post-install` and exports verified roots
+with the documented [EAS set-env command](https://docs.expo.dev/eas/environment-variables/usage/#dynamically-setting-environment-variables-during-the-job-execution).
+No cloud build is needed to run the local CPU acceptance pack. SDK source compilation
+and NPU behavior on a supported device are separate verification requirements.
 
 Prepare and verify the document toolchain once:
 
@@ -196,24 +245,66 @@ pair and does not reserve the next upload code.
 
 ## Current-head release APK QA
 
-The branch-regeneration pack is the strongest current-head Android check:
+To check the keyboard layout, load a small chat model in the isolated app
+and enable a docked software keyboard on the primary display. Start with
+the keyboard closed. Use the same QA instance and ABI as the installed APK.
+
+```bash
+npm run android:scenarios -- --scenario chat-keyboard --isolated-qa-install --apk-variant release --serial <device-serial> --fail-on-skip
+```
+
+This opt-in check focuses the chat and Read aloud editors without typing,
+sending a message or generating speech. It compares the input and action
+bounds with the keyboard reported by Android, checks that Back dismisses
+the keyboard before closing the sheet, and records the gap to each field
+and its action separately. The chat field must be within 24 dp of the IME.
+Read aloud allows 144 dp for padding, validation and the action. While typing, the character counter sits above the editor.
+A floating or hardware-only keyboard cannot establish the docked spacing.
+
+To check a form below the fold, start the isolated app with the keyboard closed.
+Use a live catalog with an ordinary chat model first and no active companion
+download for that model. The scenario clears catalog filters in the QA instance,
+opens a model's file controls and positions the SHA-256 field low enough for the keyboard
+to cover its original location. It verifies that focus moves the whole field
+above the keyboard, then checks Back. It does not enter text or start a download.
+
+```bash
+npm run android:scenarios -- --scenario model-files-keyboard --isolated-qa-install --apk-variant release --serial <device-serial> --fail-on-skip
+```
+
+Use the branch-regeneration pack to check conversation history replacement.
 
 ```bash
 npm run android:scenarios:branch-regeneration -- --serial <device-serial> --fail-on-skip
 ```
 
-For document routing, parsing, session reuse, cleanup, or `PocketAnydoc` changes, run the
-purpose-built all-format release pack as well:
+For document routing, parsing, parser session reuse, cleanup or `PocketAnydoc`
+changes, also run the all-format release pack.
 
 ```bash
 npm run android:scenarios:documents -- --serial <device-serial>
 ```
 
 It applies the same fail-closed build/install provenance policy and additionally proves every
-supported document extension plus one-prepare/two-selection session reuse. Use
-`--isolated-qa-install` when the installed production package or its data must be preserved;
-see [Document QA and Benchmarks](./document-qa-benchmarks.md) for exact preconditions and
-cleanup rules.
+supported document extension plus two selections from one prepared document.
+This is independent of [live chat prompt reuse](parallel-requests.md#live-prompt-reuse).
+Use `--isolated-qa-install` to preserve the production package and its data.
+See [Document QA and Benchmarks](./document-qa-benchmarks.md) for preconditions
+and cleanup.
+
+For a runtime change, record the Stage 3 continuation and cross-chat checks
+separately. Video import and speech also need their own device checks. Verify
+a short silent MP4 with a compatible vision model and assess Russian Chatterbox
+output independently of file installation and player activity. Earlier
+acceptance reports cover only the binaries and fixtures named in them.
+
+For a separate named QA instance, use `--isolated-qa-install --qa-instance stage7`
+and set `POCKET_AI_ANDROID_QA_INSTANCE=stage7` for the build environment. The default
+remains `<base>.qa`; the named instance uses exactly `<base>.stage7.qa`. Instance names
+must be one lowercase alphanumeric segment starting with a letter, 1–32 characters.
+Named instances require the exact selected package, nonshipping mode, and
+`EXPO_PUBLIC_ANDROID_QA=1`. Existing private-file access guards still require local
+debug-fallback release signing and reject upload signing and shipping builds.
 
 The branch-regeneration pack is intentionally local-only and is not dispatched by GitHub
 Actions. Use `--emulator` instead of `--serial` for an emulator. Do not add `--skip-build`

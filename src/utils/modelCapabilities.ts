@@ -16,6 +16,7 @@ import {
 } from './huggingFaceUrls';
 import { UNKNOWN_MODEL_GPU_LAYERS_CEILING } from './modelLimits';
 import { inputCapabilityEvidenceSupportsModality } from './modelInputCapabilities';
+import { resolveModelReasoningCapability } from './modelReasoningCapabilities';
 import {
   buildLegacyProjectorArtifactId,
   buildProjectorArtifactId,
@@ -1193,30 +1194,40 @@ export function getModelVisionCapabilityStatusLabelKey(
     : 'models.vision.projectorMissing';
 }
 
+const visionBadge = { labelKey: 'models.vision.badge', tone: 'info', iconName: 'visibility' } as const;
+const audioBadge = { labelKey: 'models.audio.badge', tone: 'info', iconName: 'graphic-eq' } as const;
+const reasoningBadge = { labelKey: 'models.reasoning.badge', tone: 'accent', iconName: 'psychology' } as const;
+
 export function getModelVisionCapabilityBadgePresentation(
   model: ModelVisionCapabilityInput,
 ): ModelVisionCapabilityBadgePresentation | null {
-  if (!resolveEffectiveActiveVariantNativeSupport(model).vision) {
-    return null;
-  }
-
-  return {
-    labelKey: 'models.vision.badge',
-    tone: 'info',
-    iconName: 'visibility',
-  };
+  return resolveEffectiveActiveVariantNativeSupport(model).vision ? { ...visionBadge } : null;
 }
 
 export function getModelAudioCapabilityBadgePresentation(
   model: ModelNativeCapabilityInput,
 ): ModelAudioCapabilityBadgePresentation | null {
-  if (!resolveEffectiveActiveVariantNativeSupport(model).audio) {
-    return null;
-  }
+  return resolveEffectiveActiveVariantNativeSupport(model).audio ? { ...audioBadge } : null;
+}
 
-  return {
-    labelKey: 'models.audio.badge',
-    tone: 'info',
-    iconName: 'graphic-eq',
-  };
+type ModelCapabilityBadge = (typeof visionBadge | typeof audioBadge | typeof reasoningBadge)
+  & { accessibilityKey: string };
+
+export function getModelCapabilityBadges(
+  model: ModelMetadata,
+  canChat: boolean,
+  variantFileName?: string,
+): ModelCapabilityBadge[] {
+  const { vision, audio } = resolveEffectiveActiveVariantNativeSupport(model);
+  const badges: ModelCapabilityBadge[] = [];
+  if (vision) {
+    badges.push({ ...visionBadge, accessibilityKey: canChat ? 'models.vision.capabilityLabel' : visionBadge.labelKey });
+  }
+  if (audio) {
+    badges.push({ ...audioBadge, accessibilityKey: canChat ? 'models.audio.capabilityLabel' : audioBadge.labelKey });
+  }
+  if (canChat && resolveModelReasoningCapability(model, variantFileName).supportsReasoning) {
+    badges.push({ ...reasoningBadge, accessibilityKey: 'models.reasoning.capabilityLabel' });
+  }
+  return badges;
 }

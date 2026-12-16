@@ -3,6 +3,7 @@ import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import * as DocumentPicker from 'expo-document-picker';
 import type { ChatMediaAttachmentDraft } from '@/types/attachments';
+import type { PreparedAudio } from '@/services/AudioPreparationService';
 import {
   MAX_CHAT_ATTACHMENTS_BY_KIND,
   getSendableDraftMediaAttachments,
@@ -17,19 +18,25 @@ import {
 
 export type UseChatMediaAttachmentsOptions = {
   audioEnabled: boolean;
+  videoEnabled?: boolean;
   audioDisabledReason?: string;
   ownerKey?: string | null;
+  onAudioCleanupFailure?: () => void;
 };
 
 export type ConsumeChatMediaDraftsForSendOptions = {
   includeAudio?: boolean;
+  includeVideo?: boolean;
 };
 
 export type UseChatMediaAttachmentsResult = {
   drafts: ChatMediaAttachmentDraft[];
   isPickingAudio: boolean;
+  isPickingVideo: boolean;
   remainingAudioSlots: number;
   attachAudio: () => Promise<void>;
+  attachVideo: () => Promise<void>;
+  attachRecordedAudio: (prepared: PreparedAudio, options?: { assertCurrent?: () => void }) => Promise<void>;
   removeDraft: (draftOrId: ChatMediaAttachmentDraft | string, index?: number) => void;
   clearDrafts: () => void;
   clearFailedDrafts: () => void;
@@ -45,6 +52,24 @@ const AUDIO_PICKER_MIME_TYPES = [
   'audio/wave',
   'audio/x-wav',
 ];
+
+function videoImportAlertKey(error: unknown): string {
+  if (isChatMediaAttachmentTooLargeError(error)) return 'chat.attachments.videoTooLarge';
+  if (isChatMediaAttachmentUnsupportedTypeError(error)) return 'chat.attachments.videoFormat';
+  // Never show the provider's message, path or URI.
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  switch (code) {
+    case 'ERR_VIDEO_DURATION': return 'chat.attachments.videoTooLong';
+    case 'ERR_VIDEO_SIZE': return 'chat.attachments.videoTooLarge';
+    case 'ERR_VIDEO_RESOLUTION': return 'chat.attachments.videoResolution';
+    case 'ERR_VIDEO_RATE': return 'chat.attachments.videoFrameRate';
+    case 'ERR_VIDEO_FORMAT': return 'chat.attachments.videoFormat';
+    case 'ERR_VIDEO_BUSY': return 'chat.attachments.videoBusy';
+    case 'ERR_VIDEO_MEMORY': return 'common.errors.videoDecoderMemoryInsufficient';
+    case 'cleanup_failed': return 'chat.attachments.videoCleanupFailed';
+    default: return 'chat.attachments.videoImportFailed';
+  }
+}
 
 function getDraftKey(draft: ChatMediaAttachmentDraft): string {
   return draft.id ?? draft.localUri ?? draft.pickerUri;
@@ -80,15 +105,15 @@ function shouldConsumeMediaDraftForSend(
   draft: ChatMediaAttachmentDraft,
   options: ConsumeChatMediaDraftsForSendOptions | undefined,
 ): boolean {
-  const includeAudio = options?.includeAudio ?? true;
-
-  return draft.kind === 'audio' && includeAudio;
+  return draft.kind === 'video' ? options?.includeVideo ?? true : options?.includeAudio ?? true;
 }
 
 export function useChatMediaAttachments({
   audioEnabled,
+  videoEnabled = false,
   audioDisabledReason,
   ownerKey = null,
+  onAudioCleanupFailure,
 }: UseChatMediaAttachmentsOptions): UseChatMediaAttachmentsResult {
   const { t } = useTranslation();
   const normalizedOwnerKey = ownerKey ?? 'default';
@@ -97,6 +122,9 @@ export function useChatMediaAttachments({
     ownerKey: string;
   }>(() => ({ drafts: [], ownerKey: normalizedOwnerKey }));
   const [isPickingAudio, setIsPickingAudio] = useState(false);
+  const [isPickingVideo, setIsPickingVideo] = useState(false);
+  const videoEnabledRef = useRef(videoEnabled);
+  videoEnabledRef.current = videoEnabled;
   const emptyDrafts = useMemo<ChatMediaAttachmentDraft[]>(() => [], []);
   const drafts = draftState.ownerKey === normalizedOwnerKey ? draftState.drafts : emptyDrafts;
   const draftsRef = useRef<ChatMediaAttachmentDraft[]>(drafts);
@@ -105,8 +133,10 @@ export function useChatMediaAttachments({
   const pickingLockRef = useRef(false);
   const ownerKeyRef = useRef(normalizedOwnerKey);
   const ownerGenerationRef = useRef(0);
+  const audioCleanupFailed = useRef(false);
   const audioCount = drafts.filter((draft) => draft.kind === 'audio').length;
-  const remainingAudioSlots = Math.max(0, MAX_CHAT_ATTACHMENTS_BY_KIND.audio - audioCount);
+  const remainingAudioSlots = drafts.some((draft) => draft.kind === 'video')
+    ? 0 : Math.max(0, MAX_CHAT_ATTACHMENTS_BY_KIND.audio - audioCount);
 
   if (ownerKeyRef.current !== normalizedOwnerKey) {
     ownerKeyRef.current = normalizedOwnerKey;
@@ -156,8 +186,54 @@ export function useChatMediaAttachments({
     });
   }, []);
 
+  const attachVideo = useCallback(async () => {
+    if (!mountedRef.current || pickingLockRef.current || !videoEnabledRef.current) return;
+    if (draftsRef.current.length) {
+      showAttachmentAlert('chat.attachments.attachVideo', 'chat.attachments.videoSeparate');
+      return;
+    }
+    const owner = ownerKeyRef.current;
+    const generation = ownerGenerationRef.current;
+    const isCurrent = () => mountedRef.current && videoEnabledRef.current
+      && owner === ownerKeyRef.current && generation === ownerGenerationRef.current
+      && !draftsRef.current.length;
+    pickingLockRef.current = true;
+    setIsPickingVideo(true);
+    try {
+      // Let the bounded native reader open the provider. Avoid a second, unlimited cache copy.
+      const result = await DocumentPicker.getDocumentAsync({
+        type: 'video/mp4', multiple: false, copyToCacheDirectory: false, base64: false,
+      });
+      if (!isCurrent() || result.canceled || !result.assets?.[0]) return;
+      const draft = await chatAttachmentStorageService.copyVideoAssetToDraft(result.assets[0], {
+        assertCurrent: () => { if (!isCurrent()) throw new Error('Video picker owner changed.'); },
+      });
+      if (!isCurrent()) {
+        await chatAttachmentStorageService.discardMediaDraft(draft);
+        return;
+      }
+      appendDrafts([draft]);
+    } catch (error) {
+      if (isCurrent()) {
+        showAttachmentAlert('chat.attachments.attachVideo', videoImportAlertKey(error));
+      }
+    } finally {
+      pickingLockRef.current = false;
+      if (mountedRef.current) setIsPickingVideo(false);
+    }
+  }, [appendDrafts, showAttachmentAlert]);
+
   const attachAudio = useCallback(async () => {
     if (!mountedRef.current || pickingLockRef.current) {
+      return;
+    }
+
+    if (draftsRef.current.some((draft) => draft.kind === 'video')) {
+      showAttachmentAlert('chat.attachments.attachAudio', 'chat.attachments.videoSeparate');
+      return;
+    }
+    if (audioCleanupFailed.current) {
+      showAttachmentAlert('chat.attachments.attachAudio', 'audioRecording.errors.cleanup_failed');
       return;
     }
 
@@ -197,8 +273,16 @@ export function useChatMediaAttachments({
       const asset = result.assets[0];
       let nextDraft: ChatMediaAttachmentDraft;
       try {
-        nextDraft = await chatAttachmentStorageService.copyAudioAssetToDraft(asset);
+        nextDraft = await chatAttachmentStorageService.copyAudioAssetToDraft(asset, {
+          assertCurrent: () => { if (!isCurrentFlow()) throw new Error('Audio picker owner changed.'); },
+        });
       } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'cleanup_failed') {
+          audioCleanupFailed.current = true;
+          onAudioCleanupFailure?.();
+          if (isCurrentFlow()) showAttachmentAlert('chat.attachments.attachAudio', 'audioRecording.errors.cleanup_failed');
+          return;
+        }
         const reason = isChatMediaAttachmentTooLargeError(error)
           ? 'too_large'
           : isChatMediaAttachmentUnsupportedTypeError(error)
@@ -240,7 +324,35 @@ export function useChatMediaAttachments({
         setIsPickingAudio(false);
       }
     }
-  }, [appendDrafts, audioDisabledReason, audioEnabled, showAttachmentAlert]);
+  }, [appendDrafts, audioDisabledReason, audioEnabled, onAudioCleanupFailure, showAttachmentAlert]);
+
+  const attachRecordedAudio = useCallback(async (prepared: PreparedAudio, options: { assertCurrent?: () => void } = {}): Promise<void> => {
+    options.assertCurrent?.();
+    if (!mountedRef.current || pickingLockRef.current || audioCleanupFailed.current || !audioEnabled
+      || !validateChatMediaAttachmentLimit('audio', draftsRef.current.length, 1).ok) {
+      throw new Error('Recorded audio cannot be attached to the current chat.');
+    }
+    const owner = ownerKeyRef.current;
+    const generation = ownerGenerationRef.current;
+    pickingLockRef.current = true;
+    setIsPickingAudio(true);
+    try {
+      const draft = await chatAttachmentStorageService.copyPreparedAudioToDraft(prepared, 'microphone');
+      try {
+        options.assertCurrent?.();
+        if (!mountedRef.current || ownerKeyRef.current !== owner || ownerGenerationRef.current !== generation) {
+          throw new Error('Recorded audio owner changed.');
+        }
+      } catch (failure) {
+        await chatAttachmentStorageService.discardMediaDraft(draft);
+        throw failure;
+      }
+      appendDrafts([draft]);
+    } finally {
+      pickingLockRef.current = false;
+      if (mountedRef.current) setIsPickingAudio(false);
+    }
+  }, [appendDrafts, audioEnabled]);
 
   const removeDraft = useCallback((draftOrId: ChatMediaAttachmentDraft | string, index?: number) => {
     if (!mountedRef.current) {
@@ -352,12 +464,10 @@ export function useChatMediaAttachments({
       return;
     }
 
-    const nextDrafts = [...draftsRef.current, ...restoredDrafts]
-      .filter((draft, index, allDrafts) => (
-        draft.kind !== 'audio'
-        || allDrafts.slice(0, index + 1).filter((entry) => entry.kind === 'audio').length <= MAX_CHAT_ATTACHMENTS_BY_KIND.audio
-      ));
+    const nextDrafts = [...draftsRef.current, ...restoredDrafts].slice(0, 1);
     const ownedKeys = new Set(ownedDraftsRef.current.map(getDraftKey));
+    const overflow = restoredDrafts.filter((draft) => !nextDrafts.includes(draft) && !ownedKeys.has(getDraftKey(draft)));
+    if (overflow.length) discardDraftsQuietly(overflow, 'superseded media on retry');
     const restoredOwnedDrafts = restoredDrafts.filter((draft) => (
       nextDrafts.some((entry) => getDraftKey(entry) === getDraftKey(draft)) && !ownedKeys.has(getDraftKey(draft))
     ));
@@ -409,8 +519,11 @@ export function useChatMediaAttachments({
   return useMemo(() => ({
     drafts,
     isPickingAudio,
+    isPickingVideo,
     remainingAudioSlots,
     attachAudio,
+    attachVideo,
+    attachRecordedAudio,
     removeDraft,
     clearDrafts,
     clearFailedDrafts,
@@ -419,12 +532,15 @@ export function useChatMediaAttachments({
     discardDrafts,
   }), [
     attachAudio,
+    attachVideo,
+    attachRecordedAudio,
     clearDrafts,
     clearFailedDrafts,
     consumeDraftsForSend,
     discardDrafts,
     drafts,
     isPickingAudio,
+    isPickingVideo,
     remainingAudioSlots,
     removeDraft,
     restoreDraftsForRetry,

@@ -24,6 +24,7 @@ const mockOpenErrorReport = jest.fn();
 const mockOpenModelParameters = jest.fn();
 const mockCloseModelParameters = jest.fn();
 const mockGetCachedModel = jest.fn();
+const mockReestimateSelection = jest.fn((model: ModelMetadata) => model);
 const mockGetModelDetails = jest.fn();
 const mockGetModelCatalogErrorMessage = jest.fn((_: unknown) => 'catalog-error');
 const mockRegistryGetModel = jest.fn();
@@ -83,7 +84,7 @@ jest.mock('@/hooks/useErrorReportSheetController', () => ({
 }));
 
 jest.mock('@/store/downloadStore', () => ({
-  useDownloadStore: (selector: (state: { queue: Array<{ id: string }> }) => unknown) => selector({ queue: mockDownloadQueue }),
+  useDownloadStore: (selector: (state: { queue: { id: string }[] }) => unknown) => selector({ queue: mockDownloadQueue }),
 }));
 
 jest.mock('@/services/ModelCatalogService', () => ({
@@ -91,6 +92,7 @@ jest.mock('@/services/ModelCatalogService', () => ({
   getModelCatalogErrorMessage: (error: unknown) => mockGetModelCatalogErrorMessage(error),
   modelCatalogService: {
     getCachedModel: (modelId: string) => mockGetCachedModel(modelId),
+    reestimateSelection: (model: ModelMetadata) => mockReestimateSelection(model),
     getModelDetails: (modelId: string) => mockGetModelDetails(modelId),
   },
 }));
@@ -171,11 +173,11 @@ describe('useModelDetailsController', () => {
   let openUrlSpy: jest.SpiedFunction<typeof Linking.openURL>;
   let consoleErrorSpy: jest.SpiedFunction<typeof console.error>;
 
-  function renderHookHarness(initialModelId = 'org/model', initialVariantId?: string) {
+  function renderHookHarness(initialModelId = 'org/model', initialVariantId?: string, chatOnly = false) {
     let currentValue: ReturnType<typeof useModelDetailsController> | null = null;
 
     const Harness = ({ modelId, variantId }: { modelId: string; variantId?: string }) => {
-      const value = useModelDetailsController(modelId, variantId);
+      const value = useModelDetailsController(modelId, variantId, chatOnly);
 
       useEffect(() => {
         currentValue = value;
@@ -256,6 +258,70 @@ describe('useModelDetailsController', () => {
     });
 
     expect(getCurrentValue()?.displayModel?.name).toBe('Resolved Model');
+  });
+
+  it.each([true, false])('keeps the correct variant scope after a details refresh (chat only %s)', async chatOnly => {
+    const mixed = buildModel({
+      lifecycleStatus: LifecycleStatus.AVAILABLE, downloadProgress: 0,
+      resolvedFileName: 'chat.gguf', activeVariantId: 'chat.gguf',
+      variants: [
+        { variantId: 'chat.gguf', fileName: 'chat.gguf', quantizationLabel: 'Q4_K_M', size: 4_000_000_000 },
+        { variantId: 'speech.gguf', fileName: 'alternative-tts.gguf', quantizationLabel: 'Q8_0', size: 8_000_000_000 },
+      ],
+    });
+    mockGetCachedModel.mockReturnValue(mixed);
+    mockGetModelDetails.mockResolvedValue(mixed);
+    const { getCurrentValue } = renderHookHarness('org/model', 'chat.gguf', chatOnly);
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+    expect(getCurrentValue()?.displayModel?.variants).toHaveLength(chatOnly ? 1 : 2);
+    act(() => { getCurrentValue()?.handleSelectVariant('speech.gguf'); });
+    expect(getCurrentValue()?.displayModel?.resolvedFileName).toBe(chatOnly ? 'chat.gguf' : 'alternative-tts.gguf');
+  });
+
+  it.each([
+    ['pocket-ai/default-tts-outetts-1.0-q4_k_m', 'OuteAI/OuteTTS-1.0-0.6B-GGUF'],
+    ['pocket-ai/default-tts-outetts-1.0-q4_k_m-v2', 'BricksDisplay/OuteTTS-1.0-0.6B-GGUF'],
+    ['pocket-ai/neutts-nano-q4_k_m-neucodec-q8_0-v2', 'BricksDisplay/NeuTTS-Nano-GGUF'],
+    ['pocket-ai/qwen3-tts-0.6b-q4_k_m-tokenizer-q8_0-v2', 'BricksDisplay/Qwen3-TTS-12Hz-0.6B-GGUF'],
+  ])('keeps %s out of remote lookups and opens the real source page', async (id, repository) => {
+    const voice = buildModel({ id, lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'voice.gguf' });
+    mockRegistryGetModel.mockReturnValue(voice);
+    mockGetCachedModel.mockReturnValue(voice);
+    const { getCurrentValue } = renderHookHarness(id);
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+    expect(getCurrentValue()?.displayModel?.id).toBe(id);
+    expect(mockGetModelDetails).not.toHaveBeenCalled();
+    await getCurrentValue()?.handleOpenModelPage();
+    expect(openUrlSpy).toHaveBeenCalledWith('https://huggingface.co/' + repository);
+  });
+
+  it('revokes outstanding download and projector callbacks when the file changes', async () => {
+    const model = buildModel({
+      lifecycleStatus: LifecycleStatus.AVAILABLE,
+      downloadProgress: 0,
+      activeVariantId: 'first.gguf',
+      resolvedFileName: 'first.gguf',
+      variants: ['first.gguf', 'second.gguf'].map(fileName => ({
+        variantId: fileName, fileName, quantizationLabel: 'Q4_K_M', size: 4_000_000_000,
+      })),
+    });
+    mockGetCachedModel.mockReturnValue(model);
+    mockGetModelDetails.mockResolvedValue(model);
+    const { getCurrentValue } = renderHookHarness();
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+    const { startModelDownloadFlow } = jest.requireMock('../../src/utils/modelDownloadFlow');
+    act(() => getCurrentValue()?.handleDownload(model));
+    const request = startModelDownloadFlow.mock.calls[0][0];
+    act(() => getCurrentValue()?.handleSelectVariant('second.gguf'));
+    act(() => {
+      request.onResolvedModel({ ...model, name: 'Outdated' });
+      request.onProjectorChoiceRequired(model);
+    });
+    expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(false);
+    expect(getCurrentValue()?.displayModel?.activeVariantId).toBe('second.gguf');
+    expect(getCurrentValue()?.displayModel?.name).toBe(model.name);
+    expect(request.signal.aborted).toBe(true);
+    expect(startModelDownloadFlow).toHaveBeenCalledTimes(1);
   });
 
   it('preserves a user-selected variant when delayed model details resolve', async () => {
@@ -534,7 +600,7 @@ describe('useModelDetailsController', () => {
       await getCurrentValue()?.handleUnload();
     });
 
-    const buttons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls.at(-1)?.[2] as { text: string; onPress?: () => void }[];
     expect(buttons[1]?.text).toBe('models.errorReport.reportButton');
 
     act(() => {
@@ -602,7 +668,7 @@ describe('useModelDetailsController', () => {
       expect.any(Array),
     );
 
-    const buttons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ text: string; onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls.at(-1)?.[2] as { text: string; onPress?: () => void }[];
     expect(buttons[1]?.text).toBe('models.errorReport.reportButton');
 
     act(() => {
@@ -619,7 +685,132 @@ describe('useModelDetailsController', () => {
     });
   });
 
+  it('lets the user revise a projector choice before starting a download', async () => {
+    mockReestimateSelection
+      .mockImplementationOnce(model => ({ ...model, fitsInRam: false, memoryFitDecision: 'likely_oom' }))
+      .mockImplementationOnce(model => ({ ...model, fitsInRam: true, memoryFitDecision: 'fits_low_confidence' }));
+    const model = buildModel({
+      lifecycleStatus: LifecycleStatus.AVAILABLE,
+      downloadProgress: 0,
+      chatModalities: ['text', 'vision'],
+      projectorCandidates: ['mmproj-a.gguf', 'mmproj-b.gguf'].map(fileName => ({
+        id: getCanonicalProjectorId(fileName),
+        ownerModelId: 'org/model',
+        repoId: 'org/model',
+        fileName,
+        downloadUrl: `https://huggingface.co/org/model/resolve/main/${fileName}`,
+        size: fileName === 'mmproj-a.gguf' ? 512_000_000 : 256_000_000,
+        lifecycleStatus: 'available',
+        matchStatus: 'ambiguous',
+      })),
+    });
+    mockGetCachedModel.mockReturnValue(model);
+    mockGetModelDetails.mockResolvedValue(model);
+    const { getCurrentValue } = renderHookHarness();
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+
+    for (const fileName of ['mmproj-a.gguf', 'mmproj-b.gguf']) {
+      const id = getCanonicalProjectorId(fileName);
+      act(() => getCurrentValue()?.openProjectorChoice(getCurrentValue()?.displayModel ?? undefined));
+      expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(true);
+      expect(getCurrentValue()?.projectorDownloadRequested).toBe(false);
+      act(() => getCurrentValue()?.handleSelectProjector(id));
+      expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(false);
+      expect(getCurrentValue()?.displayModel?.selectedProjectorId).toBe(id);
+      expect(mockReestimateSelection).toHaveBeenLastCalledWith(expect.objectContaining({
+        selectedProjectorId: id, fitsInRam: null, memoryFitDecision: undefined,
+      }));
+      expect(getCurrentValue()?.displayModel?.memoryFitDecision).toBe(
+        fileName === 'mmproj-a.gguf' ? 'likely_oom' : 'fits_low_confidence',
+      );
+      expect(jest.requireMock('../../src/utils/modelDownloadFlow').startModelDownloadFlow).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['same', 'removed', 'failed'] as const)('keeps a compatible manual choice on a late details response (%s)', async state => {
+    const delayed = createDeferred<ModelMetadata>();
+    const model = buildModel({
+      lifecycleStatus: LifecycleStatus.AVAILABLE, downloadProgress: 0, chatModalities: ['text', 'vision'],
+      projectorCandidates: ['mmproj-a.gguf', 'mmproj-b.gguf'].map(fileName => ({
+        id: getCanonicalProjectorId(fileName), fileName, ownerModelId: 'org/model', repoId: 'org/model',
+        downloadUrl: `https://huggingface.co/org/model/resolve/main/${fileName}`,
+        size: 200_000_000, lifecycleStatus: 'available', matchStatus: 'ambiguous',
+      })),
+    });
+    mockGetCachedModel.mockReturnValue(model);
+    mockGetModelDetails.mockReturnValue(delayed.promise);
+    const { getCurrentValue } = renderHookHarness();
+    const id = getCanonicalProjectorId('mmproj-b.gguf');
+    act(() => getCurrentValue()?.openProjectorChoice());
+    act(() => getCurrentValue()?.handleSelectProjector(id));
+    expect(getCurrentValue()?.displayModel?.selectedProjectorId).toBe(id);
+    await act(async () => {
+      if (state === 'failed') delayed.reject(new Error('offline'));
+      else delayed.resolve({
+        ...model, description: 'Fresh metadata',
+        projectorCandidates: state === 'removed' ? [] : model.projectorCandidates?.map(file => ({
+          ...file, size: 900_000_000,
+        })),
+      });
+    });
+    await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+    const refreshed = getCurrentValue()?.displayModel;
+    if (state !== 'failed') expect(refreshed?.description).toBe('Fresh metadata');
+    if (state === 'same') {
+      expect(refreshed?.projectorCandidates?.find(file => file.id === id)?.size).toBe(900_000_000);
+    }
+    expect(refreshed?.selectedProjectorId).toBe(state === 'removed' ? undefined : id);
+    expect(jest.requireMock('../../src/utils/modelDownloadFlow').startModelDownloadFlow).not.toHaveBeenCalled();
+  });
+
+  it.each(['close', 'replace', 'navigate', 'unmount', 'repeat'])(
+    'discards expired projector callbacks on %s',
+    async (event) => {
+      const fileName = 'mmproj-a.gguf';
+      const id = getCanonicalProjectorId(fileName);
+      const model = buildModel({
+        lifecycleStatus: LifecycleStatus.AVAILABLE,
+        downloadProgress: 0,
+        chatModalities: ['text', 'vision'],
+        projectorCandidates: [{
+          id, fileName, ownerModelId: 'org/model', repoId: 'org/model',
+          downloadUrl: `https://huggingface.co/org/model/resolve/main/${fileName}`,
+          size: 256_000_000, lifecycleStatus: 'available', matchStatus: 'matched',
+        }],
+      });
+      const { startModelDownloadFlow } = jest.requireMock('../../src/utils/modelDownloadFlow');
+      startModelDownloadFlow.mockImplementationOnce(({ onProjectorChoiceRequired }: {
+        onProjectorChoiceRequired: (item: ModelMetadata) => void;
+      }) => onProjectorChoiceRequired(model));
+      const { getCurrentValue, rerenderWithModelId, unmount } = renderHookHarness();
+      await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+      act(() => getCurrentValue()?.handleDownload(model));
+      const previous = getCurrentValue()!;
+      expect(previous.projectorDownloadRequested).toBe(true);
+      if (event === 'navigate') {
+        rerenderWithModelId('org/other');
+        await waitFor(() => expect(getCurrentValue()?.loading).toBe(false));
+        expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(false);
+      }
+      if (event === 'unmount') unmount();
+      act(() => {
+        if (event === 'close') previous.closeProjectorChoice();
+        if (event === 'replace') previous.openProjectorChoice(model);
+        if (event === 'repeat') previous.handleSelectProjector(id);
+        previous.handleSelectProjector(id);
+      });
+      expect(startModelDownloadFlow).toHaveBeenCalledTimes(event === 'repeat' ? 2 : 1);
+      if (event === 'replace') {
+        expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(true);
+        expect(getCurrentValue()?.projectorDownloadRequested).toBe(false);
+      }
+    },
+  );
+
   it('continues a pending download after choosing a projector from the details choice sheet', async () => {
+    mockReestimateSelection.mockImplementationOnce(model => ({
+      ...model, fitsInRam: false, memoryFitDecision: 'likely_oom',
+    }));
     const selectedProjectorId = getCanonicalProjectorId('mmproj-b.gguf');
     const ambiguousVisionModel = buildModel({
       lifecycleStatus: LifecycleStatus.AVAILABLE,
@@ -668,6 +859,7 @@ describe('useModelDetailsController', () => {
     });
 
     expect(getCurrentValue()?.isProjectorChoiceVisible).toBe(true);
+    expect(getCurrentValue()?.projectorDownloadRequested).toBe(true);
     expect(startModelDownloadFlow).toHaveBeenCalledTimes(1);
 
     act(() => {
@@ -675,10 +867,13 @@ describe('useModelDetailsController', () => {
     });
 
     expect(startModelDownloadFlow).toHaveBeenCalledTimes(2);
+    expect(getCurrentValue()?.displayModel?.memoryFitDecision).toBe('likely_oom');
     expect(startModelDownloadFlow).toHaveBeenLastCalledWith(expect.objectContaining({
       model: expect.objectContaining({
         id: 'org/model',
         selectedProjectorId,
+        fitsInRam: false,
+        memoryFitDecision: 'likely_oom',
         projectorCandidates: expect.arrayContaining([
           expect.objectContaining({
             id: selectedProjectorId,
@@ -1464,7 +1659,7 @@ describe('useModelDetailsController', () => {
       getCurrentValue()?.handleDelete();
     });
 
-    const confirmButtons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ onPress?: () => Promise<void> | void }>;
+    const confirmButtons = alertSpy.mock.calls.at(-1)?.[2] as { onPress?: () => Promise<void> | void }[];
 
     await act(async () => {
       await confirmButtons[1]?.onPress?.();
@@ -1496,7 +1691,7 @@ describe('useModelDetailsController', () => {
       getCurrentValue()?.handleDelete();
     });
 
-    const confirmButtons = alertSpy.mock.calls.at(-1)?.[2] as Array<{ onPress?: () => Promise<void> | void }>;
+    const confirmButtons = alertSpy.mock.calls.at(-1)?.[2] as { onPress?: () => Promise<void> | void }[];
     alertSpy.mockClear();
 
     await act(async () => {

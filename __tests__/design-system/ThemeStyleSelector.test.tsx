@@ -122,6 +122,8 @@ describe('ThemeStyleSelector', () => {
 
     fireEvent.press(screen.getByTestId('settings-theme-style-control'));
     expect(screen.getByTestId('settings-theme-style-theme-2').props.accessibilityState).toEqual({ selected: true });
+    expect(screen.getByTestId('settings-theme-style-theme-2').props.accessibilityHint)
+      .toContain('themes.theme-2-description');
 
     fireEvent.press(screen.getByTestId('settings-theme-style-theme-5'));
 

@@ -1,3 +1,4 @@
+/* global __dirname */
 const fs = require('fs');
 const path = require('path');
 const { withDangerousMod, withMainApplication } = require('expo/config-plugins');
@@ -357,7 +358,7 @@ import com.facebook.react.uimanager.ViewManager
 
 class ${SYSTEM_METRICS_PACKAGE_CLASS} : ReactPackage {
   override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> =
-    listOf(${SYSTEM_METRICS_MODULE_NAME}Module(reactContext))
+    listOf(${SYSTEM_METRICS_MODULE_NAME}Module(reactContext), PocketKeyboardInsets(reactContext))
 
   override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =
     emptyList()
@@ -365,9 +366,15 @@ class ${SYSTEM_METRICS_PACKAGE_CLASS} : ReactPackage {
 `;
 }
 
+function createKeyboardInsetsSource(packageName) {
+  return fs.readFileSync(path.join(__dirname, 'android', 'PocketKeyboardInsets.kt'), 'utf8')
+    .replace('package __PACKAGE__', `package ${packageName}`);
+}
+
 function writeAndroidSystemMetricsFiles(projectRoot, packageName) {
   const packageDirectory = getPackageDirectory(projectRoot, packageName);
   fs.mkdirSync(packageDirectory, { recursive: true });
+  fs.writeFileSync(path.join(packageDirectory, 'PocketKeyboardInsets.kt'), createKeyboardInsetsSource(packageName));
 
   fs.writeFileSync(
     path.join(packageDirectory, `${SYSTEM_METRICS_MODULE_NAME}Module.kt`),
@@ -425,6 +432,7 @@ function withAndroidSystemMetrics(config) {
 }
 
 withAndroidSystemMetrics._internal = {
+  createKeyboardInsetsSource,
   createSystemMetricsModuleSource,
   createSystemMetricsPackageSource,
 };

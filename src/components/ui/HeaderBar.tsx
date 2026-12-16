@@ -1,15 +1,38 @@
 import React from 'react';
+import { useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Box } from '@/components/ui/box';
+import { Text } from './text';
 import { MaterialSymbols } from './MaterialSymbols';
 import {
   HeaderActionPlaceholder,
   HeaderBackButton,
   HeaderTitleBlock,
+  ScreenActionPill,
   ScreenHeaderShell,
   ScreenIconTile,
 } from './ScreenShell';
 import { screenChromeTokens } from '../../utils/themeTokens';
+
+interface HeaderCreateActionProps {
+  label: string;
+  icon: 'add' | 'edit-square';
+  onPress: () => void;
+  testID: string;
+  disabled?: boolean;
+}
+
+export function HeaderCreateAction({ label, icon, ...props }: HeaderCreateActionProps) {
+  const { width, fontScale } = useWindowDimensions();
+  // Reserve room for the two-line title as system text gets larger.
+  const showLabel = width >= 380 * Math.max(1, fontScale);
+  return (
+    <ScreenActionPill {...props} accessibilityLabel={label} tone="primary" size="lg" className="shrink-0">
+      <MaterialSymbols name={icon} size={showLabel ? 'sm' : 'lg'} colorRole="onAccent" />
+      {showLabel ? <Text colorRole="onAccent" className="text-sm font-semibold">{label}</Text> : null}
+    </ScreenActionPill>
+  );
+}
 
 interface HeaderBarProps {
   title: string;

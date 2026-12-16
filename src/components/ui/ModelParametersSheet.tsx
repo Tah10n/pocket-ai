@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Modal, StyleSheet, useWindowDimensions } from 'react-native';
+import { StyleSheet, useWindowDimensions, type ScrollView as NativeScrollView } from 'react-native';
+import { KeyboardAwareModal, useKeyboardViewportMode } from './ModalKeyboardBoundary';
 import Slider from '@react-native-community/slider';
+import { formatDisplayDecimal, formatMebibytes, getDisplayGenerationSpeed, getDraftAcceptancePercent } from '@/utils/displayNumbers';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Box } from '@/components/ui/box';
@@ -20,6 +22,9 @@ import {
   ScreenStack,
 } from '@/components/ui/ScreenShell';
 import { Text } from '@/components/ui/text';
+import { AdvancedGenerationControls } from './AdvancedGenerationControls';
+import { AdvancedLoadControls } from './AdvancedLoadControls';
+import { GenerationRuntimeDiagnostics } from './GenerationRuntimeDiagnostics';
 import type { EngineDiagnostics } from '@/types/models';
 import type { AndroidBlurTargetRef } from '@/utils/androidBlur';
 import { getNativeSafeAreaInset } from '@/utils/safeArea';
@@ -91,6 +96,13 @@ interface ModelParametersSheetProps {
   onResetLoadField: (field: ModelLoadProfileField) => void;
   onReset: () => void;
   onApplyReload: () => void;
+  onPrefill?: () => void;
+  onInspectTokens?: () => void;
+  diagnosticBusy?: boolean;
+  onCancelDiagnostics?: () => void;
+  generationScopeKey?: string;
+  hasSpeculativeDraft?: boolean;
+  supportsMoe?: boolean;
 }
 
 interface SliderRowProps {
@@ -113,7 +125,7 @@ interface SliderRowProps {
 interface ParameterControlCardProps {
   label: string;
   description: string;
-  badge: React.ReactNode;
+  badge?: React.ReactNode;
   resetAction?: React.ReactNode;
   children: React.ReactNode;
   variant?: 'standalone' | 'embedded';
@@ -125,7 +137,7 @@ const accentEyebrowClassName = 'text-xs font-semibold uppercase tracking-wider';
 const cardTitleClassName = 'text-base font-semibold';
 const cardDescriptionClassName = 'text-sm leading-5';
 const modelParametersSheetFooterFallbackHeightByKind = {
-  apply: 104,
+  apply: 48,
   saveConfirmation: 88,
 } as const;
 const safeAutotuneFailureCategories = new Set([
@@ -139,13 +151,6 @@ const safeAutotuneFailureCategories = new Set([
   'out_of_memory',
 ]);
 
-function formatPublicAutotuneFailure(value: unknown): string {
-  return value === 'Cancelled' ? 'Cancelled' : 'Failed';
-}
-
-function formatPublicAutotuneFailureCategory(value: unknown): string | null {
-  return typeof value === 'string' && safeAutotuneFailureCategories.has(value) ? value : null;
-}
 const modelParametersSheetFixedHeaderFallbackHeight = 76;
 const modelParametersSheetButtonHitSlopBySize = {
   xs: { top: 6, right: 6, bottom: 6, left: 6 },
@@ -170,19 +175,11 @@ function ModelParametersSheetButton({
 
 function ModelParametersSheetStatusFooter({
   testID,
-  titleTone,
-  title,
-  description,
-  descriptionNumberOfLines,
-  action,
+  children,
   onMeasuredHeight,
 }: {
   testID: string;
-  titleTone: 'accent' | 'success';
-  title: string;
-  description: string;
-  descriptionNumberOfLines?: number;
-  action?: React.ReactNode;
+  children: React.ReactNode;
   onMeasuredHeight: (height: number) => void;
 }) {
   const { colors } = useTheme();
@@ -196,36 +193,31 @@ function ModelParametersSheetStatusFooter({
         onMeasuredHeight(Math.ceil(event.nativeEvent.layout.height));
       }}
     >
-      <ScreenCard className="mb-2 px-3 py-2" tone="accent" variant="inset" padding="none">
-        <Text colorRole={titleTone} className={accentEyebrowClassName}>
-          {title}
-        </Text>
-        <Text colorRole="secondary"
-          numberOfLines={descriptionNumberOfLines}
-          className="mt-0.5 text-xs leading-4  "
-        >
-          {description}
-        </Text>
-      </ScreenCard>
-
-      {action}
+      {children}
     </Box>
   );
 }
 
 function ResetAction({
   onPress,
+  label,
   disabled = false,
 }: {
   onPress: () => void;
+  label: string;
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
 
   return (
-    <ModelParametersSheetButton onPress={onPress} action="softPrimary" size="xs" disabled={disabled}>
-      <ButtonText>{t('common.reset')}</ButtonText>
-    </ModelParametersSheetButton>
+    <ScreenIconButton
+      iconName="restart-alt"
+      accessibilityLabel={t('chat.modelControls.resetField', { field: label })}
+      onPress={onPress}
+      size="compact"
+      tone={disabled ? 'neutral' : 'primary'}
+      disabled={disabled}
+    />
   );
 }
 
@@ -246,31 +238,27 @@ function ParameterControlCard({
       className={disabled ? 'opacity-60' : undefined}
     >
       <ScreenStack gap="default">
-        <Box className="flex-row items-start justify-between gap-3">
-          <Box className="min-w-0 flex-1">
-            <Text colorRole="primary" className={cardTitleClassName}>
+        <Box>
+          <Box className="flex-row flex-wrap items-center gap-2">
+            <Text colorRole="primary" className={joinClassNames('min-w-0 grow shrink basis-1/3', cardTitleClassName)}>
               {label}
             </Text>
-            <Text colorRole="tertiary" className={`mt-1 ${cardDescriptionClassName}`}>
-              {description}
-            </Text>
-            {helperText ? (
-              <Text colorRole="tertiary" className="mt-2 text-xs leading-5  ">
-                {helperText}
-              </Text>
+            {badge != null ? (
+              <ScreenBadge tone={disabled ? 'neutral' : 'accent'} className="px-3 py-1.5">
+                {badge}
+              </ScreenBadge>
             ) : null}
-          </Box>
-
-          <ScreenBadge tone={disabled ? 'neutral' : 'accent'} className="self-start shrink-0 px-3 py-1.5">
-            {badge}
-          </ScreenBadge>
-        </Box>
-
-        {resetAction ? (
-          <Box className="flex-row justify-end">
             {resetAction}
           </Box>
-        ) : null}
+          <Text colorRole="tertiary" className={`mt-1 ${cardDescriptionClassName}`}>
+            {description}
+          </Text>
+          {helperText ? (
+            <Text colorRole="secondary" className="mt-2 text-sm leading-5">
+              {helperText}
+            </Text>
+          ) : null}
+        </Box>
 
         {children}
       </ScreenStack>
@@ -302,7 +290,7 @@ function SliderRow({
       description={description}
       badge={valueLabel}
       resetAction={onReset ? (
-        <ResetAction onPress={onReset} disabled={disabled || isResetDisabled} />
+        <ResetAction label={label} onPress={onReset} disabled={disabled || isResetDisabled} />
       ) : undefined}
       variant={variant}
       disabled={disabled}
@@ -366,21 +354,19 @@ function SegmentedControlRow({
   disabled = false,
   helperText,
 }: SegmentedControlRowProps) {
-  const activeLabel = options.find((option) => option.key === activeKey)?.label ?? activeKey;
-
   return (
     <ParameterControlCard
       label={label}
       description={description}
-      badge={activeLabel}
       resetAction={onReset ? (
-        <ResetAction onPress={onReset} disabled={disabled || isResetDisabled} />
+        <ResetAction label={label} onPress={onReset} disabled={disabled || isResetDisabled} />
       ) : undefined}
       variant={variant}
       disabled={disabled}
       helperText={helperText}
     >
       <ScreenSegmentedControl
+        wrap
         options={options.map((option) => ({
           key: option.key,
           label: option.label,
@@ -395,15 +381,15 @@ function SegmentedControlRow({
   );
 }
 
-function formatDecimal(value: number) {
-  return value.toFixed(2).replace(/\.?0+$/, '');
+export function ModelParametersSheet(props: ModelParametersSheetProps) {
+  return (
+    <KeyboardAwareModal visible={props.visible} animationType="fade" transparent onRequestClose={props.onClose}>
+      <ModelParametersContent {...props} />
+    </KeyboardAwareModal>
+  );
 }
 
-function formatMebibytes(value: number) {
-  return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
-}
-
-export function ModelParametersSheet({
+function ModelParametersContent({
   visible,
   modelId,
   modelLabel,
@@ -453,13 +439,27 @@ export function ModelParametersSheet({
   onResetLoadField,
   onReset,
   onApplyReload,
+  onPrefill,
+  onInspectTokens,
+  diagnosticBusy,
+  onCancelDiagnostics,
+  generationScopeKey,
+  hasSpeculativeDraft,
+  supportsMoe,
 }: ModelParametersSheetProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const language = i18n?.language;
+  const formatDecimal = (value: number) => formatDisplayDecimal(value, 2, language).replace(/[.,]?0+$/, '');
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
+  const keyboardMode = useKeyboardViewportMode();
+  const editing = keyboardMode !== 'normal';
   const [seedInput, setSeedInput] = useState(() => (params.seed === null ? '' : String(params.seed)));
   const [androidGpuInfo, setAndroidGpuInfo] = useState<AndroidGpuInfoSnapshot | null>(null);
   const [fixedHeaderHeight, setFixedHeaderHeight] = useState(0);
+  const scrollRef = React.useRef<NativeScrollView>(null);
+  const loadOffset = React.useRef<number | null>(null);
+  const [section, setSection] = useState<'responses' | 'load'>('responses');
   const [fixedApplyFooterHeight, setFixedApplyFooterHeight] = useState(0);
   const [fixedSaveConfirmationFooterHeight, setFixedSaveConfirmationFooterHeight] = useState(0);
   const runtimeReportsNpuBackend = engineDiagnostics?.backendMode === 'npu';
@@ -483,7 +483,10 @@ export function ModelParametersSheet({
                 ? t('chat.modelControls.mtpStatusUnavailable')
                 : t('chat.modelControls.mtpStatusNextLoad');
   const mtpLastCompletion = mtpDiagnostics?.lastCompletion;
-  const mtpMemoryDeltaBytes = mtpDiagnostics?.memory?.modelInitPssDeltaBytes
+  const mtpSpeed = getDisplayGenerationSpeed(mtpLastCompletion);
+  const draftAcceptance = mtpLastCompletion ? getDraftAcceptancePercent(mtpLastCompletion.mtp) : undefined;
+  const mtpMemoryDeltaBytes = mtpDiagnostics?.memory?.modelInitResidentDeltaBytes
+    ?? mtpDiagnostics?.memory?.modelInitPssDeltaBytes
     ?? mtpDiagnostics?.memory?.modelInitAppDeltaBytes;
   const isReasoningEffortDisabled = !supportsReasoning;
   const reasoningHelperText = !supportsReasoning
@@ -494,6 +497,7 @@ export function ModelParametersSheet({
 
   useEffect(() => {
     if (!visible) {
+      setSection('responses');
       return;
     }
 
@@ -645,15 +649,15 @@ export function ModelParametersSheet({
       return '—';
     }
 
-    const rounded = tokensPerSec >= 10 ? tokensPerSec.toFixed(0) : tokensPerSec.toFixed(1);
-    return `${rounded} tok/s`;
+    const rounded = formatDisplayDecimal(tokensPerSec, tokensPerSec >= 10 ? 0 : 1, language);
+    return t('chat.modelControls.tokenSpeedShort', { value: rounded });
   };
   const formatAutotuneCandidateMs = (value: number | undefined) => {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
       return '—';
     }
 
-    return `${Math.round(value)} ms`;
+    return t('chat.modelControls.millisecondsShort', { value: Math.round(value) });
   };
   const formatAutotuneCandidateBackendLabel = (mode: string | undefined) => {
     if (mode === 'cpu') {
@@ -802,8 +806,23 @@ export function ModelParametersSheet({
     ? Math.max(0, Math.round(engineDiagnostics.requestedGpuLayers))
     : null;
   const runtimeLoadedGpuLayers = reportedLoadedGpuLayers;
+  // A requested layer count can be a recommendation from Auto, even when
+  // discovery found no accelerator. Preserve real failures and partial loads.
+  const automaticCpu = engineDiagnostics?.backendMode === 'cpu'
+    && engineDiagnostics.requestedBackendPolicy === 'auto'
+    && runtimeLoadedGpuLayers === 0 && !isSafeModeActive
+    && !backendDiscoveryUnavailable && isGpuBackendAvailable === false && isNpuBackendAvailable === false
+    && backendInitAttempts.every(attempt => attempt.candidate === 'cpu' && attempt.outcome === 'success'
+      && attempt.nGpuLayers === 0 && !attempt.failureCategory);
+  const failureReason = (value: unknown) => typeof value === 'string' && safeAutotuneFailureCategories.has(value)
+    ? t(`chat.modelControls.backendFailure.${value}`) : null;
+  // A successful CPU context can return a generic no-GPU reason. That is
+  // not a failed CPU initialization. Accelerator attempts keep their reasons.
+  const runtimeReason = engineDiagnostics?.backendMode === 'cpu' && runtimeLoadedGpuLayers === 0
+    && engineDiagnostics.reasonNoGPU === 'native_error'
+    ? null : failureReason(engineDiagnostics?.reasonNoGPU);
   const shouldHighlightNoGpu = Boolean(
-    runtimeRequestedGpuLayers !== null
+    !automaticCpu && runtimeRequestedGpuLayers !== null
       && runtimeRequestedGpuLayers > 0
       && (engineDiagnostics?.actualGpuAccelerated === false || engineDiagnostics?.backendMode === 'cpu'),
   );
@@ -826,6 +845,21 @@ export function ModelParametersSheet({
     resolvedWindowHeight - nativeTopInset - motionTokens.minimumTouchTargetPx,
   );
   const sheetMaxHeight = Math.min(desiredSheetMaxHeight, safeSheetMaxHeight);
+  const sectionLinks = (
+    <ScreenSegmentedControl
+      testID="model-parameter-sections"
+      options={[
+        { key: 'responses', label: t('chat.modelControls.responsesTab'), testID: 'model-parameters-responses' },
+        { key: 'load', label: t('chat.modelControls.loadTab'), testID: 'model-parameters-load' },
+      ]}
+      activeKey={section}
+      onChange={key => {
+        const y = key === 'load' ? loadOffset.current : 0;
+        if (y === null) return;
+        scrollRef.current?.scrollTo({ y, animated: false });
+      }}
+    />
+  );
   const fixedHeaderReservedHeight = fixedHeaderHeight > 0
     ? fixedHeaderHeight
     : modelParametersSheetFixedHeaderFallbackHeight;
@@ -850,7 +884,7 @@ export function ModelParametersSheet({
     0,
     sheetMaxHeight - fixedChromeWithoutFooterHeight - effectiveMinimumScrollHeight,
   );
-  const shouldInlineFooterInScroll = fixedFooterRequestedReservedHeight > fixedFooterMaximumReservedHeight;
+  const shouldInlineFooterInScroll = editing || fixedFooterRequestedReservedHeight > fixedFooterMaximumReservedHeight;
   const fixedFooterReservedHeight = Math.min(
     shouldInlineFooterInScroll ? 0 : fixedFooterRequestedReservedHeight,
     fixedFooterMaximumReservedHeight,
@@ -877,36 +911,36 @@ export function ModelParametersSheet({
   const footerContent = showApplyReload ? (
     <ModelParametersSheetStatusFooter
       testID="model-apply-footer"
-      titleTone="accent"
-      title={t('chat.modelControls.pendingLoadProfileTitle')}
-      description={t('chat.modelControls.pendingLoadProfileDescription')}
-      descriptionNumberOfLines={1}
       onMeasuredHeight={handleApplyFooterMeasuredHeight}
-      action={(
-        <ModelParametersSheetButton
-          testID="apply-model-settings-button"
-          onPress={onApplyReload}
-          action="softPrimary"
-          size="sm"
-          disabled={!canApplyReload || isApplyingReload || !modelId}
-          className="w-full rounded-2xl"
-        >
-          <ButtonText>{applyProgressLabel}</ButtonText>
-        </ModelParametersSheetButton>
-      )}
-    />
+    >
+      <ModelParametersSheetButton
+        testID="apply-model-settings-button"
+        onPress={onApplyReload}
+        action="primary"
+        size="sm"
+        disabled={!canApplyReload || isApplyingReload || !modelId}
+        className="w-full rounded-2xl"
+      >
+        <ButtonText>{applyProgressLabel}</ButtonText>
+      </ModelParametersSheetButton>
+    </ModelParametersSheetStatusFooter>
   ) : didSaveLoadProfile ? (
     <ModelParametersSheetStatusFooter
       testID="model-save-confirmation-footer"
-      titleTone="success"
-      title={t('chat.modelControls.savedLoadProfileTitle')}
-      description={t('chat.modelControls.savedLoadProfileDescription')}
       onMeasuredHeight={handleSaveConfirmationFooterMeasuredHeight}
-    />
+    >
+      <ScreenCard className="mb-2 px-3 py-2" tone="accent" variant="inset" padding="none">
+        <Text colorRole="success" className={accentEyebrowClassName}>
+          {t('chat.modelControls.savedLoadProfileTitle')}
+        </Text>
+        <Text colorRole="secondary" className="mt-0.5 text-xs leading-4">
+          {t('chat.modelControls.savedLoadProfileDescription')}
+        </Text>
+      </ScreenCard>
+    </ModelParametersSheetStatusFooter>
   ) : null;
 
   return (
-    <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
       <ScreenModalOverlay>
         <Pressable className="flex-1" onPress={onClose} />
         <ScreenSheet
@@ -915,9 +949,9 @@ export function ModelParametersSheet({
           style={[styles.sheet, { maxHeight: sheetMaxHeight }]}
           androidBlurTargetRef={androidContentBlurTargetRef}
         >
-          <Box
+          {keyboardMode !== 'short' ? <Box
             testID="model-parameters-sheet-fixed-header"
-            className="pb-4"
+            className="gap-3 pb-3"
             onLayout={(event) => {
               handleFixedHeaderMeasuredHeight(Math.ceil(event.nativeEvent.layout.height));
             }}
@@ -927,10 +961,9 @@ export function ModelParametersSheet({
                 <Text colorRole="primary" className="text-lg font-semibold  ">
                   {t('chat.modelControls.title')}
                 </Text>
-                <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                  {modelId
-                    ? t('chat.modelControls.descriptionForModel', { modelLabel, loadAction: applyButtonLabel })
-                    : t('chat.modelControls.descriptionNoModel')}
+                <Text testID="model-parameters-sheet-active-profile" colorRole="secondary"
+                  numberOfLines={modelId ? 1 : undefined} ellipsizeMode="middle" className="mt-1 text-sm leading-5">
+                  {modelId ? modelLabel : t('chat.modelControls.descriptionNoModel')}
                 </Text>
               </Box>
 
@@ -941,41 +974,34 @@ export function ModelParametersSheet({
                 iconName="close"
               />
             </Box>
-          </Box>
+            {!editing && sheetMaxHeight >= 400 ? sectionLinks : null}
+          </Box> : null}
 
           <ScrollView
+            ref={scrollRef}
             testID="model-parameters-sheet-scroll"
+            keyboardShouldPersistTaps="handled"
+            scrollEventThrottle={80}
+            onScroll={({ nativeEvent }) => {
+              const y = nativeEvent.contentOffset.y;
+              const atLoad = loadOffset.current !== null && y >= loadOffset.current - 2;
+              const next = atLoad ? 'load' : 'responses';
+              if (next !== section) setSection(next);
+            }}
             className="min-h-0 flex-shrink"
             contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
             style={[
               styles.scroll,
               {
-                maxHeight: sheetScrollMaxHeight,
-                minHeight: effectiveMinimumScrollHeight,
+                // The dialog already shrinks around the keyboard. Its old
+                // header measurement may exceed the entire remaining viewport.
+                maxHeight: editing ? undefined : sheetScrollMaxHeight,
+                minHeight: editing ? 0 : effectiveMinimumScrollHeight,
               },
             ]}
           >
-            <ScreenCard testID="model-parameters-sheet-active-profile" className="mb-3 flex-row items-center justify-between" tone="accent" variant="inset" padding="compact">
-              <Box className="min-w-0 flex-1 pr-3">
-                <Text colorRole="accent" className={accentEyebrowClassName}>
-                  {t('chat.modelControls.activeProfile')}
-                </Text>
-                <Text colorRole="primary" numberOfLines={1} className="mt-1 text-sm font-semibold  ">
-                  {modelLabel}
-                </Text>
-              </Box>
-
-              <ModelParametersSheetButton
-                testID="reset-model-settings-button"
-                onPress={onReset}
-                action="softPrimary"
-                size="sm"
-                disabled={!modelId}
-              >
-                <ButtonText>{t('common.resetAll')}</ButtonText>
-              </ModelParametersSheetButton>
-            </ScreenCard>
+            {!editing && sheetMaxHeight < 400 ? <Box className="mb-3">{sectionLinks}</Box> : null}
 
             {showThinkingCapabilityRetry ? (
               <ScreenCard testID="thinking-capability-retry-card" className="mb-3" tone="warning" padding="compact">
@@ -1005,13 +1031,19 @@ export function ModelParametersSheet({
             <ScreenStack gap="default" className="pb-2">
               <ScreenCard tone="accent">
                 <ScreenStack gap="default">
-                  <Box>
-                    <Text colorRole="accent" className={accentEyebrowClassName}>
-                      {t('chat.modelControls.liveSampling')}
-                    </Text>
-                    <Text colorRole="secondary" className="mt-2 text-sm leading-5  ">
-                      {t('chat.modelControls.liveSamplingDescription')}
-                    </Text>
+                  <Box className="flex-row flex-wrap items-center justify-between gap-2">
+                    <Box className="min-w-0 grow shrink basis-1/2">
+                      <Text colorRole="accent" className={accentEyebrowClassName}>
+                        {t('chat.modelControls.liveSampling')}
+                      </Text>
+                      <Text colorRole="secondary" className="mt-1 text-sm leading-5">
+                        {t('chat.modelControls.liveSamplingDescription')}
+                      </Text>
+                    </Box>
+                    <ModelParametersSheetButton testID="reset-model-settings-button" onPress={onReset}
+                      action="softPrimary" size="sm" disabled={!modelId}>
+                      <ButtonText>{t('common.resetAll')}</ButtonText>
+                    </ModelParametersSheetButton>
                   </Box>
 
                   <SegmentedControlRow
@@ -1063,6 +1095,7 @@ export function ModelParametersSheet({
                       : String(params.seed)}
                     resetAction={(
                       <ResetAction
+                        label={t('chat.modelControls.seed')}
                         onPress={() => onResetParamField('seed')}
                         disabled={params.seed === defaultParams.seed}
                       />
@@ -1071,6 +1104,7 @@ export function ModelParametersSheet({
                   >
                     <ScreenStack gap="default">
                       <ScreenSegmentedControl
+                        wrap
                         options={[
                           { key: 'random', label: t('chat.modelControls.seedRandom') },
                           { key: 'fixed', label: t('chat.modelControls.seedFixed') },
@@ -1154,6 +1188,7 @@ export function ModelParametersSheet({
 
                   <SliderRow
                     label={t('chat.modelControls.topP')}
+                    disabled={(params.mirostat ?? 0) !== 0}
                     description={t('chat.modelControls.topPDescription')}
                     valueLabel={formatDecimal(params.topP)}
                     minLabel={t('chat.modelControls.topPMin')}
@@ -1170,6 +1205,7 @@ export function ModelParametersSheet({
 
                   <SliderRow
                     label={t('chat.modelControls.topK')}
+                    disabled={(params.mirostat ?? 0) !== 0}
                     description={t('chat.modelControls.topKDescription')}
                     valueLabel={`${Math.round(params.topK)}`}
                     minLabel={t('chat.modelControls.topKMin')}
@@ -1186,6 +1222,7 @@ export function ModelParametersSheet({
 
                   <SliderRow
                     label={t('chat.modelControls.minP')}
+                    disabled={(params.mirostat ?? 0) !== 0}
                     description={t('chat.modelControls.minPDescription')}
                     valueLabel={formatDecimal(params.minP)}
                     minLabel={t('chat.modelControls.minPMin')}
@@ -1202,6 +1239,7 @@ export function ModelParametersSheet({
 
                   <SliderRow
                     label={t('chat.modelControls.repetitionPenalty')}
+                    disabled={(params.mirostat ?? 0) !== 0}
                     description={t('chat.modelControls.repetitionPenaltyDescription')}
                     valueLabel={formatDecimal(params.repetitionPenalty)}
                     minLabel={t('chat.modelControls.repetitionPenaltyMin')}
@@ -1219,7 +1257,7 @@ export function ModelParametersSheet({
                   <SliderRow
                     label={t('chat.modelControls.maxTokens')}
                     description={t('chat.modelControls.maxTokensDescription')}
-                    valueLabel={`${Math.round(params.maxTokens)} tok`}
+                    valueLabel={t('chat.modelControls.tokenCountShort', { value: Math.round(params.maxTokens) })}
                     minLabel={`${maxTokensFloor}`}
                     maxLabel={`${maxTokensCeiling}`}
                     minimumValue={maxTokensFloor}
@@ -1234,6 +1272,14 @@ export function ModelParametersSheet({
                 </ScreenStack>
               </ScreenCard>
 
+              <AdvancedGenerationControls key={`${generationScopeKey ?? modelId}:${visible}`} params={params}
+                supportsReasoning={supportsReasoning} disabled={isApplyingReload || isAutotuneRunning}
+                onChange={onChangeParams} onPrefill={onPrefill} onInspectTokens={onInspectTokens}
+                diagnosticBusy={diagnosticBusy} onCancelDiagnostics={onCancelDiagnostics} />
+            </ScreenStack>
+
+            <Box testID="model-parameters-load-section" className="pb-2"
+              onLayout={({ nativeEvent }) => { loadOffset.current = nativeEvent.layout.y; }}>
               <ScreenCard tone="accent">
                 <ScreenStack gap="default">
                   <Box>
@@ -1241,14 +1287,23 @@ export function ModelParametersSheet({
                       {t('chat.modelControls.runtimeReload')}
                     </Text>
                     <Text colorRole="secondary" className="mt-2 text-sm leading-5  ">
-                      {t('chat.modelControls.runtimeReloadDescription')}
+                      {modelId
+                        ? t('chat.modelControls.descriptionForModel', { loadAction: applyButtonLabel })
+                        : t('chat.modelControls.runtimeReloadDescription')}
                     </Text>
                   </Box>
+
+                  <AdvancedLoadControls key={`${modelId}:${visible}`} value={loadParamsDraft}
+                    onChange={onChangeLoadParams} disabled={isApplyingReload || isAutotuneRunning}
+                    mtpEnabled={mtpEnabled} hasSpeculativeDraft={hasSpeculativeDraft} supportsMoe={supportsMoe}
+                    diagnostics={engineDiagnostics} />
 
                   {typeof loadedContextSize === 'number' && Number.isFinite(loadedContextSize) ? (
                     <ScreenCard tone="default" variant="inset" padding="compact">
                       <Text colorRole="accent" className={accentEyebrowClassName}>
-                        {t('chat.modelControls.runtimeLoadedTitle')}
+                        {engineDiagnostics && engineDiagnostics.backendMode !== 'unknown'
+                          ? t('chat.modelControls.runtimeLoadedBackend', { backend: backendLabel })
+                          : t('chat.modelControls.runtimeLoadedTitle')}
                       </Text>
                       <Text colorRole="secondary" className="mt-1 text-sm leading-5  ">
                         {t('chat.modelControls.runtimeLoadedValue', {
@@ -1256,6 +1311,11 @@ export function ModelParametersSheet({
                           gpuLayers: Math.round(reportedLoadedGpuLayers ?? 0),
                         })}
                       </Text>
+                      {automaticCpu ? (
+                        <Text testID="model-parameters-auto-cpu" colorRole="secondary" className="mt-1 text-sm leading-5">
+                          {t('chat.modelControls.automaticCpu')}
+                        </Text>
+                      ) : null}
                     </ScreenCard>
                   ) : null}
 
@@ -1304,8 +1364,11 @@ export function ModelParametersSheet({
                             const requestedBackend = formatAutotuneCandidateBackendLabel(candidate.profile?.backendMode);
                             const requestedLayers = Math.max(0, Math.round(candidate.profile?.nGpuLayers ?? 0));
                             const actualBackend = formatAutotuneCandidateBackendLabel(candidate.actualBackendMode);
-                            const failureLabel = formatPublicAutotuneFailure(candidate.error);
-                            const failureCategory = formatPublicAutotuneFailureCategory(candidate.reasonNoGPU);
+                            const failureLabel = candidate.error === 'Cancelled'
+                              ? t('chat.modelControls.benchmarkCancelled')
+                              : t('chat.modelControls.benchmarkFailed');
+                            const failureCategory = candidate.success && candidate.actualBackendMode === 'cpu'
+                              && candidate.reasonNoGPU === 'native_error' ? null : failureReason(candidate.reasonNoGPU);
                             const loadedLayers = typeof candidate.loadedGpuLayers === 'number' && Number.isFinite(candidate.loadedGpuLayers)
                               ? Math.max(0, Math.round(candidate.loadedGpuLayers))
                               : null;
@@ -1323,14 +1386,15 @@ export function ModelParametersSheet({
                                 : null;
 
                             const primaryLine = candidate.success
-                              ? `✓ ${requestedBackend} (${requestedLayers}): ${formatAutotuneCandidateSpeed(candidate.tokensPerSec)} • TTFT ${formatAutotuneCandidateMs(candidate.ttftMs)} • ${formatAutotuneCandidateMs(candidate.durationMs)}`
-                              : `✗ ${requestedBackend} (${requestedLayers}): ${failureLabel}`;
+                              ? `✓ ${requestedBackend} (${requestedLayers}) · ${formatAutotuneCandidateSpeed(candidate.tokensPerSec)} · TTFT ${formatAutotuneCandidateMs(candidate.ttftMs)} · ${formatAutotuneCandidateMs(candidate.durationMs)}`
+                              : `✗ ${requestedBackend} (${requestedLayers}) · ${failureLabel}`;
 
                             const details = [
-                              candidate.actualBackendMode ? `actual: ${actualBackend}` : null,
-                              loadedLayers !== null ? `loaded: ${loadedLayers}` : null,
-                              initLayers !== null ? `init: ${initLayers}` : null,
-                              deviceCount !== null ? `devices: ${deviceCount}` : null,
+                              candidate.actualBackendMode ? t('chat.modelControls.runtimeBackendBackend', { backend: actualBackend }) : null,
+                              loadedLayers !== null ? t('chat.modelControls.runtimeBackendLoadedLayers', { count: loadedLayers }) : null,
+                              initLayers !== null && initLayers !== loadedLayers
+                                ? t('chat.modelControls.runtimeBackendInitLayers', { count: initLayers }) : null,
+                              deviceCount !== null ? t('chat.modelControls.runtimeBackendDevices', { devices: deviceCount }) : null,
                             ].filter((value): value is string => typeof value === 'string' && value.length > 0);
 
                             return (
@@ -1415,6 +1479,8 @@ export function ModelParametersSheet({
                         {t('chat.modelControls.runtimeBackendBackend', { backend: backendLabel })}
                       </Text>
 
+                      {engineDiagnostics.generation ? <GenerationRuntimeDiagnostics value={engineDiagnostics.generation} /> : null}
+
                       {resolvedLoadedContextSize === null ? (
                         <Text colorRole="secondary" className="text-sm leading-5  ">
                           {t('chat.modelControls.runtimeBackendNotLoaded')}
@@ -1434,19 +1500,19 @@ export function ModelParametersSheet({
                         </Text>
                       ) : null}
 
-                      {runtimeRequestedGpuLayers !== null ? (
+                      {!automaticCpu && runtimeRequestedGpuLayers !== null ? (
                         <Text colorRole="secondary" className="text-sm leading-5  ">
                           {t('chat.modelControls.runtimeBackendRequestedLayers', { count: runtimeRequestedGpuLayers })}
                         </Text>
                       ) : null}
 
-                      {runtimeLoadedGpuLayers !== null ? (
+                      {!automaticCpu && runtimeLoadedGpuLayers !== null ? (
                         <Text colorRole="secondary" className="text-sm leading-5  ">
                           {t('chat.modelControls.runtimeBackendLoadedLayers', { count: runtimeLoadedGpuLayers })}
                         </Text>
                       ) : null}
 
-                      {initGpuLayers !== null ? (
+                      {initGpuLayers !== null && initGpuLayers !== runtimeLoadedGpuLayers ? (
                         <Text colorRole="secondary" className="text-sm leading-5  ">
                           {t('chat.modelControls.runtimeBackendInitLayers', { count: initGpuLayers })}
                         </Text>
@@ -1472,7 +1538,10 @@ export function ModelParametersSheet({
 
                       {initFlashAttnType ? (
                         <Text colorRole="secondary" className="text-sm leading-5  ">
-                          {t('chat.modelControls.runtimeBackendFlashAttn', { value: initFlashAttnType })}
+                          {t('chat.modelControls.runtimeBackendFlashAttn', {
+                            value: initFlashAttnType === 'auto' ? t('chat.modelControls.backendPolicyAuto')
+                              : t(initFlashAttnType === 'on' ? 'chat.modelControls.runtimeBackendEnabled' : 'chat.modelControls.runtimeBackendDisabled'),
+                          })}
                         </Text>
                       ) : null}
 
@@ -1533,12 +1602,6 @@ export function ModelParametersSheet({
                         );
                       }) : null}
 
-                      {engineDiagnostics.androidLib ? (
-                        <Text colorRole="secondary" className="text-sm leading-5  ">
-                          {t('chat.modelControls.runtimeBackendLibrary', { library: engineDiagnostics.androidLib })}
-                        </Text>
-                      ) : null}
-
                       {androidGpuInfo?.glRenderer ? (
                         <Text colorRole="secondary" className="text-sm leading-5  ">
                           {t('chat.modelControls.runtimeBackendGlRenderer', { value: androidGpuInfo.glRenderer })}
@@ -1557,9 +1620,9 @@ export function ModelParametersSheet({
                         </Text>
                       ) : null}
 
-                      {engineDiagnostics.reasonNoGPU ? (
+                      {runtimeReason ? (
                         <Text colorRole="secondary" className="text-sm leading-5  ">
-                          {t('chat.modelControls.runtimeBackendReason', { reason: engineDiagnostics.reasonNoGPU })}
+                          {t('chat.modelControls.runtimeBackendReason', { reason: runtimeReason })}
                         </Text>
                       ) : null}
 
@@ -1579,31 +1642,25 @@ export function ModelParametersSheet({
                               : attempt.outcome === 'error'
                                 ? t('chat.modelControls.runtimeBackendAttemptOutcomeError')
                                 : t('chat.modelControls.runtimeBackendAttemptOutcomeSkipped');
+                            const cpu = attempt.candidate === 'cpu';
                             const attemptDetails = [
-                              `layers=${attempt.nGpuLayers}`,
-                              typeof attempt.deviceCount === 'number' && attempt.deviceCount > 0 ? `devices=${attempt.deviceCount}` : null,
-                              typeof attempt.actualGpu === 'boolean' ? `gpu=${attempt.actualGpu ? 'yes' : 'no'}` : null,
-                              attempt.reasonNoGPU ? `reason=${attempt.reasonNoGPU}` : null,
-                              attempt.failureCategory ? `failure=${attempt.failureCategory}` : null,
-                            ].filter((part): part is string => typeof part === 'string' && part.length > 0).join(' | ');
+                              attemptBackend, attemptOutcome,
+                              !cpu ? t('chat.modelControls.runtimeBackendInitLayers', { count: attempt.nGpuLayers }) : null,
+                              attempt.deviceCount ? t('chat.modelControls.runtimeBackendDevices', { devices: attempt.deviceCount }) : null,
+                              !cpu && typeof attempt.actualGpu === 'boolean'
+                                ? t(attempt.actualGpu ? 'chat.modelControls.accelerated' : 'chat.modelControls.unaccelerated') : null,
+                              cpu && attempt.outcome === 'success' ? null : failureReason(attempt.failureCategory ?? attempt.reasonNoGPU),
+                            ].filter(Boolean).join(' · ');
 
                             return (
                               <Text colorRole="tertiary" key={`backend-init-attempt-${index}`} className="text-xs leading-5  ">
-                                {`${index + 1}) ${attemptBackend} - ${attemptOutcome}${attemptDetails ? ` | ${attemptDetails}` : ''}`}
+                                {`${index + 1}. ${attemptDetails}`}
                               </Text>
                             );
                           })}
                         </Box>
                       ) : null}
 
-                      {engineDiagnostics.systemInfo ? (
-                        <Text colorRole="secondary"
-                          numberOfLines={3}
-                          className="text-sm leading-5  "
-                        >
-                          {t('chat.modelControls.runtimeBackendSystemInfo', { info: engineDiagnostics.systemInfo })}
-                        </Text>
-                      ) : null}
                       </Box>
                     </ScreenCard>
                   ) : null}
@@ -1630,7 +1687,7 @@ export function ModelParametersSheet({
                     </ScreenCard>
                   ) : null}
 
-                  {runtimeRequestedGpuLayers !== null &&
+                  {!automaticCpu && runtimeRequestedGpuLayers !== null &&
                   runtimeRequestedGpuLayers > 0 &&
                   runtimeLoadedGpuLayers !== null &&
                   runtimeLoadedGpuLayers < runtimeRequestedGpuLayers &&
@@ -1697,18 +1754,18 @@ export function ModelParametersSheet({
                             {mtpLastCompletion ? (
                               <Box className="mt-1 gap-1">
                                 <Text colorRole="secondary" testID="mtp-runtime-draft-counters" className="text-sm leading-5  ">
-                                  {t('chat.modelControls.mtpDraftAcceptance', {
-                                    accepted: mtpLastCompletion.mtp.draftTokensAccepted,
-                                    drafted: mtpLastCompletion.mtp.draftTokens,
-                                    percent: typeof mtpLastCompletion.mtp.acceptanceRate === 'number'
-                                      ? Math.round(mtpLastCompletion.mtp.acceptanceRate * 100)
-                                      : 0,
-                                  })}
+                                  {draftAcceptance === undefined
+                                    ? t('chat.modelControls.mtpLastNotUsed')
+                                    : t('chat.modelControls.mtpDraftAcceptance', {
+                                        accepted: mtpLastCompletion.mtp.draftTokensAccepted,
+                                        drafted: mtpLastCompletion.mtp.draftTokens,
+                                        percent: draftAcceptance,
+                                      })}
                                 </Text>
-                                {typeof mtpLastCompletion.predictedPerSecond === 'number' ? (
+                                {mtpSpeed !== undefined ? (
                                   <Text colorRole="secondary" testID="mtp-runtime-native-speed" className="text-sm leading-5  ">
                                     {t('chat.modelControls.mtpNativeSpeed', {
-                                      speed: mtpLastCompletion.predictedPerSecond.toFixed(2),
+                                      speed: formatDisplayDecimal(mtpSpeed, 2, language),
                                     })}
                                   </Text>
                                 ) : null}
@@ -1724,14 +1781,14 @@ export function ModelParametersSheet({
                             {typeof mtpMemoryDeltaBytes === 'number' ? (
                               <Text colorRole="secondary" testID="mtp-runtime-memory-delta" className="mt-1 text-sm leading-5  ">
                                 {t('chat.modelControls.mtpMemoryDelta', {
-                                  memory: formatMebibytes(mtpMemoryDeltaBytes),
+                                  memory: formatMebibytes(mtpMemoryDeltaBytes, language),
                                 })}
                               </Text>
                             ) : null}
                             {typeof mtpDiagnostics.draftModelBytes === 'number' ? (
                               <Text colorRole="tertiary" className="mt-1 text-xs leading-5  ">
                                 {t('chat.modelControls.mtpDraftSize', {
-                                  memory: formatMebibytes(mtpDiagnostics.draftModelBytes),
+                                  memory: formatMebibytes(mtpDiagnostics.draftModelBytes, language),
                                 })}
                               </Text>
                             ) : null}
@@ -1743,7 +1800,7 @@ export function ModelParametersSheet({
                     <SliderRow
                       label={t('chat.modelControls.contextWindow')}
                       description={t('chat.modelControls.contextWindowDescription')}
-                      valueLabel={`${Math.round(displayedContextSize)} tok`}
+                      valueLabel={t('chat.modelControls.tokenCountShort', { value: Math.round(displayedContextSize) })}
                       minLabel="512"
                       maxLabel={`${resolvedContextWindowCeiling}`}
                       minimumValue={MIN_CONTEXT_WINDOW_TOKENS}
@@ -1808,7 +1865,7 @@ export function ModelParametersSheet({
                   </ScreenStack>
                 </ScreenStack>
               </ScreenCard>
-            </ScreenStack>
+            </Box>
 
             {shouldInlineFooterInScroll ? footerContent : null}
           </ScrollView>
@@ -1816,7 +1873,6 @@ export function ModelParametersSheet({
           {shouldInlineFooterInScroll ? null : footerContent}
         </ScreenSheet>
       </ScreenModalOverlay>
-    </Modal>
   );
 }
 

@@ -18,6 +18,8 @@ import {
 
 export type UseChatDocumentAttachmentsOptions = {
   enabled: boolean;
+  /** A temporary engine handoff must not dispose existing drafts for the same owner. */
+  preserveDraftsWhileDisabled?: boolean;
   disabledReason?: string;
   ownerKey?: string | null;
   preserveFailedDraftsOnNewThreadCommit?: boolean;
@@ -130,6 +132,7 @@ function shouldPreserveDraftsForNewThreadCommit({
 
 export function useChatDocumentAttachments({
   enabled,
+  preserveDraftsWhileDisabled = false,
   disabledReason,
   ownerKey = null,
   preserveFailedDraftsOnNewThreadCommit = false,
@@ -145,21 +148,24 @@ export function useChatDocumentAttachments({
   }));
   const [isPicking, setIsPicking] = useState(false);
   const emptyDrafts = useMemo<ChatDocumentAttachmentDraft[]>(() => [], []);
-  const drafts = enabled && draftState.ownerKey === normalizedOwnerKey
+  const retainOwnedDrafts = enabled || preserveDraftsWhileDisabled;
+  const drafts = retainOwnedDrafts && draftState.ownerKey === normalizedOwnerKey
     ? draftState.drafts
     : emptyDrafts;
   const draftsRef = useRef<ChatDocumentAttachmentDraft[]>(drafts);
   const ownedDraftsRef = useRef<ChatDocumentAttachmentDraft[]>(draftState.drafts);
   const mountedRef = useRef(true);
   const pickingLockRef = useRef(false);
+  const enabledRef = useRef(enabled);
   const ownerKeyRef = useRef(normalizedOwnerKey);
   const ownerGenerationRef = useRef(0);
   const retryDraftKeysForNewThreadCommitRef = useRef<Set<string>>(new Set());
   const retryDraftOwnerKeyForNewThreadCommitRef = useRef<string | null>(null);
   const remainingSlots = Math.max(0, MAX_CHAT_ATTACHMENTS_BY_KIND.document - drafts.length);
 
-  if (ownerKeyRef.current !== normalizedOwnerKey) {
+  if (ownerKeyRef.current !== normalizedOwnerKey || enabledRef.current !== enabled) {
     ownerKeyRef.current = normalizedOwnerKey;
+    enabledRef.current = enabled;
     ownerGenerationRef.current += 1;
   }
 
@@ -503,7 +509,7 @@ export function useChatDocumentAttachments({
       return;
     }
 
-    if (enabled && draftState.ownerKey === normalizedOwnerKey) {
+    if (retainOwnedDrafts && draftState.ownerKey === normalizedOwnerKey) {
       return;
     }
 
@@ -551,7 +557,7 @@ export function useChatDocumentAttachments({
         }
         : current
     ));
-  }, [draftState, enabled, normalizedOwnerKey, preserveFailedDraftsOnNewThreadCommit, releaseOwnedDrafts]);
+  }, [draftState, enabled, normalizedOwnerKey, preserveFailedDraftsOnNewThreadCommit, releaseOwnedDrafts, retainOwnedDrafts]);
 
   useEffect(() => () => {
     mountedRef.current = false;

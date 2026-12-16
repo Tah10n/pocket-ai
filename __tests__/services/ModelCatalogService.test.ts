@@ -1,3 +1,6 @@
+import { normalizePersistedModelMetadata } from '../../src/services/ModelMetadataNormalizer';
+import { bindManagedCompanion, getCompanionBindingIdentity, getSelectedManagedCompanions } from '../../src/utils/modelArtifacts';
+import { mergeModelWithRuntimeState } from '../../src/utils/modelRuntimeState';
 import DeviceInfo from 'react-native-device-info';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 import { useModelsCatalogData } from '../../src/hooks/useModelsCatalogData';
@@ -17,6 +20,8 @@ import { CATALOG_SEARCH_VARIANT_LIMIT } from '../../src/services/ModelCatalogFil
 import { ModelCatalogCacheStore } from '../../src/services/ModelCatalogCacheStore';
 import { createStorage } from '../../src/services/storage';
 import { performanceMonitor } from '../../src/services/PerformanceMonitor';
+import { getModelFileIdentity } from '../../src/utils/modelRoles';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 
 jest.mock('../../src/services/HardwareListenerService', () => ({
   hardwareListenerService: {
@@ -39,6 +44,7 @@ jest.mock('expo-file-system/legacy', () => ({
 
 jest.mock('react-native-device-info', () => ({
   getTotalMemory: jest.fn(),
+  getTotalMemorySync: jest.fn(),
   getFreeDiskStorage: jest.fn(),
 }));
 
@@ -217,8 +223,254 @@ describe('ModelCatalogService', () => {
     mockedRegistry.getModel.mockReturnValue(undefined);
     (hardwareListenerService.getCurrentStatus as jest.Mock).mockReturnValue({ isConnected: true });
     (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8 * 1024 * 1024 * 1024);
+    (DeviceInfo.getTotalMemorySync as jest.Mock).mockReset().mockReturnValue(-1);
     (DeviceInfo.getFreeDiskStorage as jest.Mock).mockResolvedValue(50 * 1024 * 1024 * 1024);
     (getSystemMemorySnapshot as jest.Mock).mockResolvedValue(null);
+  });
+
+  it.each([
+    { status: 401, alias: false }, { status: 403, alias: false },
+    { status: 401, alias: true }, { status: 403, alias: true },
+  ])('keeps the installed adapter bound across repeated redacted details ($status, alias $alias)', async ({ status, alias }) => {
+    const id = `org/limited-${status}`;
+    const fileName = 'base-Q8_0.gguf';
+    // Cover both a normal download and an aliased local fixture with a pinned upstream URL.
+    const base = normalizePersistedModelMetadata({
+      ...makeLocalModel(id),
+      resolvedFileName: fileName,
+      activeVariantId: alias ? undefined : fileName,
+      downloadUrl: `https://huggingface.co/${alias ? 'org/upstream' : id}/resolve/pinned/${fileName}?download=true`,
+      hfRevision: alias ? undefined : 'pinned',
+      sha256: LOCAL_SHA256,
+      metadataTrust: 'verified_local',
+      downloadIntegrity: { kind: 'sha256', sha256: LOCAL_SHA256, sizeBytes: 1024, checkedAt: 1 },
+    });
+    const withAdapter = bindManagedCompanion(base, {
+      kind: 'lora_adapter', downloadUrl: 'https://example.test/adapter.gguf', sizeBytes: 100,
+    });
+    let persisted = normalizePersistedModelMetadata({
+      ...withAdapter,
+      artifacts: withAdapter.artifacts?.map(artifact => artifact.kind === 'lora_adapter' ? {
+        ...artifact, localPath: 'adapter.gguf', installState: 'installed' as const,
+      } : artifact),
+    });
+    const original = getCompanionBindingIdentity(persisted);
+    mockedRegistry.getModel.mockImplementation(modelId => modelId === id ? persisted : undefined);
+    mockedRegistry.getModels.mockImplementation(() => [persisted]);
+    mockedRegistry.updateModel.mockImplementation(updated => { persisted = normalizePersistedModelMetadata(updated); });
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => ({
+      ok: false, status: String(url).endsWith('README.md') ? 404 : status,
+      text: async () => '', json: async () => ({}),
+    })) as jest.Mock;
+    try {
+      for (let launch = 0; launch < 2; launch += 1) {
+        const service = new ModelCatalogService();
+        try {
+          await service.getLocalModels();
+          const details = await service.getModelDetails(id);
+          expect(details.accessState).toBe(ModelAccessState.AUTH_REQUIRED);
+          const runtime = mergeModelWithRuntimeState(details, { localModel: persisted, activeModelId: id });
+          for (const entry of [persisted, details, runtime, service.getCachedModel(id)!]) {
+            expect(getCompanionBindingIdentity(entry)).toBe(original);
+            expect(entry.downloadIntegrity).toEqual(base.downloadIntegrity);
+            expect(getSelectedManagedCompanions(entry)).toMatchObject([
+              { kind: 'lora_adapter', localPath: 'adapter.gguf', installState: 'installed' },
+            ]);
+          }
+          const snapshot = new ModelCatalogCacheStore().getModelSnapshot(id, 'anon', Number.POSITIVE_INFINITY);
+          expect(snapshot?.accessState).toBe(ModelAccessState.AUTH_REQUIRED);
+          expect(snapshot?.resolvedFileName).toBeUndefined();
+          expect(JSON.stringify(snapshot)).not.toContain('adapter.gguf');
+          expect(JSON.stringify(snapshot)).not.toContain('pinned');
+        } finally {
+          service.dispose();
+        }
+      }
+    } finally {
+      mockedRegistry.updateModel.mockReset();
+    }
+  });
+
+  it.each([
+    { status: 200, change: 'remove' },
+    { status: 401, change: 'remove' },
+    { status: 403, change: 'remove' },
+    { status: 200, change: 'replace' },
+    { status: 401, change: 'replace' },
+    { status: 403, change: 'replace' },
+  ])('preserves a $change operation while waiting for model details ($status)', async ({ status, change }) => {
+    const id = `org/late-${change}-${status}`;
+    const fileName = 'base-Q8_0.gguf';
+    const bound = bindManagedCompanion({
+      ...makeLocalModel(id), resolvedFileName: fileName, sha256: LOCAL_SHA256,
+      downloadUrl: `https://huggingface.co/${id}/resolve/main/${fileName}`,
+      metadataTrust: 'verified_local',
+      downloadIntegrity: { kind: 'sha256', sha256: LOCAL_SHA256, sizeBytes: 1024, checkedAt: 1 },
+    }, { kind: 'lora_adapter', downloadUrl: 'https://example.test/old.gguf', sizeBytes: 100 });
+    const adapter = getSelectedManagedCompanions(bound)[0];
+    let persisted = normalizePersistedModelMetadata({
+      ...bound,
+      artifacts: [{ ...adapter, localPath: 'old.gguf', installState: 'installed' }],
+    });
+    mockedRegistry.getModel.mockImplementation(modelId => modelId === id ? persisted : undefined);
+    mockedRegistry.updateModel.mockImplementation(updated => { persisted = normalizePersistedModelMetadata(updated); });
+    const pending = createDeferred<void>();
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      await pending.promise;
+      if (status === 200 && String(url).endsWith('/api/models/' + id)) {
+        return {
+          ok: true, status,
+          json: async () => ({ id, siblings: [{ rfilename: fileName, size: 1024, lfs: { sha256: LOCAL_SHA256 } }] }),
+        };
+      }
+      return { ok: false, status: status === 200 || String(url).endsWith('README.md') ? 404 : status, text: async () => '' };
+    }) as jest.Mock;
+    const service = new ModelCatalogService();
+    try {
+      const request = service.getModelDetails(id);
+      await waitForMockCallCount(global.fetch as jest.Mock, 1);
+      persisted = normalizePersistedModelMetadata(change === 'remove' ? {
+        ...bound,
+        artifacts: [{ ...adapter, installState: 'remote', selected: false }],
+      } : {
+        ...makeLocalModel(id), resolvedFileName: 'other.gguf', localPath: 'other.gguf',
+        downloadUrl: `https://huggingface.co/${id}/resolve/main/other.gguf`,
+        sha256: OTHER_TREE_SHA256, metadataTrust: 'verified_local',
+        downloadIntegrity: { kind: 'sha256', sha256: OTHER_TREE_SHA256, sizeBytes: 1024, checkedAt: 2 },
+      });
+      const current = persisted;
+      pending.resolve();
+      const result = await request;
+      expect(result.accessState).toBe(status === 200 ? ModelAccessState.PUBLIC : ModelAccessState.AUTH_REQUIRED);
+      for (const entry of [persisted, result, service.getCachedModel(id)!]) {
+        expect(entry.localPath).toBe(current.localPath);
+        expect(getCompanionBindingIdentity(entry)).toBe(getCompanionBindingIdentity(current));
+        expect(entry.downloadIntegrity).toEqual(current.downloadIntegrity);
+        expect(getSelectedManagedCompanions(entry)).toHaveLength(0);
+        const match = entry.artifacts?.find(item => item.id === adapter.id);
+        if (change === 'remove') {
+          expect(match).toMatchObject({ selected: false, installState: 'remote' });
+          expect(match?.localPath).toBeUndefined();
+        } else {
+          expect(match).toBeUndefined();
+        }
+      }
+    } finally {
+      pending.resolve();
+      service.dispose();
+      mockedRegistry.updateModel.mockReset();
+    }
+  });
+
+  it('keeps the installed QA companion binding through missing remote details and cached hydration', async () => {
+    const id = 'pocket-ai/android-qa-smollm2-135m-instruct-q8';
+    const base = normalizePersistedModelMetadata({ ...makeLocalModel(id),
+      downloadUrl: 'https://huggingface.co/Mungert/SmolLM2-135M-Instruct-GGUF/resolve/980b4318b34b2f20e60c89d8f8a98283ec83cbd6/SmolLM2-135M-Instruct-q8_0.gguf',
+      resolvedFileName: 'SmolLM2-135M-Instruct-q8_0.gguf', size: 144811552,
+      activeVariantId: 'SmolLM2-135M-Instruct-q8_0.gguf',
+      sha256: LOCAL_SHA256, localPath: 'qa-base.gguf', metadataTrust: 'verified_local',
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, downloadProgress: 1,
+      downloadIntegrity: { kind: 'sha256', sha256: LOCAL_SHA256, sizeBytes: 144811552, checkedAt: 1 },
+    });
+    let persisted = normalizePersistedModelMetadata(bindManagedCompanion(base, {
+      kind: 'lora_adapter', downloadUrl: 'https://example.test/adapter.gguf', sizeBytes: 100,
+    }));
+    const identity = getCompanionBindingIdentity(persisted);
+    mockedRegistry.getModel.mockImplementation(modelId => modelId === id ? persisted : undefined);
+    mockedRegistry.getModels.mockImplementation(() => [persisted]);
+    mockedRegistry.updateModel.mockImplementation(updated => { persisted = updated; });
+    global.fetch = jest.fn(async () => ({ ok: false, status: 404, text: async () => '', json: async () => ({ error: 'not found' }) })) as jest.Mock;
+    const service = new ModelCatalogService();
+    try {
+      await service.getLocalModels();
+      const cached = service.getCachedModel(id)!;
+      expect(getCompanionBindingIdentity(cached)).toBe(identity);
+      let detailed: ModelMetadata;
+      try { detailed = await service.getModelDetails(id); }
+      catch { detailed = service.getCachedModel(id)!; }
+      const displayed = mergeModelWithRuntimeState(detailed, { localModel: persisted, activeModelId: id });
+      expect(getCompanionBindingIdentity(displayed)).toBe(identity);
+      expect(getSelectedManagedCompanions(displayed)).toHaveLength(1);
+    } finally { service.dispose(); mockedRegistry.updateModel.mockReset(); }
+  });
+
+  it.each((['load', 'embedding'] as const).flatMap((operation) => (
+    (['unchanged', 'sha256', 'revision'] as const).map((change) => ({ operation, change }))
+  )))('restores $operation native receipts through cached/details registry refresh ($change)', async ({ operation, change }) => {
+    const id = `org/resource-receipt-${operation}-${change}`;
+    const fileName = 'model.Q8_0.gguf';
+    const revision = 'revision-a';
+    const size = 25_008_064;
+    let persisted: ModelMetadata = {
+      ...makeLocalModel(id), size, hfRevision: revision, resolvedFileName: fileName,
+      downloadUrl: `https://huggingface.co/${id}/resolve/${revision}/${fileName}`,
+      sha256: TREE_SHA256, metadataTrust: 'trusted_remote',
+      roleEvidence: [{ role: 'embedding', source: 'manual', confidence: 'inferred' }],
+    };
+    const receipt = { role: 'embedding' as const, fileIdentity: getModelFileIdentity(persisted),
+      runtimeVersion: '0.13.0-rc.3', checkedAt: 1234, operation, status: 'passed' as const };
+    persisted.roleValidation = [receipt];
+    mockedRegistry.getModel.mockImplementation((modelId) => modelId === id ? persisted : undefined);
+    mockedRegistry.updateModel.mockImplementation((updated) => { persisted = updated; });
+    const cache = new ModelCatalogCacheStore();
+    cache.putModelSnapshots([{ ...persisted, roleEvidence: undefined }], 'anon');
+    expect(cache.getModelSnapshot(id, 'anon', Number.POSITIVE_INFINITY)?.roleValidation).toBeUndefined();
+    const service = new ModelCatalogService();
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => String(input).endsWith('/README.md')
+      ? { ok: false, status: 404, text: async () => '' }
+      : { ok: true, json: async () => ({ id, sha: change === 'revision' ? 'revision-b' : revision,
+        pipeline_tag: 'feature-extraction', siblings: [{ rfilename: fileName, size,
+          lfs: { sha256: change === 'sha256' ? OTHER_TREE_SHA256 : TREE_SHA256 } }] }) }) as jest.Mock;
+    try {
+      const cached = service.getCachedModel(id);
+      expect(cached?.roleValidation).toEqual([receipt]);
+      expect(cached?.roleEvidence).toEqual(persisted.roleEvidence);
+      const detailed = await service.getModelDetails(id);
+      expect(mockedRegistry.updateModel).toHaveBeenCalled();
+      const expectedReceipt = change === 'unchanged' ? [receipt] : undefined;
+      expect(detailed.roleValidation).toEqual(expectedReceipt);
+      expect(persisted.roleValidation).toEqual(expectedReceipt);
+      expect(persisted.roleEvidence).toContainEqual({ role: 'embedding', source: 'manual', confidence: 'inferred' });
+      expect(service.getCachedModel(id)?.roleValidation).toEqual(expectedReceipt);
+      // Reopening details must neither drop a valid receipt nor resurrect an old one.
+      expect((await service.getModelDetails(id)).roleValidation).toEqual(expectedReceipt);
+      expect(persisted.roleValidation).toEqual(expectedReceipt);
+    } finally {
+      service.dispose();
+      mockedRegistry.updateModel.mockReset();
+    }
+  });
+
+  it.each(['unchanged', 'revision', 'sha256'])('keeps a live probe completed during a details request only for the same GGUF (%s)', async change => {
+    const id = 'org/probe';
+    const file = 'model.Q4_K_M.gguf';
+    const local = {
+      ...makeLocalModel(id), resolvedFileName: file, hfRevision: 'rev1', size: 145_000_000,
+      downloadUrl: `https://huggingface.co/${id}/resolve/rev1/${file}`, sha256: TREE_SHA256,
+    };
+    let persisted: ModelMetadata = local;
+    const result = bindThinkingCapability(local, { detectedAt: 2, supportsThinking: false, canDisableThinking: true });
+    mockedRegistry.getModel.mockImplementation(modelId => id === modelId ? persisted : undefined);
+    mockedRegistry.updateModel.mockImplementation(updated => { persisted = updated; });
+    const service = new ModelCatalogService();
+    global.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/README.md')) return { ok: false, status: 404, text: async () => '' };
+      persisted = { ...local, thinkingCapability: result };
+      return { ok: true, json: async () => ({ id, sha: change === 'revision' ? 'rev2' : 'rev1',
+        siblings: [{ rfilename: file, size: local.size, lfs: { sha256: change === 'sha256' ? OTHER_TREE_SHA256 : TREE_SHA256 } }] }) };
+    }) as jest.Mock;
+    try {
+      const detail = await service.getModelDetails(id);
+      const expected = change === 'unchanged' ? result : undefined;
+      expect(mockedRegistry.updateModel).toHaveBeenCalled();
+      expect(detail.sha256).toBe(change === 'sha256' ? OTHER_TREE_SHA256 : TREE_SHA256);
+      expect(detail.thinkingCapability).toEqual(expected);
+      expect(persisted.thinkingCapability).toEqual(expected);
+      expect(service.getCachedModel(id)?.thinkingCapability).toEqual(expected);
+    } finally {
+      service.dispose();
+      mockedRegistry.updateModel.mockReset();
+    }
   });
 
   it('preserves an installed Gemma MTP drafter across a compatible catalog refresh', () => {
@@ -909,6 +1161,64 @@ describe('ModelCatalogService', () => {
     coldStartService.dispose();
   });
 
+  it.each(['memory', 'persistent'])('repairs %s split selections without losing a complete sibling', kind => {
+    const part = 'Q4/flash-00001-of-00004.gguf';
+    const whole = 'flash-Q5_K_M.gguf';
+    const cached = (id: string, mixed: boolean): ModelMetadata => ({
+      ...makeStaleProjectorCacheModel(id),
+      resolvedFileName: part, activeVariantId: part, size: 10_946_368, fitsInRam: true,
+      downloadUrl: 'https://huggingface.co/' + id + '/resolve/main/' + part,
+      variants: [
+        { variantId: part, fileName: part, size: 10_946_368, quantizationLabel: 'Q4_K_M' },
+        ...(mixed ? [{ variantId: whole, fileName: whole, size: 3_000_000_000, quantizationLabel: 'Q5_K_M' }] : []),
+      ],
+    });
+    const results = { models: [cached('org/parts', false), cached('org/mixed', true)], hasMore: false, nextCursor: null };
+    const service = new ModelCatalogService();
+    try {
+      if (kind === 'memory') {
+        const cacheKey = (service as any).buildMemorySearchCacheKey('gguf', null, 20, null, false, undefined);
+        (service as any).searchCache.set(cacheKey, { result: results, timestamp: Date.now(), isBufferedCursor: false });
+      } else {
+        (service as any).persistentCache.putSearch(
+          (service as any).buildPersistentSearchScope('gguf', 20, null, false), results,
+        );
+      }
+      const models = service.getCachedSearchResult('gguf')?.models;
+      expect(models?.map(model => model.id)).toEqual(['org/mixed']);
+      expect(models?.[0]).toMatchObject({ resolvedFileName: whole, activeVariantId: whole, size: 3_000_000_000 });
+      expect(models?.[0].downloadUrl).toContain(whole);
+      expect(models?.[0].sha256).toBeUndefined();
+      expect(models?.[0].variants?.map(variant => variant.fileName)).toEqual([whole]);
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('rescues only remote adapter selections with a real standalone sibling', () => {
+    const service = new ModelCatalogService();
+    const file = 'old/Base-LoRA.gguf';
+    const base = 'complete-Q4_K_M.gguf';
+    const stale = {
+      ...makeStaleProjectorCacheModel('org/stale-lora'),
+      resolvedFileName: file, activeVariantId: file,
+      downloadUrl: 'https://huggingface.co/org/stale-lora/resolve/main/' + file,
+      variants: [file, base].map(fileName => ({
+        fileName, variantId: fileName, size: fileName === base ? 3_000_000_000 : 110_000_000,
+        quantizationLabel: fileName === base ? 'Q4_K_M' : 'GGUF',
+      })),
+    };
+    const sanitize = (input: ModelMetadata) => (service as any).sanitizeCachedCatalogModelResolvedFile(input);
+    const fixed = sanitize(stale);
+    expect(fixed.resolvedFileName).toBe(base);
+    expect(fixed.downloadUrl).toContain(base);
+    expect(fixed.size).toBe(3_000_000_000);
+    expect(fixed.variants).toHaveLength(1);
+    expect(sanitize({ ...stale, variants: undefined }).resolvedFileName).toBe(file);
+    const installed = { ...stale, lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'kept.gguf' };
+    expect(sanitize(installed)).toMatchObject({ localPath: 'kept.gguf', resolvedFileName: file });
+  });
+
   it('sanitizes stale projector filenames from in-memory cached search results', async () => {
     const service = new ModelCatalogService();
     const staleModel = makeStaleProjectorCacheModel('org/projector-cache-model');
@@ -1104,6 +1414,66 @@ describe('ModelCatalogService', () => {
     expect(model.sha256).toBe(localModel.sha256);
 
     service.dispose();
+  });
+
+  it('recomputes each file after a projector choice without losing the active RAM warning', () => {
+    const service = new ModelCatalogService();
+    try {
+      const id = 'org/vision';
+      const fileName = 'mmproj-F16.gguf';
+      const model: ModelMetadata = {
+        ...makeLocalModel(id),
+        size: 38_576_714_432,
+        localPath: undefined,
+        lifecycleStatus: LifecycleStatus.AVAILABLE,
+        downloadProgress: 0,
+        fitsInRam: null,
+        chatModalities: ['text', 'vision'],
+        activeVariantId: 'large.gguf',
+        resolvedFileName: 'large.gguf',
+        variants: [
+          { variantId: 'large.gguf', fileName: 'large.gguf', quantizationLabel: 'Q4_K_M', size: 38_576_714_432 },
+          { variantId: 'small.gguf', fileName: 'small.gguf', quantizationLabel: 'Q2_K', size: 1_000_000_000 },
+        ],
+        selectedProjectorId: 'f16',
+        projectorCandidates: [{
+          id: 'f16', repoId: id, ownerModelId: id, fileName,
+          size: 899_000_000, matchStatus: 'user_selected', lifecycleStatus: 'available',
+          downloadUrl: 'https://huggingface.co/org/vision/resolve/main/mmproj-F16.gguf',
+        }],
+      };
+      expect(service.reestimateSelection(model)).toBe(model);
+      (DeviceInfo.getTotalMemorySync as jest.Mock).mockReturnValue(8_000_000_000);
+      const result = service.reestimateSelection(model);
+      expect(result).toMatchObject({ fitsInRam: false, memoryFitDecision: 'likely_oom' });
+      expect(result.variants?.[0].ramFit).toBe('likely_oom');
+      expect(result.variants?.[1].ramFit).toMatch(/^fits_/);
+      const smaller = { ...model, activeVariantId: 'small.gguf', resolvedFileName: 'small.gguf', size: 1_000_000_000 };
+      expect(service.reestimateSelection(smaller).fitsInRam).toBe(true);
+      const withLargerProjector = service.reestimateSelection({
+        ...smaller,
+        projectorCandidates: model.projectorCandidates?.map(file => ({ ...file, size: 9_000_000_000 })),
+      });
+      expect(withLargerProjector.memoryFitDecision).toBe('likely_oom');
+      expect(withLargerProjector.variants?.[1].ramFit).toBe('likely_oom');
+      expect(model.memoryFitDecision).toBeUndefined();
+    } finally {
+      service.dispose();
+    }
+  });
+
+  it('uses known device memory to assess a new selection without another native call', async () => {
+    const service = new ModelCatalogService();
+    try {
+      (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8_000_000_000);
+      await service.getLocalModels();
+      expect(service.reestimateSelection({
+        ...makeLocalModel('org/vision'), size: 38_576_714_432, fitsInRam: null,
+      }).memoryFitDecision).toBe('likely_oom');
+      expect(DeviceInfo.getTotalMemorySync).not.toHaveBeenCalled();
+    } finally {
+      service.dispose();
+    }
   });
 
   it('does not preemptively warn on borderline GGUF models when only summary metadata is available', async () => {
@@ -4468,7 +4838,7 @@ describe('ModelCatalogService', () => {
     };
     const makeTreePage = (
       nextCursor: string | null,
-      entries: Array<Record<string, unknown>>,
+      entries: Record<string, unknown>[],
     ) => Promise.resolve({
       ok: true,
       status: 200,
@@ -4572,7 +4942,7 @@ describe('ModelCatalogService', () => {
     };
     const makeTreePage = (
       nextCursor: string | null,
-      entries: Array<Record<string, unknown>>,
+      entries: Record<string, unknown>[],
     ) => Promise.resolve({
       ok: true,
       status: 200,
@@ -5009,7 +5379,7 @@ describe('ModelCatalogService', () => {
   it('keeps full-tree probes paginating past lookahead fallback limits', async () => {
     global.fetch = jest.fn((input: RequestInfo | URL) => {
       const url = String(input);
-      const makePage = (cursor: string | null, entries: Array<{ path: string; size?: number }>) => Promise.resolve({
+      const makePage = (cursor: string | null, entries: { path: string; size?: number }[]) => Promise.resolve({
         ok: true,
         status: 200,
         headers: {
@@ -5081,7 +5451,7 @@ describe('ModelCatalogService', () => {
     const cachedModelSpy = jest.spyOn(modelCatalogService, 'getCachedModel').mockImplementation((requestedModelId) => (
       requestedModelId === modelId ? cachedModel : null
     ));
-    const makePage = (cursor: string | null, entries: Array<{ path: string; size?: number }>) => Promise.resolve({
+    const makePage = (cursor: string | null, entries: { path: string; size?: number }[]) => Promise.resolve({
       ok: true,
       status: 200,
       headers: {
@@ -8145,6 +8515,37 @@ describe('ModelCatalogService', () => {
     expect(global.fetch).not.toHaveBeenCalled();
 
     service.dispose();
+  });
+
+  it.each([false, true])('cancels an outdated download probe after another file is installed (empty tree %s)', async empty => {
+    const service = new ModelCatalogService();
+    const pending = createDeferred<Response>();
+    const id = 'org/late-download';
+    const target: ModelMetadata = {
+      ...makeLocalModel(id), size: null, localPath: undefined, downloadProgress: 0,
+      downloadUrl: `https://huggingface.co/${id}/resolve/main/old.gguf`,
+      lifecycleStatus: LifecycleStatus.AVAILABLE, resolvedFileName: 'old.gguf', requiresTreeProbe: true,
+    };
+    global.fetch = jest.fn(() => pending.promise) as jest.Mock;
+    try {
+      const request = service.refreshModelMetadata(target, { includeDetails: false });
+      await waitForMockCallCount(global.fetch as jest.Mock, 1);
+      const current = {
+        ...makeLocalModel(id), resolvedFileName: 'new.gguf', localPath: 'new.gguf',
+        downloadUrl: `https://huggingface.co/${id}/resolve/main/new.gguf`,
+      };
+      mockedRegistry.getModel.mockReturnValue(current);
+      pending.resolve({
+        ok: true, status: 200,
+        json: async () => empty ? [] : [{ path: 'old.gguf', size: 2048 }],
+        headers: { get: () => null },
+      } as unknown as Response);
+      await expect(request).rejects.toMatchObject({ code: 'cancelled' });
+      expect(mockedRegistry.updateModel).not.toHaveBeenCalled();
+      expect(service.getCachedModel(id)?.resolvedFileName).toBe('new.gguf');
+    } finally {
+      service.dispose();
+    }
   });
 
   it('dedupes concurrent tree probes for the same repo and revision', async () => {

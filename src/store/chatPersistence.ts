@@ -1,3 +1,5 @@
+import { sanitizeLocalToolRun } from '../types/localTools';
+import { hasAssistantTurnProgress } from '../utils/localTools';
 import {
   getThreadActiveModelId,
   type ChatMessage,
@@ -21,8 +23,11 @@ import {
   normalizePersistedChatAttachment,
   MAX_CHAT_ATTACHMENTS_BY_KIND,
   toLegacyChatImageAttachment,
+  toGenericChatAttachmentFromLegacyImageAttachment,
 } from '../utils/chatAttachments';
 import type { AppStorageFacade } from './storage';
+import { ADVANCED_GENERATION_KEYS, sanitizeAdvancedGenerationParameters } from '../utils/generationControls';
+import { sanitizeModelLoadParameters, type ModelLoadParameters } from '../services/SettingsStore';
 import { performanceMonitor } from '../services/PerformanceMonitor';
 import {
   createChatBranchBaseSemanticIdentity,
@@ -94,7 +99,42 @@ export interface ChatThreadRecord {
   commitRevision?: number;
 }
 
-export interface ChatStreamingProgressRecord {
+type ChatProgressConfiguration = Pick<ChatMessage,
+  'generationSnapshot' | 'loadProfileSnapshot' | 'structuredOutput' | 'toolRun'>;
+
+/** Historical provenance is never applied as settings or automatically replayed. */
+function sanitizeCapturedLoadProfile(value: unknown): ModelLoadParameters {
+  const input = value !== null && typeof value === 'object' ? value as Partial<ModelLoadParameters> : undefined;
+  const profile = sanitizeModelLoadParameters(input);
+  // Settings deliberately stay at one slot; history must retain the actual
+  // transient two-slot allocation used by an explicitly selected answer.
+  return input?.parallelSlots === 2 ? { ...profile, parallelSlots: 2 } : profile;
+}
+
+function hasOwnedProgressToolRun(value: Record<string, unknown>): boolean {
+  if (value.toolRun == null) return true;
+  const toolRun = sanitizeLocalToolRun(value.toolRun);
+  return toolRun !== undefined
+    && toolRun.threadId === readRequiredString(value.threadId)
+    && toolRun.id === readRequiredString(value.messageId);
+}
+
+function parseProgressConfiguration(value: Record<string, unknown>): ChatProgressConfiguration {
+  const generationSnapshot = parseBranchParamsSnapshot(value.generationSnapshot) ?? undefined;
+  const loadProfileSnapshot = value.loadProfileSnapshot == null ? undefined
+    : sanitizeCapturedLoadProfile(value.loadProfileSnapshot);
+  const output = value.structuredOutput;
+  const mode = output && typeof output === 'object' && 'mode' in output ? output.mode : undefined;
+  return {
+    ...(generationSnapshot ? { generationSnapshot } : {}),
+    ...(value.toolRun && hasOwnedProgressToolRun(value) ? { toolRun: sanitizeLocalToolRun(value.toolRun) } : {}),
+    ...(loadProfileSnapshot ? { loadProfileSnapshot } : {}),
+    ...(mode === 'json_object' || mode === 'json_schema' || mode === 'gbnf'
+      ? { structuredOutput: { mode, status: 'incomplete', error: 'interrupted' } as const } : {}),
+  };
+}
+
+export interface ChatStreamingProgressRecord extends ChatProgressConfiguration {
   schemaVersion: typeof CHAT_STREAM_PROGRESS_SCHEMA_VERSION;
   threadId: string;
   messageId: string;
@@ -112,7 +152,7 @@ export interface ChatStreamingProgressRecord {
 
 type ChatStreamingProgressSlot = 0 | 1;
 
-interface ChatStreamingOperationRecord {
+interface ChatStreamingOperationRecord extends ChatProgressConfiguration {
   schemaVersion: typeof CHAT_STREAM_PROGRESS_STORAGE_SCHEMA_VERSION;
   threadId: string;
   messageId: string;
@@ -130,6 +170,7 @@ type ChatStreamingOperationInput = Pick<
   | 'createdAt'
   | 'regeneratesMessageId'
   | 'branchReplacement'
+  | keyof ChatProgressConfiguration
 >;
 
 interface ChatStreamingProgressCheckpointRecord {
@@ -201,6 +242,8 @@ export type ChatStreamingProgressWriteResult =
   | {
       status: 'rejected';
       reason:
+        | 'empty_progress'
+        | 'invalid_tool_run'
         | 'content_too_large'
         | 'thought_too_large'
         | 'operation_too_large'
@@ -602,6 +645,14 @@ function sanitizePersistedChatAttachmentValue(
       : toLegacyChatImageAttachment(genericAttachment) ?? genericAttachment;
   }
 
+  // Document images materialized by the chat hook still use the legacy image shape.
+  // Normalize their linkage before the existing message-owner reconciliation.
+  if (value && typeof value === 'object' && !Array.isArray(value)
+    && !('kind' in value) && (value as Partial<ChatImageAttachment>).source === 'derived_processor') {
+    const derived = toGenericChatAttachmentFromLegacyImageAttachment(value as ChatImageAttachment);
+    return derived ? normalizePersistedChatAttachment(derived, { threadId, messageId }) : null;
+  }
+
   return sanitizePersistedChatImageAttachment(value, threadId, messageId);
 }
 
@@ -916,10 +967,27 @@ export function sanitizeChatMessageForPersistence(message: ChatMessage, threadId
   const attachments = sanitizePersistedChatMessageAttachments(message, threadId);
   const contentParts = sanitizePersistedChatMessageContentParts(message);
   const inferenceMetrics = sanitizeInferenceCompletionTelemetry(message.inferenceMetrics);
+  const generationSnapshot = message.generationSnapshot === undefined ? undefined
+    : parseBranchParamsSnapshot(message.generationSnapshot) ?? undefined;
+  const loadProfileSnapshot = message.loadProfileSnapshot === undefined ? undefined
+    : sanitizeCapturedLoadProfile(message.loadProfileSnapshot);
+  const toolRun = message.role === 'assistant' && message.toolRun?.threadId === threadId
+    ? sanitizeLocalToolRun(message.toolRun) : undefined;
+  const rawOutput = message.structuredOutput;
+  const structuredOutput: ChatMessage['structuredOutput'] = rawOutput
+    && ['text', 'json_object', 'json_schema', 'gbnf'].includes(rawOutput.mode)
+    && ['not_applicable', 'valid', 'invalid', 'incomplete'].includes(rawOutput.status)
+    ? { mode: rawOutput.mode, status: rawOutput.status,
+      ...(['invalid_json', 'not_an_object', 'schema_mismatch', 'result_limit', 'interrupted'].includes(rawOutput.error ?? '')
+        ? { error: rawOutput.error } : {}) } : undefined;
   if (
     attachments === message.attachments
     && contentParts === message.contentParts
     && inferenceMetrics === message.inferenceMetrics
+    && JSON.stringify(generationSnapshot) === JSON.stringify(message.generationSnapshot)
+    && JSON.stringify(loadProfileSnapshot) === JSON.stringify(message.loadProfileSnapshot)
+    && JSON.stringify(structuredOutput) === JSON.stringify(message.structuredOutput)
+    && JSON.stringify(toolRun) === JSON.stringify(message.toolRun)
   ) {
     return message;
   }
@@ -929,6 +997,10 @@ export function sanitizeChatMessageForPersistence(message: ChatMessage, threadId
     ...(attachments ? { attachments } : { attachments: undefined }),
     ...(contentParts ? { contentParts } : { contentParts: undefined }),
     ...(inferenceMetrics ? { inferenceMetrics } : { inferenceMetrics: undefined }),
+    generationSnapshot,
+    loadProfileSnapshot,
+    structuredOutput,
+    toolRun,
   };
 }
 
@@ -1046,6 +1118,7 @@ function parseBranchParamsSnapshot(value: unknown): GenerationParamsSnapshot | n
 
   const allowedKeys = new Set([
     'temperature',
+    ...ADVANCED_GENERATION_KEYS,
     'topP',
     'topK',
     'minP',
@@ -1081,6 +1154,7 @@ function parseBranchParamsSnapshot(value: unknown): GenerationParamsSnapshot | n
   }
 
   return {
+    ...sanitizeAdvancedGenerationParameters(value),
     temperature: value.temperature as number,
     topP: value.topP as number,
     topK: typeof value.topK === 'number' ? value.topK : undefined,
@@ -1360,6 +1434,7 @@ export function parseChatStreamingProgressRecord(
     || (hasBranchReplacement && !branchReplacement)
     || (branchReplacement != null && regeneratesMessageId != null)
     || branchReplacement?.insertedModelSwitchMessage?.id === messageId
+    || !hasOwnedProgressToolRun(value)
   ) {
     return { ok: false, reason: 'invalid_shape' };
   }
@@ -1380,6 +1455,7 @@ export function parseChatStreamingProgressRecord(
       revision: value.revision,
       regeneratesMessageId: regeneratesMessageId ?? undefined,
       branchReplacement: branchReplacement ?? undefined,
+      ...parseProgressConfiguration(value),
     },
   };
 }
@@ -1514,6 +1590,10 @@ function parseChatStreamingOperationValue(
     'createdAt',
     'regeneratesMessageId',
     'branchReplacement',
+    'generationSnapshot',
+    'loadProfileSnapshot',
+    'structuredOutput',
+    'toolRun',
   ]);
   const threadId = readRequiredString(value.threadId);
   const messageId = readRequiredString(value.messageId);
@@ -1541,6 +1621,7 @@ function parseChatStreamingOperationValue(
     || (hasBranchReplacement && !branchReplacement)
     || (branchReplacement != null && regeneratesMessageId != null)
     || branchReplacement?.insertedModelSwitchMessage?.id === messageId
+    || !hasOwnedProgressToolRun(value)
   ) {
     return null;
   }
@@ -1553,6 +1634,7 @@ function parseChatStreamingOperationValue(
     createdAt: value.createdAt,
     regeneratesMessageId: regeneratesMessageId ?? undefined,
     branchReplacement: branchReplacement ?? undefined,
+    ...parseProgressConfiguration(value),
   };
 }
 
@@ -1964,6 +2046,7 @@ function readChatStreamingProgressState(
     revision: manifest.revision,
     regeneratesMessageId: operation.regeneratesMessageId,
     branchReplacement: operation.branchReplacement,
+    ...parseProgressConfiguration({ ...operation }),
   };
   return {
     ok: true,
@@ -1988,6 +2071,9 @@ export function readChatStreamingProgressRecord(
   threadId: string,
 ): ChatPersistenceReadResult<ChatStreamingProgressRecord> {
   const result = readChatStreamingProgressState(storage, threadId);
+  if (result.ok && !hasAssistantTurnProgress(result.progress)) {
+    return { ok: false, reason: 'invalid_shape' };
+  }
   return result.ok
     ? { ok: true, value: result.progress }
     : result;
@@ -2068,6 +2154,12 @@ function hasSameProgressOperationIdentity(
     && left.modelId === right.modelId
     && left.createdAt === right.createdAt
     && left.regeneratesMessageId === right.regeneratesMessageId
+    && (left.generationSnapshot === right.generationSnapshot
+      || hasSameJsonShape(left.generationSnapshot, right.generationSnapshot))
+    && (left.loadProfileSnapshot === right.loadProfileSnapshot
+      || hasSameJsonShape(left.loadProfileSnapshot, right.loadProfileSnapshot))
+    && (left.structuredOutput === right.structuredOutput
+      || hasSameJsonShape(left.structuredOutput, right.structuredOutput))
     && (
       left.branchReplacement === right.branchReplacement
       || hasSameJsonShape(left.branchReplacement, right.branchReplacement)
@@ -2079,6 +2171,7 @@ function hasSameProgressSnapshot(
   right: ChatStreamingProgressRecord,
 ): boolean {
   return hasSameProgressOperationIdentity(left, right)
+    && (left.toolRun === right.toolRun || hasSameJsonShape(left.toolRun, right.toolRun))
     && left.content === right.content
     && left.thoughtContent === right.thoughtContent
     && left.tokensPerSec === right.tokensPerSec
@@ -2147,6 +2240,7 @@ function createProgressOperationRecord(
     messageId: progress.messageId,
     modelId: progress.modelId,
     createdAt: progress.createdAt,
+    ...parseProgressConfiguration({ ...progress }),
     ...(progress.regeneratesMessageId
       ? { regeneratesMessageId: progress.regeneratesMessageId }
       : null),
@@ -2482,9 +2576,16 @@ export function writeChatStreamingProgressRecord(
   storage: AppStorageFacade,
   progress: ChatStreamingProgressRecord,
 ): ChatStreamingProgressWriteResult {
+  if (!hasOwnedProgressToolRun({ ...progress })) {
+    return { status: 'rejected', reason: 'invalid_tool_run' };
+  }
   const oversized = rejectOversizedProgress(progress);
   if (oversized) {
     return oversized;
+  }
+
+  if (!hasAssistantTurnProgress(progress)) {
+    return { status: 'rejected', reason: 'empty_progress' };
   }
 
   const writerStates = getChatStreamingProgressWriterStateMap(storage);
@@ -2535,7 +2636,9 @@ export function writeChatStreamingProgressRecord(
     }
   }
 
-  if (!currentState || currentState.progress.messageId !== progress.messageId) {
+  if (!currentState || currentState.progress.messageId !== progress.messageId
+    || (currentState.progress.toolRun !== progress.toolRun
+      && !hasSameJsonShape(currentState.progress.toolRun, progress.toolRun))) {
     return writeInitialProgressCheckpoint(storage, progress, currentState, writerStates);
   }
 
@@ -2756,11 +2859,7 @@ export function listChatThreadStorageKeys(storage: Pick<AppStorageFacade, 'getAl
 }
 
 function hasPersistableAssistantContent(message: ChatMessage): boolean {
-  return (
-    message.content.trim().length > 0 ||
-    (message.thoughtContent?.trim().length ?? 0) > 0 ||
-    Boolean(message.errorCode || message.errorMessage)
-  );
+  return hasAssistantTurnProgress(message) || Boolean(message.errorCode || message.errorMessage);
 }
 
 function isEmptyAssistantProgressPlaceholder(message: ChatMessage): boolean {
@@ -2779,13 +2878,15 @@ export function sanitizeChatThreadForPersistence(thread: ChatThread): ChatThread
   let removedEmptyProgressPlaceholder = false;
   let changedMessages = false;
   const messages = thread.messages.flatMap((message) => {
-    if (isEmptyAssistantProgressPlaceholder(message)) {
+    const sanitizedMessage = sanitizeChatMessageForPersistence(message, thread.id);
+    // Ownership and shape sanitation must happen before deciding whether a
+    // canonical tool call gives this assistant placeholder durable progress.
+    if (isEmptyAssistantProgressPlaceholder(sanitizedMessage)) {
       removedEmptyProgressPlaceholder = true;
       changedMessages = true;
       return [];
     }
 
-    const sanitizedMessage = sanitizeChatMessageForPersistence(message, thread.id);
     if (sanitizedMessage !== message) {
       changedMessages = true;
     }
@@ -2799,7 +2900,7 @@ export function sanitizeChatThreadForPersistence(thread: ChatThread): ChatThread
 
   const hasPersistedStreamingMessage = messages.some((message) => message.state === 'streaming');
   const status =
-    (thread.status === 'generating' || thread.status === 'stopped') && !hasPersistedStreamingMessage
+    removedEmptyProgressPlaceholder && (thread.status === 'generating' || thread.status === 'stopped') && !hasPersistedStreamingMessage
       ? 'idle'
       : thread.status;
 
@@ -2828,6 +2929,7 @@ export function recoverStaleStreamingThread(thread: ChatThread, now = Date.now()
     return {
       ...message,
       state: 'stopped' as const,
+      ...(message.toolRun ? { toolRun: sanitizeLocalToolRun(message.toolRun, true) } : {}),
     };
   });
 
@@ -2850,7 +2952,8 @@ export function recoverChatThreadFromStreamingProgress(
   now = Date.now(),
   durableCommitRevision?: number,
 ): ChatStreamingProgressRecoveryResult {
-  if (progress.threadId !== thread.id || progress.modelId !== getThreadActiveModelId(thread)) {
+  if (progress.threadId !== thread.id || progress.modelId !== getThreadActiveModelId(thread)
+    || !hasOwnedProgressToolRun({ ...progress })) {
     return { outcome: 'mismatched' };
   }
 
@@ -2858,7 +2961,7 @@ export function recoverChatThreadFromStreamingProgress(
     return { outcome: 'stale' };
   }
 
-  if (progress.content.trim().length === 0 && (progress.thoughtContent?.trim().length ?? 0) === 0) {
+  if (!hasAssistantTurnProgress(progress)) {
     return { outcome: 'empty' };
   }
 
@@ -2909,6 +3012,8 @@ export function recoverChatThreadFromStreamingProgress(
       tokensPerSec: progress.tokensPerSec,
       createdAt: progress.createdAt,
       state: 'stopped',
+      ...parseProgressConfiguration({ ...progress }),
+      ...(progress.toolRun ? { toolRun: sanitizeLocalToolRun(progress.toolRun, true) } : {}),
     };
     const completedAt = Math.max(thread.updatedAt, progress.persistedAt, now);
     const recoveredThread = materializeChatBranchReplacementThread({
@@ -2982,6 +3087,8 @@ export function recoverChatThreadFromStreamingProgress(
     createdAt: progress.createdAt,
     state: 'stopped',
     regeneratesMessageId: progress.regeneratesMessageId,
+    ...parseProgressConfiguration({ ...progress }),
+    ...(progress.toolRun ? { toolRun: sanitizeLocalToolRun(progress.toolRun, true) } : {}),
   };
   const messages = matchingMessage
     ? thread.messages.map((message, index) => (index === matchingIndex ? recoveredMessage : message))

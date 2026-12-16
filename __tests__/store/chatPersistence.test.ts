@@ -43,6 +43,7 @@ import { storage } from '../../src/store/storage';
 import { performanceMonitor } from '../../src/services/PerformanceMonitor';
 import type { ChatAttachment } from '../../src/types/attachments';
 import type { ChatThread } from '../../src/types/chat';
+import type { LocalToolRun } from '../../src/types/localTools';
 import {
   MAX_CHAT_IMAGE_ATTACHMENTS,
   MAX_CHAT_IMAGE_ATTACHMENT_BYTES,
@@ -57,6 +58,153 @@ import {
 } from '../../src/store/chatBranchReplacement';
 
 const LEGACY_MAX_CHAT_VIDEO_DERIVED_FRAME_ATTACHMENTS = 8;
+
+it('does not checkpoint an initial empty tool envelope', () => {
+  const progress = buildProgress('empty-tool-checkpoint', { content: '', thoughtContent: undefined,
+    toolRun: { id: 'empty-tool-checkpoint-assistant-progress', threadId: 'empty-tool-checkpoint',
+      settings: { enabled: true, allowedTools: ['calculate'], toolChoice: 'auto' },
+      phase: 'tools', status: 'running', rounds: [] } });
+  const before = listChatStreamingProgressStorageKeys(storage);
+  expect(writeChatStreamingProgressRecord(storage, progress)).toEqual({ status: 'rejected', reason: 'empty_progress' });
+  expect(listChatStreamingProgressStorageKeys(storage)).toEqual(before);
+});
+
+it.each(['regenerate', 'branch'] as const)('classifies legacy %s empty tool checkpoint as empty instead of materializing replacement history', (mode) => {
+  const thread = buildBranchRecoveryThread(`empty-tool-recovery-${mode}`);
+  const originalMessages = thread.messages;
+  if (mode === 'regenerate') {
+    thread.messages = thread.messages.slice(0, -1);
+    thread.activeModelId = 'author/model-q4';
+  }
+  const progress = mode === 'branch'
+    ? buildBranchProgress(thread.id, { content: '', thoughtContent: undefined })
+    : buildProgress(thread.id, { content: '', thoughtContent: undefined, createdAt: 6, persistedAt: 120,
+      regeneratesMessageId: thread.messages.at(-1)!.id });
+  progress.toolRun = { id: progress.messageId, threadId: thread.id,
+    settings: { enabled: true, allowedTools: ['calculate'], toolChoice: 'auto' }, phase: 'tools', status: 'interrupted', rounds: [] };
+  expect(recoverChatThreadFromStreamingProgress(thread, 100, progress, 130, 7)).toEqual({ outcome: 'empty' });
+  expect(thread.messages).toEqual(mode === 'regenerate' ? originalMessages.slice(0, -1) : originalMessages);
+});
+
+it('drops only empty tool placeholders and retains real parsed round content during cold recovery', () => {
+  const thread = buildThread('empty-tool-placeholder');
+  const emptyRun: LocalToolRun = { id: thread.messages[0].id, threadId: thread.id,
+    settings: { enabled: true, allowedTools: ['calculate'], toolChoice: 'auto' },
+    phase: 'tools', status: 'running', rounds: [] };
+  thread.messages[0] = { ...thread.messages[0], content: '', thoughtContent: '', toolRun: emptyRun };
+  expect(recoverStaleStreamingThread(thread, 20).messages).toEqual([]);
+  thread.messages[0].toolRun = { ...emptyRun, rounds: [{ index: 0, content: 'Confirmed parsed assistant content', calls: [] }] };
+  const recovered = recoverStaleStreamingThread(thread, 20);
+  expect(recovered.messages).toHaveLength(1);
+  expect(recovered.messages[0]).toMatchObject({ state: 'stopped', toolRun: { status: 'interrupted',
+    rounds: [{ content: 'Confirmed parsed assistant content', calls: [] }] } });
+});
+
+it('does not let malformed tool history manufacture replacement progress', () => {
+  const thread = buildBranchRecoveryThread('malformed-tool-envelope');
+  const progress = buildBranchProgress(thread.id, { content: '', thoughtContent: undefined,
+    toolRun: { rounds: [{ calls: [{}] }] } as unknown as LocalToolRun });
+  expect(recoverChatThreadFromStreamingProgress(thread, 100, progress, 130, 7)).toEqual({ outcome: 'mismatched' });
+  thread.messages = [{ ...thread.messages[1], content: '', state: 'streaming', toolRun: progress.toolRun }];
+  expect(recoverStaleStreamingThread(thread).messages).toEqual([]);
+  thread.messages[0].toolRun = { id: thread.messages[0].id, threadId: 'another-chat',
+    settings: { enabled: true, allowedTools: ['calculate'], toolChoice: 'auto' }, phase: 'tools', status: 'running',
+    rounds: [{ index: 0, content: '', calls: [{ id: 'wrong-owner', name: 'calculate', arguments: '{"expression":"2+2"}', status: 'proposed' }] }] };
+  expect(recoverStaleStreamingThread(thread).messages).toEqual([]);
+});
+
+it('recovers tool-only progress as cancelled history without creating executor work', () => {
+  const thread = buildBranchRecoveryThread('tool-only-recovery');
+  const progress = buildBranchProgress(thread.id, { content: '', thoughtContent: undefined });
+  progress.toolRun = { id: progress.messageId, threadId: thread.id,
+    settings: { enabled: true, allowedTools: ['calculate'], toolChoice: 'auto' }, phase: 'tools', status: 'running', rounds: [
+      { index: 0, content: '', calls: [
+        { id: 'already-completed', name: 'calculate', arguments: '{"expression":"2+2"}', status: 'completed', result: '{"ok":true,"result":4}' },
+        { id: 'not-settled', name: 'calculate', arguments: '{"expression":"3+3"}', status: 'running' },
+      ] },
+    ] };
+  expect(writeChatStreamingProgressRecord(storage, progress).status).toBe('written');
+  const readback = readChatStreamingProgressRecord(storage, thread.id);
+  if (!readback.ok) throw new Error('Tool progress missing');
+  const recovered = recoverChatThreadFromStreamingProgress(thread, 100, readback.value, 130, 7);
+  expect(recovered).toMatchObject({ outcome: 'recovered', thread: { status: 'stopped' } });
+  if (recovered.outcome !== 'recovered') throw new Error('Tool history not recovered');
+  expect(recovered.thread.messages.at(-1)).toMatchObject({ content: '', state: 'stopped', toolRun: { status: 'interrupted',
+    rounds: [{ calls: [{ id: 'already-completed', status: 'completed', result: '{"ok":true,"result":4}' },
+      { id: 'not-settled', status: 'cancelled' }] }] } });
+  expect(recoverStaleStreamingThread(recovered.thread, 140).messages).toEqual(recovered.thread.messages);
+});
+
+it.each([
+  { field: 'threadId', content: '' }, { field: 'id', content: '' },
+  { field: 'threadId', content: 'Available user text' }, { field: 'id', content: 'Available user text' },
+] as const)('rejects a checkpoint with foreign tool $field ownership and content="$content"', ({ field, content }) => {
+  const thread = buildBranchRecoveryThread(`foreign-checkpoint-${field}-${content.length}`);
+  const progress = buildBranchProgress(thread.id, { content, thoughtContent: undefined });
+  progress.toolRun = { id: progress.messageId, threadId: thread.id,
+    settings: { enabled: true, allowedTools: ['calculate'], toolChoice: 'auto' }, phase: 'tools', status: 'running',
+    rounds: [{ index: 0, content: '', calls: [{ id: 'owned-call', name: 'calculate', arguments: '{"expression":"2+2"}', status: 'proposed' }] }] };
+  expect(writeChatStreamingProgressRecord(storage, progress).status).toBe('written');
+  const operationKey = getChatStreamingOperationStorageKey(thread.id, 0);
+  const operation = JSON.parse(storage.getString(operationKey)!);
+  operation.toolRun[field] = 'foreign-owner';
+  storage.set(operationKey, JSON.stringify(operation));
+  expect(readChatStreamingProgressRecord(storage, thread.id)).toEqual({ ok: false, reason: 'invalid_shape' });
+  progress.toolRun = { ...progress.toolRun, [field]: 'foreign-owner' };
+  expect(recoverChatThreadFromStreamingProgress(thread, 100, progress, 130, 7)).toEqual({ outcome: 'mismatched' });
+  storage.set(getChatStreamingProgressStorageKey(thread.id), JSON.stringify(progress));
+  expect(readChatStreamingProgressRecord(storage, thread.id)).toEqual({ ok: false, reason: 'invalid_shape' });
+  expect(writeChatStreamingProgressRecord(storage, { ...progress, revision: 4, persistedAt: 121 }))
+    .toEqual({ status: 'rejected', reason: 'invalid_tool_run' });
+});
+
+it.each(['json_schema', 'gbnf'] as const)('recovers exact interrupted %s content and its immutable configuration from the progress journal', (mode) => {
+  const thread = buildThread(`structured-progress-${mode}`);
+  const generationSnapshot = { ...thread.paramsSnapshot, nProbs: 0,
+    output: mode === 'gbnf' ? { mode, grammar: 'root ::= "<think>x</think>"' }
+      : { mode, schema: '{"type":"object"}' },
+    template: { now: 1234, prefillText: '' } };
+  const loadProfileSnapshot = { contextSize: 2048, gpuLayers: null, kvCacheType: 'auto' as const, loraAdapters: [] };
+  const progress = buildProgress(thread.id, {
+    messageId: thread.messages[0].id, createdAt: 1,
+    content: mode === 'gbnf' ? '<think>x</think>' : '{"value":"<think>x</think>"',
+    thoughtContent: undefined, generationSnapshot, loadProfileSnapshot,
+    structuredOutput: { mode, status: 'incomplete', error: 'interrupted' },
+  });
+  expect(writeChatStreamingProgressRecord(storage, progress).status).toBe('written');
+  const readback = readChatStreamingProgressRecord(storage, thread.id);
+  expect(readback.ok).toBe(true);
+  if (!readback.ok) { throw new Error('Progress missing'); }
+  const recovered = recoverChatThreadFromStreamingProgress(thread, 1, readback.value, 30);
+  expect(recovered).toMatchObject({ outcome: 'recovered', thread: { status: 'stopped', messages: [
+    { content: progress.content, state: 'stopped', generationSnapshot,
+      loadProfileSnapshot, structuredOutput: { mode, status: 'incomplete', error: 'interrupted' } },
+  ] } });
+  const serialize = jest.spyOn(JSON, 'stringify');
+  try {
+    expect(writeChatStreamingProgressRecord(storage, { ...progress, revision: 4, persistedAt: 21,
+      content: progress.content + ' ' }).status).toBe('written');
+    // Immutable snapshots are stored once in the operation record. Subsequent
+    // flushes compare retained references and serialize only content deltas.
+    expect(serialize.mock.calls.some(([value]) => value === generationSnapshot || value === loadProfileSnapshot
+      || value === progress.structuredOutput || (value && typeof value === 'object' && 'generationSnapshot' in value))).toBe(false);
+  } finally { serialize.mockRestore(); }
+  expect(writeChatStreamingProgressRecord(storage, { ...progress, revision: 4, persistedAt: 21,
+    generationSnapshot: { ...generationSnapshot, nProbs: 1 } })).toEqual({ status: 'stale' });
+});
+
+it('preserves stopped status when sanitizing a response configuration snapshot', () => {
+  const thread = buildThread('stopped-snapshot');
+  thread.status = 'stopped';
+  thread.messages[0] = { ...thread.messages[0], state: 'stopped',
+    generationSnapshot: { ...thread.paramsSnapshot, nProbs: -1 },
+    structuredOutput: { mode: 'json_object', status: 'incomplete', error: 'interrupted' } };
+  const sanitized = sanitizeChatThreadForPersistence(thread);
+  expect(sanitized.status).toBe('stopped');
+  expect(sanitized.messages[0]).toMatchObject({ content: 'Partial response', state: 'stopped',
+    structuredOutput: { mode: 'json_object', status: 'incomplete', error: 'interrupted' } });
+  expect(sanitized.messages[0].generationSnapshot?.nProbs).toBe(0);
+});
 
 function buildThread(id: string): ChatThread {
   return {
@@ -1757,7 +1905,7 @@ describe('chatPersistence', () => {
     expect(JSON.stringify(attachments)).not.toContain('orphan-derived-frame');
   });
 
-  it('round-trips bounded document-derived images only while their document linkage is valid', () => {
+  it.each(['generic', 'legacy'] as const)('round-trips bounded %s document-derived images only while their document linkage and paths are valid', (shape) => {
     const threadId = 'thread-document-assets';
     const messageId = 'user-document-assets';
     const documentId = 'document-with-assets';
@@ -1812,6 +1960,33 @@ describe('chatPersistence', () => {
       fileName: 'malformed-document-asset.png',
       derivedFromAssetId: -1,
     };
+    const foreignImage: ChatAttachment = {
+      ...documentImages[0],
+      id: 'foreign-document-asset',
+      localUri: 'test-dir/chat-attachments/foreign-thread/foreign-document-asset.png',
+      fileName: 'foreign-document-asset.png',
+    };
+    const derivedImages = [...documentImages, orphanImage, malformedImage, foreignImage].map((attachment) => {
+      if (shape === 'generic' || attachment.kind !== 'image') {
+        return attachment;
+      }
+      return {
+        id: attachment.id,
+        threadId: attachment.threadId,
+        messageId: attachment.messageId,
+        localUri: attachment.localUri,
+        pathCategory: attachment.pathCategory,
+        fileName: attachment.fileName,
+        mediaType: attachment.mimeType,
+        size: attachment.sizeBytes,
+        width: attachment.image?.width,
+        height: attachment.image?.height,
+        source: 'derived_processor' as const,
+        createdAt: attachment.createdAt,
+        derivedFromAttachmentId: attachment.derivedFromAttachmentId,
+        derivedFromAssetId: attachment.derivedFromAssetId,
+      };
+    });
     const userImages = [copiedImageAttachment, secondCopiedImageAttachment].map((attachment, index) => ({
       ...attachment,
       id: `user-image-${index}`,
@@ -1832,9 +2007,7 @@ describe('chatPersistence', () => {
         // sanitized same-message set rather than relying on encounter order.
         attachments: [
           ...userImages,
-          ...documentImages,
-          orphanImage,
-          malformedImage,
+          ...derivedImages,
           documentAttachment,
         ],
       }],
@@ -1873,6 +2046,7 @@ describe('chatPersistence', () => {
     expect(JSON.stringify(attachments)).not.toContain('document-asset-2');
     expect(JSON.stringify(attachments)).not.toContain('orphan-document-asset');
     expect(JSON.stringify(attachments)).not.toContain('malformed-document-asset');
+    expect(JSON.stringify(attachments)).not.toContain('foreign-document-asset');
   });
 
   it('bounds and sanitizes untrusted v3 document metadata without rejecting the attachment', () => {

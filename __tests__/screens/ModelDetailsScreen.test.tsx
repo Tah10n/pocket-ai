@@ -1,10 +1,13 @@
 import React from 'react';
-import { act, fireEvent, render } from '@testing-library/react-native';
-import { Alert, Linking } from 'react-native';
+import { act, fireEvent, render, within } from '@testing-library/react-native';
+import { Alert, Linking, StyleSheet } from 'react-native';
+import { Input } from '../../src/components/ui/input';
+import * as KeyboardBoundary from '../../src/components/ui/ModalKeyboardBoundary';
 import { ModelDetailsScreen } from '../../src/ui/screens/ModelDetailsScreen';
 import { useDownloadStore } from '../../src/store/downloadStore';
 import { EngineStatus, LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../src/types/models';
 import { buildModelCapabilitySnapshot } from '../../src/utils/modelCapabilities';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 import { buildProjectorArtifactId } from '../../src/utils/modelProjectors';
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -20,6 +23,9 @@ jest.mock('react-i18next', () => ({
   },
   useTranslation: () => ({
     t: (key: string, options?: Record<string, unknown>) => {
+      if (key === 'models.sizeWithCompanions') {
+        return `${String(options?.size)} including companion files`;
+      }
       if (key === 'models.variantSelectorAccessibilityLabel') {
         return `${key}:${String(options?.modelName ?? '')}:${String(options?.value ?? '')}`;
       }
@@ -142,13 +148,17 @@ jest.mock('../../src/components/ui/pressable', () => {
 });
 
 jest.mock('../../src/components/ui/ScreenShell', () => ({
-  joinClassNames: (...values: Array<string | undefined | false>) => values.filter(Boolean).join(' '),
+  joinClassNames: (...values: (string | undefined | false)[]) => values.filter(Boolean).join(' '),
   ScreenHeaderShell: ({ children }: any) => children,
   ScreenAndroidContentBlurTarget: (props: any) => {
     lastContentBlurTargetProps = props;
     return props.children;
   },
-  ScreenRoot: ({ children }: any) => children,
+  ScreenRoot: ({ children, avoidKeyboard }: any) => {
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
+    return mockReact.createElement(View, { testID: avoidKeyboard ? 'keyboard-aware-root' : 'plain-root' }, children);
+  },
   ScreenContent: ({ children, ...props }: any) => {
     screenContentProps.push(props);
     return children;
@@ -173,10 +183,10 @@ jest.mock('../../src/components/ui/ScreenShell', () => ({
     const { Pressable } = jest.requireActual('react-native');
     return mockReact.createElement(Pressable, { onPress, ...props }, children);
   },
-  ScreenBadge: ({ children }: any) => {
+  ScreenBadge: ({ children, accessibilityLabel }: any) => {
     const mockReact = jest.requireActual('react');
     const { View, Text } = jest.requireActual('react-native');
-    return mockReact.createElement(View, null, mockReact.createElement(Text, null, children));
+    return mockReact.createElement(View, null, mockReact.createElement(Text, { accessibilityLabel }, children));
   },
   ScreenChip: ({ label, children }: any) => {
     const mockReact = jest.requireActual('react');
@@ -328,6 +338,7 @@ jest.mock('../../src/services/ModelCatalogService', () => ({
   getModelCatalogErrorMessage: jest.fn(() => 'Could not load'),
   modelCatalogService: {
     getCachedModel: jest.fn(() => mockDetailModel),
+    reestimateSelection: jest.fn((model: ModelMetadata) => model),
     getModelDetails: jest.fn().mockResolvedValue(mockDetailModel),
     refreshModelMetadata: jest.fn().mockResolvedValue(mockDetailModel),
   },
@@ -362,6 +373,14 @@ jest.mock('../../src/services/HardwareListenerService', () => ({
 
 jest.mock('../../src/services/LLMEngineService', () => ({
   llmEngineService: {
+    getState: () => mockEngineState,
+    subscribe: (listener: (state: typeof mockEngineState) => void) => { listener(mockEngineState); return () => {}; },
+    getEffectiveLoadParameters: () => {
+      const { getModelLoadParametersForModel } = jest.requireMock('../../src/services/SettingsStore');
+      return mockEngineState.status === 'ready' ? getModelLoadParametersForModel(mockEngineState.activeModelId) : null;
+    },
+    hasActiveCompletion: () => false,
+    hasActiveContextOperation: () => false,
     ensurePersistedCapabilitySnapshot: (model: any) => {
       if (!model) {
         return null;
@@ -391,6 +410,10 @@ jest.mock('../../src/services/LLMEngineService', () => ({
 jest.mock('../../src/services/LocalStorageRegistry', () => ({
   registry: {
     getModel: (...args: any[]) => mockRegistryGetModel(...args),
+    getModels: () => {
+      const model = mockRegistryGetModel(mockDetailModel.id);
+      return model ? [model] : [];
+    },
     getModelsRevision: jest.fn(() => 0),
     subscribeModels: jest.fn(() => () => {}),
   },
@@ -401,6 +424,7 @@ jest.mock('../../src/services/StorageManagerService', () => ({
 }));
 
 jest.mock('../../src/services/SettingsStore', () => ({
+  sanitizeModelLoadParameters: jest.requireActual('../../src/services/SettingsStore').sanitizeModelLoadParameters,
   DEFAULT_MODEL_LOAD_PARAMETERS: {
     contextSize: 4096,
     gpuLayers: null,
@@ -506,6 +530,103 @@ describe('ModelDetailsScreen', () => {
     expect(lastErrorReportSheetProps?.androidContentBlurTargetRef).toBe(blurTarget);
   });
 
+  it.each([true, false])('keeps a downloaded embedding file independent of chat settings and memory estimates (GGUF label %s)', async quantized => {
+    const specialized: ModelMetadata = { ...mockDetailModel, localPath: 'embedding.gguf',
+      fitsInRam: true, memoryFitDecision: 'fits_high_confidence', gguf: quantized ? { sizeLabel: 'Q8_0' } : undefined,
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, tags: [], architectures: [], modelType: undefined,
+      roleEvidence: [{ role: 'embedding', source: 'pipeline_tag', confidence: 'declared' }] };
+    mockRegistryGetModel.mockReturnValue({
+      ...specialized,
+      thinkingCapability: bindThinkingCapability(specialized, { detectedAt: 1, supportsThinking: true, canDisableThinking: true }),
+    });
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(specialized);
+    modelCatalogService.getModelDetails.mockResolvedValue(specialized);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('resources.select')).toBeTruthy();
+    expect(screen.getByTestId('resource-check-embedding')).toBeTruthy();
+    expect(screen.queryByText('models.reasoning.badge')).toBeNull();
+    expect(screen.queryByText('models.load')).toBeNull();
+    expect(screen.queryByTestId('settings-org/model')).toBeNull();
+    expect(screen.queryByText('models.ramFitYes')).toBeNull();
+    expect(screen.queryByText('models.ramFitUnknown')).toBeNull();
+    expect(screen.queryByText('resources.bindLora')).toBeNull();
+    expect(screen.queryByText('resources.bindCodec')).toBeNull();
+    expect(screen.queryByText('resources.futureFunctions')).toBeNull();
+    expect(screen.getByText('resources.checkLoadHint')).toBeTruthy();
+    if (quantized) expect(screen.getByTestId('model-details-variant-selector-org/model')).toBeTruthy();
+    expect(mockLoadModel).not.toHaveBeenCalled();
+  });
+
+  it('does not call a TTS profile complete merely because its base GGUF is installed', async () => {
+    const specialized: ModelMetadata = { ...mockDetailModel, localPath: 'speech.gguf',
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, tags: [], architectures: [], modelType: undefined,
+      roleEvidence: [{ role: 'tts', source: 'pipeline_tag', confidence: 'declared' }] };
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(specialized);
+    modelCatalogService.getModelDetails.mockResolvedValue(specialized);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('resources.profileMissing')).toBeTruthy();
+    expect(screen.queryByText('resources.profileReady')).toBeNull();
+    expect(screen.getByText('resources.bindCodec')).toBeTruthy();
+    expect(screen.getByText('resources.futureFunctions')).toBeTruthy();
+    expect(screen.queryByText('resources.bindLora')).toBeNull();
+    expect(screen.queryByTestId('settings-org/model')).toBeNull();
+    expect(screen.queryByText('models.ramFitYes')).toBeNull();
+  });
+
+  it('opens ordinary chat details with one file identity and no setup form in the reading path', async () => {
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Llama-3.1-8B-Instruct')).toBeTruthy();
+    expect(screen.getAllByText('org/model')).toHaveLength(1);
+    expect(screen.getByText('A compact GGUF model.')).toBeTruthy();
+    expect(screen.queryByText('resources.bindLora')).toBeNull();
+    expect(screen.queryByTestId('model-lora-controls')).toBeNull();
+    const toggle = screen.getByTestId('model-resources-toggle');
+    expect(toggle.props.accessibilityState.expanded).toBe(false);
+    fireEvent.press(toggle);
+    expect(toggle.props.accessibilityState.expanded).toBe(true);
+    expect(screen.getByText('resources.bindLora')).toBeTruthy();
+    expect(screen.getByTestId('keyboard-aware-root')).toContainElement(screen.getByTestId('model-files-checksum-input'));
+    expect(screen.queryByText('resources.unknown')).toBeNull();
+    fireEvent.press(toggle);
+    expect(screen.queryByText('resources.bindLora')).toBeNull();
+  });
+
+  it('keeps a small gap above a docked keyboard without remounting the model form', async () => {
+    const mode = jest.spyOn(KeyboardBoundary, 'useKeyboardViewportMode').mockReturnValue('normal');
+    try {
+      const screen = render(<ModelDetailsScreen />);
+      await act(async () => { await Promise.resolve(); });
+      fireEvent.press(screen.getByTestId('model-resources-toggle'));
+      for (const name of ['url', 'size', 'checksum']) {
+        const id = `model-files-${name}-input`;
+        const frame = screen.getByTestId(`${id}-frame`);
+        // Android measures the frame. Its decorative surface must cover the
+        // same bounds without intercepting touches intended for the field.
+        const outline = within(frame).UNSAFE_getByType(Input);
+        expect(StyleSheet.flatten(outline.props.style)).toMatchObject(StyleSheet.absoluteFill);
+        expect(outline.props.pointerEvents).toBe('none');
+        expect(frame).toContainElement(screen.getByTestId(id));
+        expect(screen.getByTestId(id)).toHaveStyle({ minHeight: 44 });
+      }
+      const field = screen.getByTestId('model-files-checksum-input');
+      fireEvent.changeText(field, 'a1b2');
+      for (const state of ['docked', 'short', 'normal'] as const) {
+        mode.mockReturnValue(state);
+        screen.rerender(<ModelDetailsScreen />);
+        expect(screen.getByTestId('model-details-scroll')).toHaveStyle({ marginBottom: state === 'normal' ? 0 : 8 });
+        expect(screen.getByTestId('model-files-checksum-input')).toBe(field);
+        expect(field.props.value).toBe('a1b2');
+      }
+    } finally {
+      mode.mockRestore();
+    }
+  });
+
   it('uses the shared compact rhythm for the details content', async () => {
     render(<ModelDetailsScreen />);
 
@@ -533,6 +654,28 @@ describe('ModelDetailsScreen', () => {
     fireEvent.press(screen.getByText('models.openOnHuggingFace'));
 
     expect(Linking.openURL).toHaveBeenCalledWith('https://huggingface.co/org/model');
+  });
+
+  it.each([false, true])('limits remote access information to the HF metric for installed models (active %s)', async active => {
+    const model = createModel({
+      accessState: ModelAccessState.AUTH_REQUIRED, isGated: true,
+      lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'base.gguf', downloadProgress: 1,
+    });
+    if (active) {
+      mockEngineState.status = EngineStatus.READY;
+      mockEngineState.activeModelId = model.id;
+    }
+    mockRegistryGetModel.mockReturnValue(model);
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(model);
+    modelCatalogService.getModelDetails.mockResolvedValue(model);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText(active ? 'common.active' : 'models.statusDownloaded')).toBeTruthy();
+    expect(screen.getByText(active ? 'models.chat' : 'models.load')).toBeTruthy();
+    expect(screen.getByText('models.accessLabel')).toBeTruthy();
+    expect(screen.getAllByText('models.requiresToken')).toHaveLength(1);
+    expect(screen.queryByText('models.setToken')).toBeNull();
   });
 
   it('offers token setup from the details flow for auth-required models', async () => {
@@ -782,7 +925,7 @@ describe('ModelDetailsScreen', () => {
     );
     expect(mockStartDownload).not.toHaveBeenCalled();
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     await act(async () => {
       buttons[1]?.onPress?.();
       await Promise.resolve();
@@ -1027,7 +1170,7 @@ describe('ModelDetailsScreen', () => {
     );
     expect(mockLoadModel).not.toHaveBeenCalled();
 
-    const buttons = alertSpy.mock.calls[0]?.[2] as Array<{ onPress?: () => void }>;
+    const buttons = alertSpy.mock.calls[0]?.[2] as { onPress?: () => void }[];
     await act(async () => {
       buttons[1]?.onPress?.();
       await Promise.resolve();
@@ -1043,6 +1186,7 @@ describe('ModelDetailsScreen', () => {
     const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
     modelCatalogService.getCachedModel.mockReturnValue(activeModel);
     modelCatalogService.getModelDetails.mockResolvedValue(activeModel);
+    mockEngineState.status = EngineStatus.READY;
     mockEngineState.activeModelId = 'org/model';
 
     const screen = render(<ModelDetailsScreen />);
@@ -1052,6 +1196,12 @@ describe('ModelDetailsScreen', () => {
     });
 
     expect(screen.getByText('models.chat')).toBeTruthy();
+    // The button belongs to the details model, even if the engine changes
+    // before React receives its next snapshot.
+    mockEngineState.activeModelId = 'org/other';
+    fireEvent.press(screen.getByText('models.chat'));
+    expect(mockRouter.push).not.toHaveBeenCalled();
+    mockEngineState.activeModelId = 'org/model';
     fireEvent.press(screen.getByText('models.chat'));
     expect(mockRouter.push).toHaveBeenCalledWith('/chat');
 
@@ -1099,6 +1249,7 @@ describe('ModelDetailsScreen', () => {
     const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
     modelCatalogService.getCachedModel.mockReturnValue(activeVisionModel);
     modelCatalogService.getModelDetails.mockResolvedValue(activeVisionModel);
+    mockEngineState.status = EngineStatus.READY;
     mockEngineState.activeModelId = 'org/model';
 
     const screen = render(<ModelDetailsScreen />);
@@ -1109,6 +1260,7 @@ describe('ModelDetailsScreen', () => {
 
     expect(screen.getByText('models.multimodal.projectorStatusAmbiguousTitle')).toBeTruthy();
     expect(screen.getByText('models.multimodal.projectorStatusAmbiguousDescription')).toBeTruthy();
+    expect(screen.getByText('models.multimodal.chooseAndDownloadProjector')).toBeTruthy();
     expect(screen.getByText('models.chat')).toBeTruthy();
 
     fireEvent.press(screen.getByText('models.chat'));
@@ -1193,6 +1345,7 @@ describe('ModelDetailsScreen', () => {
     fireEvent.press(screen.getByText('models.multimodal.chooseProjectorAction'));
 
     expect(lastProjectorChoiceSheetProps?.visible).toBe(true);
+    expect(lastProjectorChoiceSheetProps?.downloadRequested).toBe(false);
     expect(lastProjectorChoiceSheetProps?.model?.selectedProjectorId).toBeUndefined();
     expect(lastProjectorChoiceSheetProps?.model?.projectorCandidates?.map((projector: any) => projector.id)).toEqual([
       variantProjectorBId,
@@ -1200,6 +1353,92 @@ describe('ModelDetailsScreen', () => {
     ]);
     expect(screen.getByText('mmproj-variant-b.gguf')).toBeTruthy();
     expect(screen.queryByText('mmproj-stale-a.gguf')).toBeNull();
+  });
+
+  it('shows and announces both the selected file size and the total with its projector', async () => {
+    const model = createModel({
+      size: 16_560_000_000,
+      gguf: { sizeLabel: 'Q4_K_M' },
+      chatModalities: ['text', 'vision'],
+      artifactRole: 'primary_chat_model',
+      projectorCandidates: [{
+        id: 'projector-org-model-main-mmproj-model-f16.gguf',
+        ownerModelId: 'org/model',
+        repoId: 'org/model',
+        fileName: 'mmproj-model-f16.gguf',
+        downloadUrl: 'https://example.com/mmproj-model-f16.gguf',
+        size: 1_370_000_000,
+        lifecycleStatus: 'available',
+        matchStatus: 'matched',
+      }],
+    });
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(model);
+    modelCatalogService.getModelDetails.mockResolvedValue(model);
+
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.getByText('Q4_K_M - 16.56 GB')).toBeTruthy();
+    expect(screen.getByText('17.93 GB including companion files')).toBeTruthy();
+    expect(screen.getByTestId('model-details-variant-selector-org/model').props.accessibilityLabel)
+      .toContain('Q4_K_M - 16.56 GB. 17.93 GB including companion files');
+  });
+
+  it.each([undefined, false, true])('matches the catalog reasoning badge for the selected file (probe %s)', async supportsThinking => {
+    const fileName = 'Qwen3-Q4_K_M.gguf';
+    const model = createModel({
+      downloadUrl: `https://huggingface.co/org/model/resolve/main/${fileName}`,
+      activeVariantId: fileName,
+      resolvedFileName: fileName,
+      variants: [{ variantId: fileName, fileName, quantizationLabel: 'Q4_K_M', size: 1024 }],
+    });
+    if (supportsThinking !== undefined) {
+      mockRegistryGetModel.mockReturnValue({
+        ...model, localPath: 'installed.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED,
+        thinkingCapability: bindThinkingCapability(model, { detectedAt: 1, supportsThinking, canDisableThinking: true }),
+      });
+    }
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    modelCatalogService.getCachedModel.mockReturnValue(model);
+    modelCatalogService.getModelDetails.mockResolvedValue(model);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.queryByText('models.text.badge')).toBeNull();
+    if (supportsThinking === false) {
+      expect(screen.queryByText('models.reasoning.badge')).toBeNull();
+    } else {
+      expect(screen.getByText('models.reasoning.badge').props.accessibilityLabel)
+        .toBe('models.reasoning.capabilityLabel');
+    }
+  });
+
+  it('updates open details when the loaded file is probed and drops the result on removal', async () => {
+    const { registry } = jest.requireMock('../../src/services/LocalStorageRegistry');
+    const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
+    const local = createModel({ localPath: 'installed.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED });
+    const result = bindThinkingCapability(local, { detectedAt: 17, supportsThinking: true, canDisableThinking: true });
+    modelCatalogService.getCachedModel.mockReturnValue(mockDetailModel);
+    modelCatalogService.getModelDetails.mockResolvedValue(mockDetailModel);
+    mockRegistryGetModel.mockReturnValue(local);
+    const screen = render(<ModelDetailsScreen />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText('models.reasoning.badge')).toBeNull();
+    const notify = registry.subscribeModels.mock.calls.at(-1)[0];
+    try {
+      mockRegistryGetModel.mockReturnValue({ ...local, thinkingCapability: result });
+      registry.getModelsRevision.mockReturnValue(1);
+      await act(async () => { notify(); });
+      expect(screen.getByText('models.reasoning.badge')).toBeTruthy();
+      mockRegistryGetModel.mockReturnValue(undefined);
+      registry.getModelsRevision.mockReturnValue(2);
+      await act(async () => { notify(); });
+      expect(screen.queryByText('models.reasoning.badge')).toBeNull();
+    } finally {
+      screen.unmount();
+      registry.getModelsRevision.mockReturnValue(0);
+    }
   });
 
   it('renders an audio badge for native-audio model details', async () => {
@@ -1424,7 +1663,7 @@ describe('ModelDetailsScreen', () => {
     expect(screen.getByText('Meta')).toBeTruthy();
   });
 
-  it('continues the details download after choosing a projector for an ambiguous vision model', async () => {
+  it.each([true, false])('checks the new RAM estimate before continuing a projector download (fits %s)', async fits => {
     const selectedProjectorId = buildProjectorArtifactId({
       repoId: 'org/model',
       hfRevision: 'main',
@@ -1458,6 +1697,9 @@ describe('ModelDetailsScreen', () => {
     const { modelCatalogService } = jest.requireMock('../../src/services/ModelCatalogService');
     modelCatalogService.getCachedModel.mockReturnValue(ambiguousVisionModel);
     modelCatalogService.getModelDetails.mockResolvedValue(ambiguousVisionModel);
+    modelCatalogService.reestimateSelection.mockImplementationOnce((model: ModelMetadata) => ({
+      ...model, fitsInRam: fits, memoryFitDecision: fits ? 'fits_low_confidence' : 'likely_oom',
+    }));
 
     const screen = render(<ModelDetailsScreen />);
 
@@ -1481,8 +1723,23 @@ describe('ModelDetailsScreen', () => {
       await Promise.resolve();
     });
 
+    expect(modelCatalogService.reestimateSelection).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedProjectorId, fitsInRam: null }),
+    );
+    if (!fits) {
+      expect(mockStartDownload).not.toHaveBeenCalled();
+      expect(alertSpy).toHaveBeenCalledWith(
+        'models.memoryWarningTitle',
+        'models.downloadMemoryWarningMessage',
+        expect.arrayContaining([expect.objectContaining({ text: 'models.downloadAnyway' })]),
+      );
+      const buttons = alertSpy.mock.calls.at(-1)?.[2];
+      await act(async () => { buttons?.[1]?.onPress?.(); });
+    }
+    expect(mockStartDownload).toHaveBeenCalledTimes(1);
     expect(mockStartDownload).toHaveBeenCalledWith(expect.objectContaining({
       id: 'org/model',
+      fitsInRam: fits,
       selectedProjectorId,
       projectorCandidates: expect.arrayContaining([
         expect.objectContaining({

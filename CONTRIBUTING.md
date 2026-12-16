@@ -95,7 +95,7 @@ If your contribution updates packages:
 - Treat `expo` and `react-native` upgrades as dedicated, higher-risk PRs.
 - Avoid `npm audit fix --force` unless maintainers explicitly ask for that trade-off.
 - Avoid force-pinning unsupported transitive Expo toolchain dependencies just to silence audit output.
-- Run `npm run verify:mobile-change`; also run `npm run verify:mobile-change:android` when native or visible UI behavior may be affected.
+- Choose the dependency verification route in [Quality checks](#quality-checks); the Android aggregate replaces the base aggregate rather than following it.
 - If an advisory remains in Expo-managed transitive dependencies, mention that explicitly in the PR instead of forcing a risky workaround.
 
 ### Run locally
@@ -118,41 +118,23 @@ npm run ios
 
 ## Quality checks
 
-Run the relevant checks before opening a pull request:
+Choose the smallest route that covers the changed surface. These are alternatives, not a sequence of commands. Run commands from the package root.
 
-```bash
-npm run typecheck
-```
+| Change | Required verification |
+| --- | --- |
+| Documentation only | Review changed claims, relative links, and paths; no app test/build gate unless executable examples or tooling changed. |
+| Bounded TypeScript logic, tests, or local styling | Focused Jest checks for affected behavior, `npm run typecheck`, and `npm run lint`. Add the relevant device/visual check below for visible behavior. |
+| Cross-layer behavior, dependencies, native configuration, or build tooling | `npm run verify:mobile-change`, plus affected device scenarios when native or visible behavior changes. |
+| Base verification plus Android runtime behavior | `npm run verify:mobile-change:android` instead of the base aggregate; add other affected packs only when needed. |
+| Release work | Follow the release checklist and `npm run verify:release`, including its required native/build evidence. |
 
-```bash
-npm run lint
-```
+`verify:mobile-change` includes `anydoc:verify`, typecheck, lint, and the full Jest suite. The Android aggregate includes that entire gate plus the fail-closed `runtime` pack. If the base gate already passed for unchanged source, dependencies, and configuration, run `npm run android:scenarios:runtime` directly instead of repeating the aggregate. Targeted tests during development provide fast feedback; do not rerun successful checks solely for commit preparation or a prose-only report update. Rerun checks whose inputs changed, and still satisfy required PR/CI checks on the submitted revision.
 
-```bash
-npm test
-```
+When a coverage report is required, `npm run coverage` replaces `npm test` for that run. For a full deterministic gate with coverage, run `anydoc:verify`, typecheck, lint, and coverage once each instead of also running `verify:mobile-change`. Coverage output is written to `coverage/`.
 
-If you need a local Jest coverage report, run:
+Visible UI changes require inspection of the affected screen/flow, including a screenshot; a local copy or spacing change does not by itself require every scenario pack. Navigation, native-module, storage, download, and model-execution changes require the affected device scenarios and native evidence; JS tests or an app launch do not establish native inference correctness. Preserve security regression checks, fail-on-skip requirements, and release acceptance gates. If execution is unavailable or not authorized, report the missing check and residual risk as unverified; do not mark that acceptance gate passed. Reuse existing authorization within its scope and request only missing authorization before resource-intensive device/build work.
 
-```bash
-npm run coverage
-```
-
-Coverage output is written to `coverage/`.
-
-For most app changes, the default verification gate is:
-
-```bash
-npm run verify:mobile-change
-```
-
-If your change affects Android behavior or visible UI flows, also run:
-
-```bash
-npm run verify:mobile-change:android
-```
-
-This command expects a connected Android phone by default and runs the fail-closed `runtime` scenario pack. Use the explicit `:emulator` scripts only when you intentionally want emulator coverage.
+The Android aggregate expects a connected phone by default. Use explicit `:emulator` scripts only when emulator coverage is intended. Reuse a verified current build with `--skip-build` when supported; rebuild when native inputs or APK provenance changed.
 
 Android scenario packs are intentionally small. The default pack is `core` (`home-smoke`, `bottom-tabs`, `new-chat-cta`); use `catalog` for live model-catalog checks such as `variant-picker-smoke`, `dependency-ui` for styling dependency changes, `runtime` for i18n or state changes, `storage` for Storage Manager or cache-clear changes, `documents` for the heavyweight synthetic document release matrix, `branch-regeneration` for the destructive prepared 15-step branch replacement matrix, `native` for Expo or native-module changes, `extended` for the broader stable pass without live catalog smoke, and `all` only for targeted investigation. The `storage`, `documents`, `document-benchmark`, and `branch-regeneration` packs are intentionally excluded from `all`:
 
@@ -177,7 +159,7 @@ When a change adds or edits user-facing copy:
 - Add translation keys to both [`src/i18n/locales/en.json`](./src/i18n/locales/en.json) and [`src/i18n/locales/ru.json`](./src/i18n/locales/ru.json)
 - Render copy through `useTranslation()` and `t(...)` instead of inline literals
 - Keep pluralized keys complete for both locales
-- Run `npm test`; locale parity is covered by [`__tests__/i18n/translations.test.ts`](./__tests__/i18n/translations.test.ts)
+- Run the focused [`__tests__/i18n/translations.test.ts`](./__tests__/i18n/translations.test.ts) check, or use its result from the selected full Jest gate; do not run another full suite just for locale parity.
 
 Avoid landing mixed-language UI or English-only strings in translated screens.
 

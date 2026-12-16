@@ -1,5 +1,5 @@
 import React from 'react';
-import { render } from '@testing-library/react-native';
+import { fireEvent, render } from '@testing-library/react-native';
 import { ChatHeader } from '../../src/components/ui/ChatHeader';
 
 const reactI18nextMock = jest.requireMock('react-i18next') as {
@@ -41,6 +41,7 @@ jest.mock('../../src/components/ui/ScreenShell', () => {
     ScreenHeaderShell: ({ children }: any) => mockReact.createElement(View, null, children),
     ScreenChip: (props: any) => mockScreenChip(props),
     HeaderActionButton: (props: any) => mockHeaderActionButton(props),
+    ScreenIconButton: (props: any) => mockReact.createElement(Pressable, props),
     HeaderActionPlaceholder: () => mockReact.createElement(View, null),
     HeaderBackButton: ({ accessibilityLabel, ...props }: any) =>
       mockReact.createElement(Pressable, { accessibilityLabel, ...props }, mockReact.createElement(Text, null, 'back')),
@@ -99,6 +100,11 @@ describe('ChatHeader', () => {
     );
 
     expect(getByText(modelLabel).props.numberOfLines).toBe(1);
+    expect(mockScreenChip.mock.calls[0][0]).toEqual(expect.objectContaining({
+      label: 'Helpful Assistant',
+      accessibilityLabel: expect.stringContaining('Helpful Assistant'),
+      className: expect.stringContaining('shrink-0'),
+    }));
   });
 
   it('exposes stable native ids for the title and model selector', () => {
@@ -112,7 +118,48 @@ describe('ChatHeader', () => {
     );
 
     expect(getByTestId('chat-header-title')).toBeTruthy();
-    expect(getByTestId('chat-header-model-selector')).toBeTruthy();
+    expect(getByTestId('chat-header-model-selector').props.accessibilityLabel).toBe('Qwen 3 4B');
+    expect(getByTestId('chat-header-model-selector').props.accessibilityHint).toBe('chat.modelSelector.subtitle');
+  });
+
+  it('offers an accessible move action while preserving the model and preset selectors', () => {
+    const onMoveInput = jest.fn();
+    const header = (inputRaised: boolean) => (
+      <ChatHeader title="Chat" modelLabel="Model" presetLabel="Preset" inputRaised={inputRaised} onMoveInput={onMoveInput} />
+    );
+    const view = render(header(false));
+    const button = view.getByTestId('chat-move-input');
+    expect(button.props.accessibilityLabel).toBe('chat.raiseInput');
+    expect(button.props.leadingIconName).toBe('keyboard-arrow-up');
+    expect(view.getByText('Model')).toBeTruthy();
+    expect(view.getByText('Preset')).toBeTruthy();
+    fireEvent.press(button);
+    expect(onMoveInput).toHaveBeenCalledTimes(1);
+    view.rerender(header(true));
+    expect(view.getByTestId('chat-move-input').props.accessibilityLabel).toBe('chat.lowerInput');
+    expect(view.getByTestId('chat-move-input').props.leadingIconName).toBe('keyboard-arrow-down');
+    view.rerender(<ChatHeader title="Chat" />);
+    expect(view.queryByTestId('chat-move-input')).toBeNull();
+  });
+
+  it('announces the actions menu and offers a close button only while expanded', () => {
+    const onToggleActions = jest.fn();
+    const header = (expanded: boolean) => (
+      <ChatHeader title="Chat" onToggleActions={onToggleActions} actionsExpanded={expanded} />
+    );
+    const view = render(header(false));
+    const toggle = view.getByTestId('chat-header-actions');
+    expect(toggle.props.iconName).toBe('more-horiz');
+    expect(toggle.props.accessibilityLabel).toBe('chat.actions.menu');
+    expect(toggle.props.accessibilityHint).toBe('chat.actions.menuHint');
+    expect(toggle.props.accessibilityState.expanded).toBe(false);
+    fireEvent.press(toggle);
+    expect(onToggleActions).toHaveBeenCalledTimes(1);
+    view.rerender(header(true));
+    expect(view.getByTestId('chat-header-actions').props.accessibilityState.expanded).toBe(true);
+    expect(view.getByTestId('chat-header-actions').props.iconName).toBe('close');
+    view.rerender(<ChatHeader title="Comparison" />);
+    expect(view.queryByTestId('chat-header-actions')).toBeNull();
   });
 
   it('keeps preset and model pills on one row without stretching them evenly', () => {

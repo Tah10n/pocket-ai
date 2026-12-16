@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert } from 'react-native';
-import { useFocusEffect, useIsFocused } from '@react-navigation/native';
+import { Alert, type ScrollView as NativeScrollView } from 'react-native';
+import { useIsFocused, useNavigation, type ParamListBase } from '@react-navigation/native';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { Box } from '@/components/ui/box';
@@ -19,8 +20,9 @@ import {
 } from '@/components/ui/ScreenShell';
 import { ScrollView } from '@/components/ui/scroll-view';
 import { Text } from '@/components/ui/text';
+import { confirmActiveModelUnload } from '../../hooks/useChatModelSwitchGuard';
 import { useDeviceMetrics } from '../../hooks/useDeviceMetrics';
-import { useFloatingScrollInsets } from '../../hooks/useTabBarContentInset';
+import { useTabListInsets } from '../../hooks/useTabBarContentInset';
 import { useLLMEngine } from '../../hooks/useLLMEngine';
 import { useTheme } from '../../providers/ThemeProvider';
 import { ThemeStyleSelector } from '../../design-system/components/ThemeStyleSelector';
@@ -28,8 +30,10 @@ import { getThemeMetadata } from '../../design-system/themes/registry';
 import { huggingFaceTokenService } from '../../services/HuggingFaceTokenService';
 import { llmEngineService } from '../../services/LLMEngineService';
 import { getErrorMessage } from '../../services/AppError';
-import { getAppStorageMetrics, type AppStorageMetrics } from '../../services/StorageManagerService';
+import { getAppStorageMetrics, subscribeStorageFileChanges, type AppStorageMetrics } from '../../services/StorageManagerService';
 import { getSettings, subscribeSettings, updateSettings } from '../../services/SettingsStore';
+import { formatDeviceBytes, getModelStoredArtifactsSizeBytes } from '../../utils/modelSize';
+import { getModelDisplayTitle, getShortModelLabel } from '../../utils/modelLabel';
 import { screenLayoutMetrics, semanticColorTokens, withAlpha, type ThemeTone } from '../../utils/themeTokens';
 
 function clampPercentage(value: number) {
@@ -42,42 +46,6 @@ function clampPercentage(value: number) {
 
 const visualThemeMetadata = getThemeMetadata();
 
-function formatSystemCapacity(value: number) {
-    if (!Number.isFinite(value) || value <= 0) {
-        return '0 MB';
-    }
-
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let size = value;
-    let unitIndex = 0;
-
-    while (size >= 1000 && unitIndex < units.length - 1) {
-        size /= 1000;
-        unitIndex += 1;
-    }
-
-    const precision = unitIndex >= 3 ? 1 : (size >= 10 || unitIndex === 0 ? 0 : 1);
-    return `${size.toFixed(precision)} ${units[unitIndex]}`;
-}
-
-function formatBytes(value: number) {
-    if (!Number.isFinite(value) || value <= 0) {
-        return '0 MB';
-    }
-
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let size = value;
-    let unitIndex = 0;
-
-    while (size >= 1000 && unitIndex < units.length - 1) {
-        size /= 1000;
-        unitIndex += 1;
-    }
-
-    const precision = size >= 10 || unitIndex === 0 ? 0 : 1;
-    return `${size.toFixed(precision)} ${units[unitIndex]}`;
-}
-
 function formatPercent(value: number) {
     return `${Math.round(clampPercentage(value))}%`;
 }
@@ -89,6 +57,7 @@ function SettingsNavCard({
     iconTone = 'accent',
     iconClassName,
     trailingText,
+    testID,
     onPress,
 }: {
     title: string;
@@ -97,32 +66,41 @@ function SettingsNavCard({
     iconTone?: ThemeTone;
     iconClassName?: string;
     trailingText?: string;
+    testID?: string;
     onPress: () => void;
 }) {
     return (
-        <ScreenPressableCard onPress={onPress} padding="compact">
+        <ScreenPressableCard
+            testID={testID}
+            onPress={onPress}
+            padding="compact"
+            accessibilityLabel={trailingText ? `${title}, ${trailingText}` : title}
+            accessibilityHint={description}
+        >
             <Box className="flex-row items-center gap-3">
                 <ScreenIconTile iconName={iconName} tone={iconTone} iconClassName={iconClassName} />
 
                 <Box className="min-w-0 flex-1">
-                    <Text colorRole="primary" className="text-base font-semibold  ">
-                        {title}
-                    </Text>
-                    <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                        {description}
-                    </Text>
+                    <Box className="flex-row flex-wrap items-center justify-between gap-x-2">
+                        <Text textRole="sectionTitle">{title}</Text>
+                        {trailingText ? (
+                            <Text textRole="action" colorRole="accent">{trailingText}</Text>
+                        ) : null}
+                    </Box>
+                    <Text textRole="bodyMuted" className="mt-1">{description}</Text>
                 </Box>
-
-                <Box className="shrink-0 flex-row items-center gap-1">
-                    {trailingText ? (
-                        <Text colorRole="accent" className="text-sm font-semibold ">
-                            {trailingText}
-                        </Text>
-                    ) : null}
-                    <MaterialSymbols colorRole="tertiary" name="chevron-right" size="lg" className=" " />
-                </Box>
+                <MaterialSymbols colorRole="tertiary" name="chevron-right" size="lg" />
             </Box>
         </ScreenPressableCard>
+    );
+}
+
+function ResourceValue({ label, value, testID }: { label: string; value: string; testID: string }) {
+    return (
+        <Box testID={testID} className="mt-1 flex-row flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+            <Text colorRole="secondary" className="text-sm">{label}</Text>
+            <Text colorRole="primary" className="text-base font-bold">{value}</Text>
+        </Box>
     );
 }
 
@@ -241,10 +219,20 @@ const SettingsScreenContent = () => {
     const { t, i18n } = useTranslation();
     const router = useRouter();
     const isFocused = useIsFocused();
-    const { mode, themeId, resolvedMode, setTheme, setThemeId, colors } = useTheme();
-    const { paddingTop: headerInset, paddingBottom: tabBarInset } = useFloatingScrollInsets();
-    const { metrics, refresh } = useDeviceMetrics({ enabled: isFocused, refreshIntervalMs: 5000 });
+    const navigation = useNavigation<BottomTabNavigationProp<ParamListBase>>();
+    const scrollRef = React.useRef<NativeScrollView>(null);
     const { state: engineState, isReady: isEngineReady } = useLLMEngine();
+    const loadedModelId = isEngineReady ? engineState.activeModelId ?? undefined : undefined;
+    const { metrics, refresh } = useDeviceMetrics({ enabled: isFocused, refreshIntervalMs: 5000, loadedModelId });
+    // A tab press is a shortcut to the meters. Back from a nested page keeps its place.
+    useEffect(() => navigation.addListener('tabPress', event => {
+        if (event.defaultPrevented) return;
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+        // Entering this tab already samples on focus. A second tap refreshes now.
+        if (isFocused) void refresh();
+    }), [navigation, isFocused, refresh]);
+    const { mode, themeId, resolvedMode, setTheme, setThemeId, colors } = useTheme();
+    const { paddingTop: headerInset, paddingBottom, marginBottom } = useTabListInsets();
     const [settings, setSettings] = useState(() => getSettings());
     const [appStorageMetrics, setAppStorageMetrics] = useState<AppStorageMetrics | null>(null);
     const [hasHuggingFaceToken, setHasHuggingFaceToken] = useState(() => huggingFaceTokenService.getCachedState().hasToken);
@@ -256,11 +244,7 @@ const SettingsScreenContent = () => {
     const storageAccent = colors.success;
     const storageAccentSoft = isDark ? semanticColorTokens.success[300] : semanticColorTokens.success[400];
 
-    useEffect(() => {
-        return subscribeSettings((nextSettings) => {
-            setSettings(nextSettings);
-        });
-    }, []);
+    useEffect(() => subscribeSettings(setSettings), []);
 
     useEffect(() => {
         return huggingFaceTokenService.subscribe((state) => {
@@ -268,30 +252,24 @@ const SettingsScreenContent = () => {
         });
     }, []);
 
-    useFocusEffect(
-        useCallback(() => {
-            void refresh();
-        }, [refresh]),
-    );
+    useEffect(() => {
+        if (!isFocused) return;
+        let requestId = 0;
+        const loadAppStorageMetrics = async () => {
+            const current = ++requestId;
+            const nextMetrics = await getAppStorageMetrics().catch(() => null);
+            if (current === requestId) {
+                setAppStorageMetrics(nextMetrics);
+            }
+        };
 
-    useFocusEffect(
-        useCallback(() => {
-            let isActive = true;
-
-            const loadAppStorageMetrics = async () => {
-                const nextMetrics = await getAppStorageMetrics();
-                if (isActive) {
-                    setAppStorageMetrics(nextMetrics);
-                }
-            };
-
-            void loadAppStorageMetrics();
-
-            return () => {
-                isActive = false;
-            };
-        }, []),
-    );
+        const unsubscribe = subscribeStorageFileChanges(loadAppStorageMetrics);
+        void loadAppStorageMetrics();
+        return () => {
+            requestId += 1;
+            unsubscribe();
+        };
+    }, [isFocused, loadedModelId]);
 
     const handleLanguagePress = () => {
         const nextLang = settings.language === 'en' ? 'ru' : 'en';
@@ -330,40 +308,64 @@ const SettingsScreenContent = () => {
     };
 
     const ramTotalBytes = metrics?.ram.totalBytes ?? 0;
-    const ramUsedBytes = metrics?.ram.usedBytes ?? 0;
-    const ramAvailableBudgetBytes = metrics?.ram.availableBudgetBytes;
-    const ramFreeBytes = metrics?.ram.freeBytes;
-    const ramAvailableBytes = metrics?.ram.availableBytes ?? 0;
+    const ramAvailableBytes = metrics?.ram.availableBytes;
+    const isSystemRamSource = metrics?.ram.source === 'system'
+        && Number.isFinite(ramTotalBytes) && ramTotalBytes > 0
+        && typeof ramAvailableBytes === 'number' && ramAvailableBytes >= 0 && ramAvailableBytes <= ramTotalBytes;
+    // Keep both sides of the meter on the OS definition of available RAM.
+    // Raw usage includes reclaimable cache, and the model budget reserves extra headroom.
+    const ramUsedBytes = isSystemRamSource ? ramTotalBytes - ramAvailableBytes : 0;
+    const ramUsedPercentage = ramTotalBytes > 0 ? (ramUsedBytes / ramTotalBytes) * 100 : 0;
     const ramAppUsedBytes = metrics?.ram.appUsedBytes ?? 0;
-    const ramUsedPercentage = metrics?.ram.usedPercentage ?? 0;
     const ramAppUsedPercentage = ramTotalBytes > 0 ? (ramAppUsedBytes / ramTotalBytes) * 100 : 0;
-    const isSystemRamSource = metrics?.ram.source === 'system';
 
     const storageTotalBytes = metrics?.storage.totalBytes ?? 0;
-    const storageUsedBytes = metrics?.storage.usedBytes ?? 0;
-    const storageFreeBytes = metrics?.storage.freeBytes ?? Math.max(storageTotalBytes - storageUsedBytes, 0);
-    const storageUsedPercentage = metrics?.storage.usedPercentage ?? (storageTotalBytes > 0 ? (storageUsedBytes / storageTotalBytes) * 100 : 0);
+    const storageFreeBytes = metrics?.storage.freeBytes;
+    const hasStorageUsage = Number.isFinite(storageTotalBytes) && storageTotalBytes > 0
+        && typeof storageFreeBytes === 'number' && storageFreeBytes >= 0 && storageFreeBytes <= storageTotalBytes;
+    const storageUsedBytes = hasStorageUsage ? storageTotalBytes - storageFreeBytes : 0;
+    const storageUsedPercentage = hasStorageUsage ? (storageUsedBytes / storageTotalBytes) * 100 : 0;
     const appFilesBytes = appStorageMetrics?.appFilesBytes ?? 0;
     const appStoragePercentage = storageTotalBytes > 0 ? (appFilesBytes / storageTotalBytes) * 100 : 0;
-    const canForceUnloadModel = isEngineReady && Boolean(engineState.activeModelId);
-    const ramPrimaryValue = formatSystemCapacity(isSystemRamSource ? ramUsedBytes : ramAppUsedBytes);
+    const canForceUnloadModel = isEngineReady && Boolean(engineState.activeModelId)
+        && !engineState.auxiliaryOperation && engineState.autotuneOwnerModelId === undefined;
+    const modelUsage = isEngineReady && engineState.activeModelId
+        ? llmEngineService.getActiveModelUsage(engineState.activeModelId)
+        : null;
+    const modelRamBytes = modelUsage?.estimatedRamBytes ?? modelUsage?.ramIncreaseBytes;
+    const growthLabel = modelUsage?.ramIncreasePhase === 'firstToken'
+        ? 'settings.modelMemoryFirstReply'
+        : 'settings.modelMemoryIncrease';
+    const modelRamLabel = modelUsage?.estimatedRamBytes || !modelUsage?.ramIncreaseBytes
+        ? 'settings.modelMemoryEstimate'
+        : growthLabel;
+    // Keep the loaded file visible until storage has measured this model.
+    // A snapshot from a previous load must not add the wrong companion files.
+    const storedModel = modelUsage?.fileBytes && appStorageMetrics?.activeModelId === engineState.activeModelId
+        ? appStorageMetrics?.downloadedModels.find(model =>
+            model.id === engineState.activeModelId && model.size === modelUsage.fileBytes)
+        : undefined;
+    const modelFilesBytes = storedModel
+        ? getModelStoredArtifactsSizeBytes(storedModel, { partialsMeasured: true })
+        : modelUsage?.fileBytes;
+    const activeModelTitle = modelUsage && engineState.activeModelId
+        ? getModelDisplayTitle({ id: getShortModelLabel(engineState.activeModelId), name: storedModel?.name })
+        : null;
+    const formatSystemCapacity = (bytes: number) => formatDeviceBytes(bytes, i18n?.language);
+    const ramAppUsageSummary = ramAppUsedBytes > 0 ? formatSystemCapacity(ramAppUsedBytes) : '—';
+    const ramPrimaryValue = isSystemRamSource ? formatSystemCapacity(ramUsedBytes) : ramAppUsageSummary;
     const ramPrimaryLabel = isSystemRamSource
         ? t('settings.memoryInUseOf', { total: formatSystemCapacity(ramTotalBytes) })
         : t('settings.memoryAppUsage');
     const ramAsideLabel = isSystemRamSource
         ? t('settings.available')
         : t('settings.deviceTotal');
-    const ramAsideValue = formatSystemCapacity(
-        isSystemRamSource
-            ? (ramAvailableBudgetBytes ?? ramAvailableBytes ?? ramFreeBytes ?? 0)
-            : ramTotalBytes,
-    );
+    const ramAsideValue = ramTotalBytes > 0 ? formatSystemCapacity(isSystemRamSource ? ramAvailableBytes : ramTotalBytes) : '—';
     const ramSystemUsageSummary = formatPercent(ramUsedPercentage);
-    const ramAppUsageSummary = formatSystemCapacity(ramAppUsedBytes);
     const ramUsedTrackPercentage = clampPercentage(ramUsedPercentage);
     const ramAppTrackPercentage = Math.min(clampPercentage(ramAppUsedPercentage), ramUsedTrackPercentage);
-    const storageSystemUsageSummary = formatPercent(storageUsedPercentage);
-    const storageAppUsageSummary = formatBytes(appFilesBytes);
+    const storageSystemUsageSummary = hasStorageUsage ? formatPercent(storageUsedPercentage) : '—';
+    const storageAppUsageSummary = appStorageMetrics ? formatDeviceBytes(appFilesBytes, i18n?.language, 'compact') : '—';
     const storageUsedTrackPercentage = clampPercentage(storageUsedPercentage);
     const storageAppTrackPercentage = Math.min(clampPercentage(appStoragePercentage), storageUsedTrackPercentage);
 
@@ -404,12 +406,15 @@ const SettingsScreenContent = () => {
             />
 
             <ScrollView
+                ref={scrollRef}
+                testID="settings-scroll"
                 className="flex-1"
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={{
                     paddingTop: headerInset,
-                    paddingBottom: tabBarInset,
+                    paddingBottom,
                 }}
+                style={{ marginBottom }}
             >
                 <ScreenContent
                     testID="settings-screen-content"
@@ -419,7 +424,20 @@ const SettingsScreenContent = () => {
                 >
                     <ScreenStack gap="default">
                         <Box>
-                            <ScreenSectionLabel>{t('settings.resources')}</ScreenSectionLabel>
+                            <Box className="flex-row flex-wrap items-center justify-between gap-2">
+                                <ScreenSectionLabel>{t('settings.resources')}</ScreenSectionLabel>
+                                {activeModelTitle ? (
+                                    <Text
+                                        testID="settings-resource-model"
+                                        numberOfLines={1}
+                                        ellipsizeMode="middle"
+                                        colorRole="accent"
+                                        className="min-w-0 shrink text-sm font-semibold"
+                                    >
+                                        {activeModelTitle}
+                                    </Text>
+                                ) : null}
+                            </Box>
                             <ScreenStack className="mt-2" gap="compact">
                                 <ScreenCard padding="compact">
                                     <Box className="flex-row items-start gap-3">
@@ -428,13 +446,21 @@ const SettingsScreenContent = () => {
                                             <Text colorRole="primary" className="text-base font-semibold  ">
                                                 {t('settings.memoryTitle')}
                                             </Text>
-                                            <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                                                {t(isSystemRamSource ? 'settings.memoryDescription' : 'settings.memoryDescriptionFallback')}
-                                            </Text>
+                                            {modelUsage ? (
+                                                <ResourceValue
+                                                    testID="settings-model-memory"
+                                                    label={t(modelRamLabel)}
+                                                    value={modelRamBytes ? `≈ ${formatSystemCapacity(modelRamBytes)}` : '—'}
+                                                />
+                                            ) : (
+                                                <Text colorRole="tertiary" className="mt-1 text-sm leading-5">
+                                                    {t(isSystemRamSource ? 'settings.memoryDescription' : 'settings.memoryDescriptionFallback')}
+                                                </Text>
+                                            )}
                                         </Box>
                                     </Box>
 
-                                    <Box className="mt-4 flex-row items-start justify-between gap-3">
+                                    <Box className="mt-2 flex-row flex-wrap items-start justify-between gap-2">
                                         <Box className="min-w-0 flex-1">
                                             <Text colorRole="primary" className="text-2xl font-extrabold tracking-tight  ">
                                                 {ramPrimaryValue}
@@ -457,7 +483,7 @@ const SettingsScreenContent = () => {
                                         </ScreenCard>
                                     </Box>
 
-                                    <ScreenStack className="mt-4" gap="compact">
+                                    <ScreenStack className="mt-2" gap="compact">
                                         {isSystemRamSource ? (
                                             <LayeredUsageMeter
                                                 rows={[
@@ -495,20 +521,28 @@ const SettingsScreenContent = () => {
                                                 testID="settings-memory-app-fill"
                                             />
                                         )}
+                                        {modelUsage?.estimatedRamBytes && modelUsage.ramIncreaseBytes ? (
+                                            <Box testID="settings-app-memory-growth" className="flex-row flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                                                <Text colorRole="secondary" className="text-xs leading-4">{t(growthLabel)}</Text>
+                                                <Text colorRole="secondary" className="text-xs font-semibold leading-4">
+                                                    +{formatSystemCapacity(modelUsage.ramIncreaseBytes)}
+                                                </Text>
+                                            </Box>
+                                        ) : null}
                                     </ScreenStack>
 
                                     {canForceUnloadModel ? (
-                                        <Box className="mt-4 border-t pt-3" style={{ borderColor: colors.divider }}>
+                                        <Box className="mt-3">
                                             <Button
-                                                onPress={unloadActiveModel}
+                                                onPress={() => confirmActiveModelUnload(t, unloadActiveModel)}
+                                                accessibilityLabel={t('settings.forceUnloadModel')}
                                                 accessibilityRole="button"
-                                                disabled={false}
                                                 action="softDestructive"
                                                 size="sm"
-                                                className="self-start"
+                                                className="max-w-full self-start"
                                             >
                                                 <MaterialSymbols colorRole="danger" name="close" size="lg" className="" />
-                                                <ButtonText>{t('settings.forceUnloadModel')}</ButtonText>
+                                                <ButtonText className="shrink">{t('settings.forceUnloadModel')}</ButtonText>
                                             </Button>
                                         </Box>
                                     ) : null}
@@ -521,19 +555,30 @@ const SettingsScreenContent = () => {
                                             <Text colorRole="primary" className="text-base font-semibold  ">
                                                 {t('settings.storageTitle')}
                                             </Text>
-                                            <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                                                {t('settings.storageDescription')}
-                                            </Text>
+                                            {modelFilesBytes ? (
+                                                <ResourceValue
+                                                    testID="settings-model-file"
+                                                    label={t(modelFilesBytes === modelUsage?.fileBytes
+                                                        ? 'settings.activeModelFile' : 'settings.activeModelFiles')}
+                                                    value={formatSystemCapacity(modelFilesBytes)}
+                                                />
+                                            ) : (
+                                                <Text colorRole="tertiary" className="mt-1 text-sm leading-5">
+                                                    {t('settings.storageDescription')}
+                                                </Text>
+                                            )}
                                         </Box>
                                     </Box>
 
-                                    <Box className="mt-4 flex-row items-start justify-between gap-3">
+                                    <Box className="mt-2 flex-row flex-wrap items-start justify-between gap-2">
                                         <Box className="min-w-0 flex-1">
                                             <Text colorRole="primary" className="text-2xl font-extrabold tracking-tight  ">
-                                                {formatSystemCapacity(storageUsedBytes)}
+                                                {hasStorageUsage ? formatSystemCapacity(storageUsedBytes) : '—'}
                                             </Text>
                                             <Text colorRole="tertiary" className="mt-0.5 text-xs leading-4  ">
-                                                {t('settings.storageUsedOf', { total: formatSystemCapacity(storageTotalBytes) })}
+                                                {storageTotalBytes > 0
+                                                    ? t('settings.storageUsedOf', { total: formatSystemCapacity(storageTotalBytes) })
+                                                    : t('settings.used')}
                                             </Text>
                                         </Box>
 
@@ -545,12 +590,12 @@ const SettingsScreenContent = () => {
                                                 {t('settings.free')}
                                             </Text>
                                             <Text colorRole="success" className="mt-1 text-sm font-extrabold  ">
-                                                {formatSystemCapacity(storageFreeBytes)}
+                                                {hasStorageUsage ? formatSystemCapacity(storageFreeBytes) : '—'}
                                             </Text>
                                         </ScreenCard>
                                     </Box>
 
-                                    <Box className="mt-4">
+                                    <Box className="mt-2">
                                         <LayeredUsageMeter
                                             rows={[
                                                 {
@@ -576,7 +621,40 @@ const SettingsScreenContent = () => {
                                             overlayTestID="settings-storage-app-fill"
                                         />
                                     </Box>
+                                    <Button
+                                        testID="settings-open-storage"
+                                        onPress={handleStorageManagerPress}
+                                        accessibilityLabel={t('settings.storageManager')}
+                                        accessibilityHint={t('settings.storageManagerDescription')}
+                                        action="secondary"
+                                        size="sm"
+                                        className="mt-3 max-w-full self-start"
+                                    >
+                                        <ButtonText className="shrink">{t('settings.storageManager')}</ButtonText>
+                                        <MaterialSymbols colorRole="secondary" name="chevron-right" size="lg" />
+                                    </Button>
                                 </ScreenCard>
+                            </ScreenStack>
+                        </Box>
+
+                        <Box>
+                            <ScreenSectionLabel>{t('settings.chatFeatures')}</ScreenSectionLabel>
+                            <ScreenStack className="mt-2" gap="compact">
+                                <SettingsNavCard
+                                    testID="settings-document-search"
+                                    title={t('chat.retrieval.title')}
+                                    description={t('featureModels.searchSettings')}
+                                    iconName="search"
+                                    iconTone="info"
+                                    onPress={() => router.push('/document-search')}
+                                />
+                                <SettingsNavCard
+                                    testID="settings-speech"
+                                    title={t('tts.title')}
+                                    description={t('featureModels.speechSettings')}
+                                    iconName="volume-up"
+                                    onPress={() => router.push('/speech')}
+                                />
                             </ScreenStack>
                         </Box>
 
@@ -688,13 +766,6 @@ const SettingsScreenContent = () => {
                                     iconName="tune"
                                     iconTone="warning"
                                     onPress={handlePresetsPress}
-                                />
-                                <SettingsNavCard
-                                    title={t('settings.storageManager')}
-                                    description={t('settings.storageManagerDescription')}
-                                    iconName="storage"
-                                    iconTone="success"
-                                    onPress={handleStorageManagerPress}
                                 />
                                 <SettingsNavCard
                                     title={t('settings.huggingFaceToken')}

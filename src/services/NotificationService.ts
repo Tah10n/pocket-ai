@@ -1,5 +1,6 @@
 import { Alert, Linking, Platform } from 'react-native';
-import BackgroundService, { type BackgroundTaskOptions } from 'react-native-background-actions';
+import type { BackgroundTaskOptions } from 'react-native-background-actions';
+import BackgroundService from './ForegroundActions';
 import * as Notifications from 'expo-notifications';
 import { createURL } from 'expo-linking';
 import { router } from 'expo-router';
@@ -879,9 +880,8 @@ class NotificationService {
     }
 
     async keepJsAliveWhileRunning(): Promise<void> {
-        // On Android the Headless JS task can begin before the native start promise
-        // resolves and before react-native-background-actions flips its JS running
-        // flag. Always survive that handshake window, then follow the running flag.
+        // The iOS background task follows the library's running flag. Android
+        // uses a separate, explicitly owned headless task.
         do {
             await sleep(1000);
         } while (BackgroundService.isRunning());

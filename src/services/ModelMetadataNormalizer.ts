@@ -58,6 +58,8 @@ import { sanitizeMultimodalFailureReason } from '../utils/multimodalFailureReaso
 import { normalizeMultimodalReadinessState as normalizeReadinessSupport } from '../utils/multimodalReadiness';
 import { resolveActiveModelVariant } from '../utils/activeModelVariant';
 import { normalizeModelSpeculativeDecodingConfig } from '../utils/modelSpeculativeDecoding';
+import { filterModelRoleEvidenceForFile, getModelFileIdentity, hasStaleModelGgufRoleEvidence, resolveDecisionOnlyMarker, inferModelRoleEvidence, mergeModelRoleEvidence, normalizeModelRoleEvidence, normalizeModelRoleValidation, withoutModelGgufRoleMetadata } from '../utils/modelRoles';
+import { isCurrentThinkingCapability } from '../utils/modelThinkingProbe';
 import {
   canonicalizeProjectorCandidateAliases,
   getProjectorExactScopeKey,
@@ -67,6 +69,9 @@ import {
   isProjectorFileName,
   isSupportedGgufFileName,
 } from './ModelCatalogFileSelector';
+import {
+  hasSplitOrManagedGgufSelection, isSplitGgufDownloadUrl, isSplitGgufFileName, isSplitOrManagedGgufFileName, isUnsupportedMtpDraft,
+} from '../utils/ggufSelection';
 
 type PersistedModelMetadata = Partial<ModelMetadata> & {
   id: string;
@@ -340,6 +345,9 @@ function normalizeProjectorArtifact(value: unknown): ProjectorArtifact | null {
   }
 
   const ownerVariantId = normalizeNonEmptyString(record.ownerVariantId);
+  if (!record.localPath && !record.resumeData && (isSplitGgufFileName(fileName) || isSplitGgufDownloadUrl(downloadUrl))) {
+    return null;
+  }
   const hfRevision = normalizeNonEmptyString(record.hfRevision);
   const sha256 = normalizeSha256Digest(typeof record.sha256 === 'string' ? record.sha256 : undefined);
   const size = normalizeSize(record.size);
@@ -454,7 +462,12 @@ function normalizeGgufMetadata(value: unknown): ModelGgufMetadata | undefined {
         return [];
       }
 
+      // Trimming an unknown declaration must never turn it into a native type.
       const normalizedValue = normalizeScalarMetadataValue(rawValue);
+      if (key.endsWith('.decision.type')) {
+        const architecture = record['general.architecture'] ?? record.architecture;
+        if (typeof architecture !== 'string' || architecture.trim() !== architecture || rawValue !== normalizedValue) return [];
+      }
       return normalizedValue === undefined ? [] : [[key, normalizedValue]];
     }),
   ) as Record<string, string | number>;
@@ -487,12 +500,16 @@ function normalizeGgufMetadata(value: unknown): ModelGgufMetadata | undefined {
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-function normalizeThinkingCapabilitySnapshot(value: unknown): ModelThinkingCapabilitySnapshot | undefined {
+function normalizeThinkingCapabilitySnapshot(
+  value: unknown,
+  file: Parameters<typeof isCurrentThinkingCapability>[0],
+): ModelThinkingCapabilitySnapshot | undefined {
   if (!value || typeof value !== 'object') {
     return undefined;
   }
 
   const record = value as Record<string, unknown>;
+  if (!isCurrentThinkingCapability(file, record)) return undefined;
   const detectedAt = typeof record.detectedAt === 'number' && Number.isFinite(record.detectedAt)
     ? Math.max(0, Math.round(record.detectedAt))
     : null;
@@ -517,6 +534,8 @@ function normalizeThinkingCapabilitySnapshot(value: unknown): ModelThinkingCapab
   }
 
   return {
+    fileIdentity: record.fileIdentity,
+    runtimeVersion: record.runtimeVersion,
     detectedAt,
     supportsThinking,
     canDisableThinking,
@@ -583,6 +602,7 @@ function normalizeModelVariant(value: unknown): ModelVariant | null {
   }
 
   const variantId = normalizeNonEmptyString(record.variantId) ?? fileName;
+  const roleEvidence = normalizeModelRoleEvidence(record.roleEvidence);
   const quantizationLabel = normalizeNonEmptyString(record.quantizationLabel) ?? 'GGUF';
   const size = normalizeSize(record.size);
   const sha256 = normalizeSha256Digest(typeof record.sha256 === 'string' ? record.sha256 : undefined);
@@ -603,6 +623,7 @@ function normalizeModelVariant(value: unknown): ModelVariant | null {
 
   return {
     variantId,
+    ...(roleEvidence ? { roleEvidence } : {}),
     fileName,
     quantizationLabel,
     size,
@@ -710,7 +731,6 @@ function normalizeFileIntegrityMarker(value: unknown): ModelFileIntegrityMarker 
 export function normalizePersistedModelMetadata(
   model: PersistedModelMetadata,
 ): ModelMetadata {
-  const size = normalizeSize(model.size);
   const normalizedRevision = normalizeNonEmptyString(model.hfRevision);
   const downloadUrl = normalizeNonEmptyString(model.downloadUrl)
     ?? buildHuggingFaceResolveUrl(model.id, 'model.gguf', normalizedRevision);
@@ -725,25 +745,27 @@ export function normalizePersistedModelMetadata(
   const lifecycleStatus = shouldDropDownloadedState
     ? LifecycleStatus.AVAILABLE
     : persistedLifecycleStatus;
-  const rawMetadataTrust = normalizeMetadataTrust(model.metadataTrust);
+  // Keep the rejected identity for catalog filtering. Replacing it with a
+  // generic URL would present a known companion or shard as a chat model.
+  const blockedRemote = !localPath && lifecycleStatus === LifecycleStatus.AVAILABLE && hasSplitOrManagedGgufSelection(model);
+  const size = blockedRemote ? null : normalizeSize(model.size);
+  const rawMetadataTrust = blockedRemote ? undefined : normalizeMetadataTrust(model.metadataTrust);
   const normalizedSha256 = normalizeSha256Digest(model.sha256);
   const normalizedMemoryFitDecision = size === null ? undefined : normalizeMemoryFitDecision(model.memoryFitDecision);
   const normalizedMemoryFitConfidence = size === null ? undefined : normalizeMemoryFitConfidence(model.memoryFitConfidence);
-  const normalizedGguf = normalizeGgufMetadata(model.gguf);
+  const normalizedGguf = blockedRemote ? undefined : normalizeGgufMetadata(model.gguf);
   const normalizedModelType = normalizeNonEmptyString(model.modelType);
   const normalizedArchitectures = normalizeStringArray(model.architectures);
   const normalizedTags = normalizeStringArray(model.tags);
   const normalizedModelSpeculativeDecoding = normalizeModelSpeculativeDecodingConfig(
     (model as PersistedModelMetadata & { speculativeDecoding?: unknown }).speculativeDecoding,
   );
-  const thinkingCapability = normalizeThinkingCapabilitySnapshot(
-    (model as PersistedModelMetadata & { thinkingCapability?: unknown }).thinkingCapability,
-  );
   const thinkingProbeBlocked = normalizeThinkingProbeBlockedMarker(
     (model as PersistedModelMetadata & { thinkingProbeBlocked?: unknown }).thinkingProbeBlocked,
   );
   const normalizedActiveVariantId = normalizeNonEmptyString(model.activeVariantId);
-  const normalizedResolvedFileName = normalizeNonEmptyString(model.resolvedFileName);
+  const normalizedResolvedFileName = normalizeNonEmptyString(model.resolvedFileName)
+    ?? (isSplitOrManagedGgufFileName(normalizedActiveVariantId) ? normalizedActiveVariantId : undefined);
   const normalizedVariantsBeforeProjectorCanonicalization = normalizeModelVariants(
     (model as PersistedModelMetadata & { variants?: unknown }).variants,
     {
@@ -762,7 +784,10 @@ export function normalizePersistedModelMetadata(
   const normalizedModelProjectorCandidates = normalizeProjectorArtifacts(model.projectorCandidates);
   const normalizedPersistedArtifacts = normalizePersistedModelArtifacts(
     (model as PersistedModelMetadata & { artifacts?: unknown }).artifacts,
-  );
+  )?.filter(artifact => artifact.localPath || artifact.resumeData
+    || (artifact.kind === 'speculative_draft'
+      ? !isUnsupportedMtpDraft(artifact)
+      : !isSplitGgufFileName(artifact.remoteFileName) && !isSplitGgufDownloadUrl(artifact.downloadUrl)));
   const normalizedAllProjectorCandidates = [
     ...(normalizedModelProjectorCandidates ?? []),
     ...(normalizedVariantsBeforeProjectorCanonicalization ?? []).flatMap((variant) => (
@@ -861,7 +886,17 @@ export function normalizePersistedModelMetadata(
     : rawMetadataTrust;
   const memoryFitDecision = shouldClearVerifiedLocalTrust ? undefined : normalizedMemoryFitDecision;
   const memoryFitConfidence = shouldClearVerifiedLocalTrust ? undefined : normalizedMemoryFitConfidence;
-  const gguf = shouldClearVerifiedLocalTrust ? undefined : normalizedGguf;
+  const roleFile = {
+    id: model.id, downloadUrl, hfRevision: normalizedRevision,
+    resolvedFileName: normalizedResolvedFileName, sha256: normalizedSha256, size,
+  };
+  const thinkingCapability = hasMismatchedSha256Integrity
+    ? undefined
+    : normalizeThinkingCapabilitySnapshot(model.thinkingCapability, { ...roleFile, localPath });
+  const hasStaleGgufRoleMetadata = hasStaleModelGgufRoleEvidence(model.roleEvidence, roleFile)
+    || (model.decisionOnly?.source === 'gguf' && model.decisionOnly.fileIdentity !== getModelFileIdentity(roleFile));
+  const gguf = shouldClearVerifiedLocalTrust ? undefined
+    : hasStaleGgufRoleMetadata ? withoutModelGgufRoleMetadata(normalizedGguf) : normalizedGguf;
   const normalizedMaxContextTokens = typeof model.maxContextTokens === 'number' && Number.isFinite(model.maxContextTokens)
     ? Math.round(model.maxContextTokens)
     : undefined;
@@ -1112,7 +1147,7 @@ export function normalizePersistedModelMetadata(
   const isSpeculativeConfigBackedByArtifact = (
     config: NonNullable<ModelMetadata['speculativeDecoding']>,
   ): boolean => config.mode === 'embedded' || reconciledPersistedArtifacts?.some((artifact) => (
-    artifact.kind === 'speculative_draft' && artifact.id === config.draftArtifactId
+    artifact.kind === 'speculative_draft' && artifact.id === config.draftArtifactId && !isUnsupportedMtpDraft(artifact)
   )) === true;
   const variantsWithValidSpeculativeDecoding = variants?.map((variant) => {
     if (!variant.speculativeDecoding || isSpeculativeConfigBackedByArtifact(variant.speculativeDecoding)) {
@@ -1150,7 +1185,7 @@ export function normalizePersistedModelMetadata(
     localPath,
     multimodalReadiness,
     projectorCandidates,
-    resolvedFileName: normalizeNonEmptyString(model.resolvedFileName),
+    resolvedFileName: normalizedResolvedFileName,
     resumeData,
     selectedProjectorId,
     sha256: normalizedSha256,
@@ -1164,13 +1199,22 @@ export function normalizePersistedModelMetadata(
   return {
     id: model.id,
     name: normalizedName,
+    decisionOnly: resolveDecisionOnlyMarker({ ...roleFile, gguf, localPath, downloadIntegrity }, model.decisionOnly),
+    roleEvidence: mergeModelRoleEvidence(filterModelRoleEvidenceForFile(model.roleEvidence, roleFile), inferModelRoleEvidence({
+      ...roleFile,
+      tags: normalizedTags,
+      architectures: normalizedArchitectures,
+      modelType: normalizedModelType,
+      gguf,
+    })),
+    roleValidation: normalizeModelRoleValidation(model.roleValidation, roleFile),
     author: normalizedAuthor,
     size,
     downloadUrl,
-    allowUnknownSizeDownload: model.allowUnknownSizeDownload === true,
-    requiresTreeProbe: model.requiresTreeProbe === true,
+    allowUnknownSizeDownload: !blockedRemote && model.allowUnknownSizeDownload === true,
+    requiresTreeProbe: blockedRemote || model.requiresTreeProbe === true,
     hfRevision: normalizedRevision,
-    resolvedFileName: normalizeNonEmptyString(model.resolvedFileName),
+    resolvedFileName: normalizedResolvedFileName,
     localPath,
     downloadedAt,
     lastModifiedAt: typeof model.lastModifiedAt === 'number' && Number.isFinite(model.lastModifiedAt)
@@ -1204,6 +1248,7 @@ export function normalizePersistedModelMetadata(
     hasVerifiedContextWindow,
     capabilitySnapshot,
     parameterSizeLabel: normalizeNonEmptyString(model.parameterSizeLabel),
+    pipelineTag: normalizeNonEmptyString(model.pipelineTag)?.toLowerCase(),
     modelType: normalizedModelType,
     architectures: normalizedArchitectures,
     baseModels: normalizeStringArray(model.baseModels),

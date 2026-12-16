@@ -9,6 +9,7 @@ import {
   HeaderBackButton,
   ScreenChip,
   ScreenHeaderShell,
+  ScreenIconButton,
 } from './ScreenShell';
 import type { AndroidBlurTargetRef } from '../../utils/androidBlur';
 import type { SemanticForegroundRole } from '../../design-system/themes/foreground';
@@ -29,6 +30,10 @@ interface ChatHeaderProps {
   canOpenModelSelector?: boolean;
   onOpenModelControls?: () => void;
   canOpenModelControls?: boolean;
+  onToggleActions?: () => void;
+  actionsExpanded?: boolean;
+  onMoveInput?: () => void;
+  inputRaised?: boolean;
   onBack?: () => void;
 }
 
@@ -76,16 +81,20 @@ export const ChatHeader = ({
   canOpenModelSelector = true,
   onOpenModelControls,
   canOpenModelControls = true,
+  onToggleActions,
+  actionsExpanded = false,
+  onMoveInput,
+  inputRaised = false,
   onBack,
 }: ChatHeaderProps) => {
   const { t } = useTranslation();
   const isModelUnavailable = modelLabel === t('chat.modelUnavailable');
-  const shouldShowPills = Boolean(presetLabel || modelLabel);
+  const shouldShowPills = Boolean(presetLabel || modelLabel || onMoveInput);
 
   return (
     <ScreenHeaderShell androidBlurTargetRef={androidContentBlurTargetRef}>
       <Box className={screenChromeTokens.headerContentVerticalPaddingCompactClassName}>
-        <Box className={`flex-row items-start ${screenChromeTokens.headerContentGapClassName} ${screenChromeTokens.headerHorizontalPaddingClassName}`}>
+        <Box className={`flex-row items-center ${screenChromeTokens.headerContentGapClassName} ${screenChromeTokens.headerHorizontalPaddingClassName}`}>
           <HeaderBackButton
             onPress={onBack}
             accessibilityLabel={t('chat.headerBackAccessibilityLabel')}
@@ -101,7 +110,7 @@ export const ChatHeader = ({
             </Text>
           </Box>
 
-          <Box className={`shrink-0 flex-row items-center ${screenChromeTokens.headerContentGapClassName}`}>
+          <Box className="shrink-0 flex-row items-center gap-2">
             {onOpenModelControls ? (
               <HeaderActionButton
                 testID="chat-header-model-controls"
@@ -124,6 +133,17 @@ export const ChatHeader = ({
             ) : (
               <HeaderActionPlaceholder />
             )}
+            {onToggleActions ? (
+              <ScreenIconButton
+                testID="chat-header-actions"
+                iconName={actionsExpanded ? 'close' : 'more-horiz'}
+                tone={actionsExpanded ? 'primary' : 'neutral'}
+                accessibilityLabel={t('chat.actions.menu')}
+                accessibilityHint={actionsExpanded ? undefined : t('chat.actions.menuHint')}
+                accessibilityState={{ expanded: actionsExpanded }}
+                onPress={onToggleActions}
+              />
+            ) : null}
           </Box>
         </Box>
 
@@ -137,9 +157,9 @@ export const ChatHeader = ({
                     tone="accent"
                     onPress={onOpenPresetSelector}
                     disabled={!canOpenPresetSelector}
-                    accessibilityLabel={t('chat.headerPresetAccessibilityLabel')}
+                    accessibilityLabel={`${t('chat.headerPresetAccessibilityLabel')}, ${presetLabel}`}
                     trailingIconName="keyboard-arrow-down"
-                    className="min-w-0"
+                    className={onMoveInput ? 'min-w-0 max-w-[30%] shrink-0' : modelLabel ? 'min-w-0 max-w-[40%] shrink-0' : 'min-w-0'}
                   />
                 ) : null}
 
@@ -148,11 +168,24 @@ export const ChatHeader = ({
                     testID="chat-header-model-selector"
                     label={modelLabel}
                     tone={isModelUnavailable ? 'warning' : 'neutral'}
-                    leadingIconName={isModelUnavailable ? 'warning' : 'memory'}
+                    leadingIconName={isModelUnavailable ? 'warning' : onMoveInput ? undefined : 'memory'}
                     onPress={onOpenModelSelector}
+                    accessibilityLabel={modelLabel}
+                    accessibilityHint={onOpenModelSelector ? t('chat.modelSelector.subtitle') : undefined}
                     disabled={!canOpenModelSelector}
                     trailingIconName={modelSelectable || Boolean(onOpenModelSelector) ? 'keyboard-arrow-down' : undefined}
                     className="min-w-0"
+                  />
+                ) : null}
+                {onMoveInput ? (
+                  <ScreenChip
+                    testID="chat-move-input"
+                    label={t('chat.inputPosition')}
+                    tone="accent"
+                    leadingIconName={inputRaised ? 'keyboard-arrow-down' : 'keyboard-arrow-up'}
+                    accessibilityLabel={inputRaised ? t('chat.lowerInput') : t('chat.raiseInput')}
+                    onPress={onMoveInput}
+                    className="ml-auto max-w-[32%] shrink-0"
                   />
                 ) : null}
               </Box>

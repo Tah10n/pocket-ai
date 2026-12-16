@@ -4,6 +4,7 @@ import type {
   ChatDocumentTextProcessorResult,
 } from '../../src/services/ChatAttachmentProcessorRegistry';
 import { AppError } from '../../src/services/AppError';
+import { getDocumentRetrievalStatus, updateDocumentRetrievalStatus } from '../../src/services/DocumentRetrievalStatus';
 import {
   DOCUMENT_SESSION_CONTEXT_MAX_ENTRIES,
   DOCUMENT_SESSION_CONTEXT_MAX_SOURCE_CHARS,
@@ -103,6 +104,24 @@ describe('DocumentSessionContextCache', () => {
   afterEach(async () => {
     await documentSessionContextCache.clearAll();
     await documentSessionContextCache.retryPendingReleases();
+  });
+
+  it('retires search and preparation results for removed sources while preserving current warnings', async () => {
+    const thread = 'trim-attachments';
+    updateDocumentRetrievalStatus(thread, {
+      preparation: { phase: 'cancelled', attachmentId: 'old', processed: 1, total: 3 },
+      lastSearch: { actualMode: 'hybrid' }, searchedAttachmentIds: ['old', 'current'],
+      cacheFailures: [{ attachmentId: 'old', reason: 'quota_exceeded' },
+        { attachmentId: 'current', reason: 'cache_write_failed' }],
+    });
+    await documentSessionContextCache.retainThreadAttachments(thread, new Set(['old', 'current']));
+    expect(getDocumentRetrievalStatus(thread).lastSearch?.actualMode).toBe('hybrid');
+    await documentSessionContextCache.retainThreadAttachments(thread, new Set(['current']));
+    expect(getDocumentRetrievalStatus(thread).preparation).toBeUndefined();
+    expect(getDocumentRetrievalStatus(thread).lastSearch).toBeUndefined();
+    expect(getDocumentRetrievalStatus(thread).cacheFailures).toEqual([{ attachmentId: 'current', reason: 'cache_write_failed' }]);
+    await documentSessionContextCache.retainThreadAttachments(thread, new Set());
+    expect(getDocumentRetrievalStatus(thread)).toEqual({});
   });
 
   it('bounds key metadata across 10,000 sequential unique put and clear cycles', async () => {

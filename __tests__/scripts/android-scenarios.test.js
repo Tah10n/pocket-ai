@@ -31,11 +31,19 @@ const {
   buildDocumentQaPromptSentinel,
   buildDocumentQaRetrievalPrompt,
   buildScenarios,
+  readKeyboardFrame,
+  measureKeyboardGap,
+  measureModelFileKeyboard,
+  captureOpenKeyboard,
   buildPreparedAttachmentSendPrompt,
   buildScenarioLaunchPlan,
   buildSmokeLaunchArgs,
   captureAndroidScreenshot,
   captureCoreSurfaceScreenshots,
+  captureThemeFailureEvidence,
+  captureFailedScenarioEvidence,
+  captureRunnerFailureEvidence,
+  runNativeGlassThemeMatrix,
   captureSettledScenarioScreenshot,
   getScenarioOutcomeScreenshotPath,
   cleanupAndroidLogcatCollector,
@@ -45,16 +53,20 @@ const {
   configureScenarioBuildEnvironment,
   createUiSnapshot,
   createBranchRegenerationBaseline,
+  prepareBranchRegeneration,
   activateClearedCatalogFilterOption,
   appPrivatePathExists,
   CLEAR_TEXT_INPUT_FALLBACK_TOTAL_TIMEOUT_MS,
   clearCatalogFiltersIfPresent,
   clearFocusedTextInput,
   DEFAULT_CLEAR_TEXT_INPUT_MAX_DELETE_COUNT,
+  dumpRetrievalUiHierarchy,
+  dumpStreamingUiHierarchy,
   dumpUiHierarchy,
   dismissTransientSurfaceWithBack,
   findCatalogRiskModelCard,
-  findQuantizationSelectorNodeClearOfBottomOverlay,
+  assertStandalonePickerRows,
+  findVisibleVariantSelector,
   findBlockingSystemDialogAction,
   findChatResourceWithScroll,
   escapeAdbInputText,
@@ -68,10 +80,14 @@ const {
   findPreparedSentMessageContext,
   findResourceIdInSnapshot,
   findResourceIdClearOfOverlays,
+  findReadyThemeModeOption,
+  readSelectedThemeMode,
+  selectThemeMode,
   findSettledDocumentCancellationSendAction,
   hasConversationHistoryStartAnchor,
   hideChatQaEvidenceForVisualCapture,
   findTextOnlySentMessageNode,
+  observeTextOnlyFallbackReply,
   findNodeInSnapshot,
   isBoundsClearOfBottomOverlay,
   getBottomTabTapPoint,
@@ -127,6 +143,7 @@ const {
   ScenarioPreconditionFailureError,
   ScenarioSkipFailureError,
   serializeReportResults,
+  writeScenarioReportAtomically,
   setCatalogFilterPanelOpen,
   shouldPrepareMetroForScenarioLaunch,
   shouldAppendRunnerFailure,
@@ -145,6 +162,259 @@ const {
   waitForSettledAttachImageAction,
 } = require('../../scripts/android-scenarios');
 
+describe('Android runtime failure evidence', () => {
+  it('also suppresses fallback screenshots and XML if writing a runtime failure report fails', () => {
+    const captureScreenshot = jest.fn();
+    const context = { captureScreenshot };
+    const selectedScenarios = [{ id: 'home-smoke' }, { id: 'runtime-stage3' }];
+    expect(captureRunnerFailureEvidence({ context, selectedScenarios })).toEqual({ screenshotPath: null });
+    expect(captureScreenshot).not.toHaveBeenCalled();
+  });
+  it.each(['runtime-stage3', 'runtime-inference-lifecycle', 'runtime-local-tools'])(
+    'does not photograph the launcher after %s has stopped the isolated app', id => {
+      const captureScreenshot = jest.fn();
+      expect(captureFailedScenarioEvidence({ scenario: { id }, context: { captureScreenshot } })).toEqual({ screenshotPath: null });
+      expect(captureScreenshot).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('chat keyboard geometry on the primary Android display', () => {
+  const app = 'com.example.qa';
+  const focus = 'Display: mDisplayId=0\n  init=1080x2400 cur=1080x2400\nmCurrentFocus=Window{123 u0 com.example.qa/.MainActivity}\n';
+  const ime = 'InsetsSource id=3 type=ime frame=[0,1517][1080,2400] visibleFrame=[0,1580][1080,2400] visible=true';
+  const density = 'Physical density: 480\nOverride density: 420';
+  const frame = readKeyboardFrame(focus + ime, density, app);
+  const row = (resourceId, bottom, height = 110) => ({
+    resourceId, bounds: { top: bottom - height, bottom, left: 14, right: 1050 },
+  });
+
+  it('requires a named isolated run and provenance', () => {
+    const scenario = buildScenarios().find(entry => entry.id === 'chat-keyboard');
+    expect(scenario.requiresCurrentHeadProvenance).toBe(true);
+    expect(() => validateScenarioExecutionOptions([scenario], {})).toThrow(/isolated-qa-install/u);
+  });
+
+  it('keeps the model file keyboard check explicit, isolated and tied to the installed build', () => {
+    const scenario = buildScenarios().find(entry => entry.id === 'model-files-keyboard');
+    expect(scenario.requiresCurrentHeadProvenance).toBe(true);
+    expect(STATE_MUTATING_CATALOG_SCENARIOS).toContain(scenario.id);
+    expect(() => validateScenarioExecutionOptions([scenario], {})).toThrow(/isolated-qa-install/u);
+  });
+
+  it('keeps every open keyboard screenshot when the runner saves the final state after Back', () => {
+    const files = new Map();
+    const ctx = { captureScreenshot: name => files.set(name, 'open') };
+    const checks = ['chat', 'speech', 'model-files'].map(surface => captureOpenKeyboard(ctx, surface, { gapDp: 8 }));
+    for (const scenario of ['chat-keyboard', 'model-files-keyboard']) files.set(`${scenario}.png`, 'closed');
+    expect(files.size).toBe(5);
+    for (const check of checks) {
+      expect(check.gapDp).toBe(8);
+      expect(files.get(check.screenshot)).toBe('open');
+    }
+  });
+
+  it('requires the same complete model file field to move above the keyboard', () => {
+    const id = 'model-files-checksum-input';
+    const outline = id + '-frame';
+    const before = row(id, 1990, 116);
+    const check = (bottom, height = 116, focused = true, initial = before, box = row(outline, bottom, height)) =>
+      measureModelFileKeyboard({ nodes: [{ ...row(id, bottom, height), focused }, box] }, frame, initial);
+    expect(() => check(1990)).toThrow(/covered/u);
+    const wrong = { ...before, resourceId: 'model-files-url-input' };
+    expect(() => measureModelFileKeyboard({ nodes: [{ ...row(wrong.resourceId, 1480), focused: true }] }, frame, wrong))
+      .toThrow(/checksum/u);
+    expect(() => check(1517, 62)).toThrow(/clipped/u);
+    expect(() => check(1517, 116, false)).toThrow(/focused/u);
+    expect(() => check(1517)).toThrow(/spacing/u);
+    expect(() => check(1514)).toThrow(/spacing/u);
+    expect(() => check(1501)).toThrow(/spacing/u);
+    expect(() => check(1497, 115)).not.toThrow();
+    expect(() => check(1496, 113)).toThrow(/clipped/u);
+    expect(() => check(1500, 116, true, row(id, 1410))).toThrow(/low model file/u);
+    expect(() => measureModelFileKeyboard({ nodes: [] }, { ...frame, docked: false }, before)).toThrow(/docked/u);
+    expect(check(1496)).toEqual({
+      field: id, beforeBottomPx: 1990, afterBottomPx: 1496, topPx: 1517, gapDp: 8,
+      frameHeightPx: 116, fieldHeightPx: 116,
+    });
+  });
+
+  it('rejects a clipped model file outline even when the editable text has an 8 dp gap', () => {
+    const id = 'model-files-checksum-input';
+    const input = { ...row(id, 1496, 116), focused: true };
+    const check = (...boxes) => measureModelFileKeyboard({ nodes: [input, ...boxes] }, frame, row(id, 1990, 116));
+    expect(() => check()).toThrow(/outline/u);
+    expect(() => check(row(id + '-frame', 1496, 113))).toThrow(/outline/u);
+    expect(() => check(row(id + '-frame', 1499, 122))).toThrow(/outline/u);
+    expect(() => check(row(id + '-frame', 1493, 116))).toThrow(/outline/u);
+    expect(() => check(row(id + '-frame', 1496, 116))).not.toThrow();
+  });
+
+  it('uses frame rather than visibleFrame and respects an overridden display density', () => {
+    expect(frame).toEqual({ density: 2.625, visible: true, docked: true, top: 1517 });
+    const nodes = [row('chat-input-bar-row', 1498), row('chat-message-input', 1487)];
+    expect(measureKeyboardGap({ nodes }, frame, 'chat')).toEqual({ gapPx: 19, gapDp: 7.24, inputGapPx: 30, inputGapDp: 11.43, topPx: 1517 });
+    const legacy = 'mType=ime mFrame=[0,1517][1080,2400] mVisible=true';
+    expect(readKeyboardFrame(focus + legacy, density, app)).toEqual(frame);
+  });
+
+  it('does not pass on a foreign window, missing density, secondary display or hidden or floating IME', () => {
+    expect(() => readKeyboardFrame(focus + ime, density, 'com.example')).toThrow(/focused/u);
+    expect(() => readKeyboardFrame(focus + ime, '', app)).toThrow(/density/u);
+    expect(() => readKeyboardFrame(focus + 'Display: mDisplayId=1\n' + ime, density, app)).toThrow(/IME frame/u);
+    for (const source of [ime.replace('true', 'false'), ime.replace('[0,1517][1080,2400]', '[0,0][0,0]'),
+      ime.replace('[1080,2400]', '[300,1900]'), ime.replace('[1080,2400]', '[1080,1750]')]) {
+      const hidden = readKeyboardFrame(focus + source, density, app);
+      expect(() => measureKeyboardGap({ nodes: [] }, hidden, 'chat')).toThrow(/docked/u);
+    }
+  });
+
+  it.each([
+    ['chat', 'chat-message-input', 'chat-input-bar-row'],
+    ['speech', 'tts-text-input', 'tts-synthesize'],
+    ['speech', 'tts-text-input', 'tts-finish-editing'],
+    ['speech', 'tts-text-input', 'tts-use-recommended-voice'],
+    ['speech', 'tts-text-input', 'tts-choose-model'],
+  ])('rejects double compensation and covered controls in %s with %s and %s', (kind, input, action) => {
+    const check = (a, b) => measureKeyboardGap({ nodes: [row(input, a), row(action, b)] }, frame, kind);
+    expect(check(1470, 1490).gapPx).toBe(27);
+    expect(() => check(kind === 'chat' ? 1440 : 644, 1486)).toThrow(/text field gap exceeds/u);
+    expect(() => check(630, 670)).toThrow(/gap exceeds/u);
+    expect(() => check(1680, 1500)).toThrow(/covered/u);
+    expect(() => check(1320, 1670)).toThrow(/covered/u);
+    expect(() => measureKeyboardGap({ nodes: [row(input, 1517, 1), row(action, 1517)] }, frame, kind))
+      .toThrow(/clipped/u);
+    expect(() => measureKeyboardGap({ nodes: [row(input, 1500), row(action, 1517, 1)] }, frame, kind))
+      .toThrow(/clipped/u);
+  });
+});
+
+describe('theme mode semantic visibility', () => {
+  // Exact relevant geometry/attributes from the API 32 before-restore XML.
+  // The selected option is absent, although five pixels of its parent remain.
+  const clippedXml = `<hierarchy>
+    <node bounds="[0,0][1080,2400]" />
+    <node resource-id="settings-header" bounds="[0,63][1080,192]" />
+    <node resource-id="settings-screen-content" bounds="[0,194][1080,2080]" />
+    <node resource-id="settings-theme-mode-control" content-desc="Light, System, Dark"
+      clickable="false" enabled="true" selected="false" bounds="[67,194][1013,199]" />
+    <node resource-id="settings-visual-style-container" bounds="[37,247][1043,608]" />
+    <node resource-id="bottom-tab-settings" content-desc="Settings" selected="true"
+      bounds="[810,2115][1080,2233]" />
+  </hierarchy>`;
+  const clipped = () => parseUiSnapshot(clippedXml);
+  // Synthetic next snapshot models a successful bounded downward scroll.
+  const exposed = (selected = true, optionBounds = '[80,460][380,560]') => parseUiSnapshot(
+    clippedXml.replace('[67,194][1013,199]', '[67,450][1013,582]')
+      .replace('</hierarchy>', `<node resource-id="settings-theme-mode-light"
+        clickable="true" selected="${selected}" bounds="${optionBounds}" /></hierarchy>`),
+  );
+  const context = () => ({ serial: 'device-1', swipeDown: jest.fn(), swipeUp: jest.fn() });
+  const hasSelectedOption = (snapshot) => Boolean(findResourceIdInSnapshot(
+    snapshot, 'settings-theme-mode-light', { visibleOnly: true },
+  )?.selected);
+
+  it('semantic-ready scroll reveals the selected child instead of accepting the actual API 32 sliver', async () => {
+    const ctx = context();
+    const createSnapshot = jest.fn().mockReturnValueOnce(clipped()).mockReturnValue(exposed());
+    const node = await scrollToResourceId(ctx, 'settings-theme-mode-control', {
+      adbPath: 'adb', createSnapshot, isReady: hasSelectedOption,
+    });
+    expect(node.bounds.top).toBe(450);
+    expect(ctx.swipeDown).toHaveBeenCalledTimes(1);
+    expect(ctx.swipeUp).not.toHaveBeenCalled();
+    expect(createSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('semantic-ready scroll reveals an incomplete lower-edge control upward', async () => {
+    const bottom = parseUiSnapshot(clippedXml.replace('[67,194][1013,199]', '[67,2050][1013,2055]'));
+    const ctx = context();
+    await scrollToResourceId(ctx, 'settings-theme-mode-control', {
+      adbPath: 'adb', createSnapshot: jest.fn().mockReturnValueOnce(bottom).mockReturnValue(exposed()),
+      isReady: hasSelectedOption,
+    });
+    expect(ctx.swipeUp).toHaveBeenCalledTimes(1);
+    expect(ctx.swipeDown).not.toHaveBeenCalled();
+  });
+
+  it('semantic-ready scroll fails closed within the existing stall and gesture limits', async () => {
+    const ctx = context();
+    const createSnapshot = jest.fn().mockReturnValue(clipped());
+    await expect(scrollToResourceId(ctx, 'settings-theme-mode-control', {
+      adbPath: 'adb', createSnapshot, isReady: hasSelectedOption, maxSwipes: 4,
+    })).rejects.toThrow('Bounded swipes: down=2, up=2');
+    expect(ctx.swipeDown).toHaveBeenCalledTimes(2);
+    expect(ctx.swipeUp).toHaveBeenCalledTimes(2);
+    expect(createSnapshot).toHaveBeenCalledTimes(5);
+  });
+
+  it('reads the selected mode from the exact ready snapshot after revealing the clipped control', async () => {
+    const ctx = context();
+    const goToSettings = jest.fn();
+    const createSnapshot = jest.fn().mockReturnValueOnce(clipped()).mockReturnValueOnce(exposed());
+    await expect(readSelectedThemeMode(ctx, { adbPath: 'adb', createSnapshot, goToSettings }))
+      .resolves.toBe('light');
+    expect(goToSettings).not.toHaveBeenCalled();
+    expect(ctx.swipeDown).toHaveBeenCalledTimes(1);
+    expect(createSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('requires the selected option when reading and the requested option when selecting', () => {
+    expect(findReadyThemeModeOption(clipped())).toBeNull();
+    expect(findReadyThemeModeOption(exposed(false))).toBeNull();
+    expect(findReadyThemeModeOption(exposed(false), 'light')?.key).toBe('light');
+    expect(findReadyThemeModeOption(exposed(), 'dark')).toBeNull();
+  });
+
+  it('looks above a retained style picker when the mode is completely outside the viewport', async () => {
+    const below = parseUiSnapshot(clippedXml.replace('settings-theme-mode-control', 'unrelated'));
+    const ctx = context();
+    const createSnapshot = jest.fn().mockReturnValueOnce(below).mockReturnValueOnce(exposed());
+    await expect(readSelectedThemeMode(ctx, { adbPath: 'adb', createSnapshot })).resolves.toBe('light');
+    expect(ctx.swipeDown).toHaveBeenCalledTimes(1);
+    expect(ctx.swipeUp).not.toHaveBeenCalled();
+  });
+
+  it.each(['[80,185][380,250]', '[80,2020][380,2090]', '[-1,460][380,560]',
+    '[80,450][380,451]', '[80,577][380,582]', '[80,600][380,700]'])(
+    'rejects a selected option whose full geometry intersects chrome or the viewport: %s', (bounds) => {
+      expect(findReadyThemeModeOption(exposed(true, bounds))).toBeNull();
+    },
+  );
+
+  it.each(['clickable="false"', 'clickable="true" enabled="false"'])(
+    'does not tap a mode in a non-interactive state (%s)', (attrs) => {
+      const snapshot = parseUiSnapshot(exposed(false).xml.replace('clickable="true"', attrs));
+      expect(findReadyThemeModeOption(snapshot, 'light')).toBeNull();
+    },
+  );
+
+  it('honors the actual tab edge even above the estimated bottom inset', () => {
+    const snapshot = parseUiSnapshot(exposed().xml.replace('[810,2115]', '[810,525]'));
+    expect(findReadyThemeModeOption(snapshot, 'light')).toBeNull();
+  });
+
+  it('searches below the resource cards, taps the verified child and then checks selection', async () => {
+    const top = parseUiSnapshot(clippedXml.replace('settings-theme-mode-control', 'settings-speech'));
+    const before = exposed(false);
+    const after = exposed();
+    const ctx = context();
+    const home = parseUiSnapshot('<hierarchy><node bounds="[0,0][1080,2400]" /></hierarchy>');
+    const goToSettings = jest.fn();
+    const createSnapshot = jest.fn().mockReturnValueOnce(home).mockReturnValueOnce(top).mockReturnValueOnce(before)
+      .mockReturnValueOnce(after);
+    const tapBounds = jest.fn(() => expect(createSnapshot).toHaveBeenCalledTimes(3));
+    await selectThemeMode(ctx, 'light', {
+      adbPath: 'adb', goToSettings, createSnapshot, tapBounds,
+    });
+    expect(goToSettings).toHaveBeenCalledWith(ctx);
+    expect(ctx.swipeDown).not.toHaveBeenCalled();
+    expect(ctx.swipeUp).toHaveBeenCalledTimes(1);
+    expect(tapBounds).toHaveBeenCalledWith('adb', ctx.serial, findReadyThemeModeOption(before, 'light').node.bounds);
+    expect(createSnapshot).toHaveBeenCalledTimes(4);
+  });
+});
+
 describe('catalog sort selection smoke', () => {
   function sortSnapshot(label, { panelBounds, toggleBounds = '[500,100][1000,200]' } = {}) {
     return parseUiSnapshot(`
@@ -156,11 +426,14 @@ describe('catalog sort selection smoke', () => {
     `);
   }
 
-  it('selects two distinct options with visible taps and observes the updated summary after each', async () => {
-    let selected = 'Most popular';
+  it.each([
+    ['en', require('../../src/i18n/locales/en.json').models],
+    ['ru', require('../../src/i18n/locales/ru.json').models],
+  ])('selects two distinct options and observes both updated summaries in %s', async (_language, labels) => {
+    let selected = labels.sortMostPopular;
     const tapVisibleResource = jest.fn(async (_ctx, resourceId) => {
-      if (resourceId === 'sort-option-downloads') selected = 'Most downloaded';
-      if (resourceId === 'sort-option-likes') selected = 'Most popular';
+      if (resourceId === 'sort-option-downloads') selected = labels.sortMostDownloaded;
+      if (resourceId === 'sort-option-likes') selected = labels.sortMostPopular;
     });
     const createSnapshot = jest.fn(() => sortSnapshot(selected));
     const ctx = { serial: 'device-1' };
@@ -519,9 +792,12 @@ describe('Android scenario route deep links', () => {
 describe('app image picker configuration', () => {
   const appConfig = require('../../app.json');
 
-  it('declares gallery-only image picker permissions explicitly', () => {
+  it('preserves gallery/camera restrictions while allowing only explicit recorder microphone permission', () => {
     const imagePickerPlugin = appConfig.expo.plugins.find(
       (plugin) => Array.isArray(plugin) && plugin[0] === 'expo-image-picker'
+    );
+    const audioPlugin = appConfig.expo.plugins.find(
+      (plugin) => Array.isArray(plugin) && plugin[0] === 'expo-audio'
     );
 
     expect(imagePickerPlugin).toEqual([
@@ -529,25 +805,26 @@ describe('app image picker configuration', () => {
       expect.objectContaining({
         photosPermission: expect.stringContaining('attach images'),
         cameraPermission: false,
-        microphonePermission: false,
+        microphonePermission: audioPlugin[1].microphonePermission,
       }),
     ]);
+    expect(imagePickerPlugin[1].microphonePermission).toContain('tap Record');
     expect(appConfig.expo.plugins).toContain('./plugins/withIosPhotoLibraryPermissionLocalization');
     expect(appConfig.expo.android.permissions).not.toContain('CAMERA');
-    expect(appConfig.expo.android.permissions).not.toContain('RECORD_AUDIO');
+    expect(appConfig.expo.android.permissions).toContain('RECORD_AUDIO');
     expect(appConfig.expo.android.permissions).toContain('READ_EXTERNAL_STORAGE');
     expect(appConfig.expo.android.permissions).not.toContain('WRITE_EXTERNAL_STORAGE');
     expect(appConfig.expo.android.blockedPermissions).toEqual(
       expect.arrayContaining([
         'android.permission.CAMERA',
-        'android.permission.RECORD_AUDIO',
         'android.permission.WRITE_EXTERNAL_STORAGE',
       ])
     );
     expect(appConfig.expo.android.blockedPermissions).not.toContain('android.permission.READ_EXTERNAL_STORAGE');
+    expect(appConfig.expo.android.blockedPermissions).not.toContain('android.permission.RECORD_AUDIO');
   });
 
-  it('release config plugin removes blocked Android capture/write permissions and caps legacy gallery read', () => {
+  it('release config keeps explicit microphone permission, removes blocked camera/write permissions and caps legacy gallery read', () => {
     const nextConfig = {
       modResults: {
         manifest: {
@@ -573,11 +850,13 @@ describe('app image picker configuration', () => {
     expect(permissionNames).toEqual([
       'android.permission.INTERNET',
       'android.permission.CAMERA',
+      'android.permission.RECORD_AUDIO',
       'android.permission.READ_EXTERNAL_STORAGE',
     ]);
     expect(result.modResults.manifest['uses-permission']).toEqual([
       { $: { 'android:name': 'android.permission.INTERNET' } },
       { $: { 'android:name': 'android.permission.CAMERA', 'tools:node': 'remove' } },
+      { $: { 'android:name': 'android.permission.RECORD_AUDIO' } },
       {
         $: {
           'android:name': 'android.permission.READ_EXTERNAL_STORAGE',
@@ -619,6 +898,22 @@ android {
 });
 
 describe('android-scenarios smoke bootstrap args', () => {
+  it('enables app-private clip verification only for explicitly isolated TTS acceptance', () => {
+    const env = {};
+    configureScenarioBuildEnvironment({ pack: 'tts', apkVariant: 'release', isolatedQaInstall: true }, true, env);
+    expect(env).toMatchObject({ POCKET_AI_QA_PRIVATE_FILE_ACCESS: '1', EXPO_PUBLIC_ANDROID_QA: '1',
+      EXPO_PUBLIC_ANDROID_QA_DOCUMENTS: '1', POCKET_AI_ALLOW_DEBUG_RELEASE_SIGNING: 'true' });
+    expect(() => configureScenarioBuildEnvironment({ pack: 'tts', apkVariant: 'release' }, true, {}))
+      .toThrow(ScenarioPreconditionFailureError);
+    const nativeEnv = {};
+    configureScenarioBuildEnvironment({ pack: 'native', apkVariant: 'release', isolatedQaInstall: true }, true, nativeEnv);
+    expect(nativeEnv.POCKET_AI_QA_PRIVATE_FILE_ACCESS).toBeUndefined();
+    const playbackEnv = {};
+    configureScenarioBuildEnvironment({ scenario: 'runtime-local-tts-playback', apkVariant: 'release', isolatedQaInstall: true }, true, playbackEnv);
+    expect(playbackEnv).toMatchObject({ POCKET_AI_QA_PRIVATE_FILE_ACCESS: '1', EXPO_PUBLIC_ANDROID_QA_DOCUMENTS: '1' });
+    expect(() => configureScenarioBuildEnvironment({ scenario: 'runtime-local-tts-playback', apkVariant: 'release' }, true, {}))
+      .toThrow(ScenarioPreconditionFailureError);
+  });
   it('configures release and the QA seam before current-head launch, and rejects debug', () => {
     const releaseEnv = {};
     expect(configureScenarioBuildEnvironment({ apkVariant: 'release' }, true, releaseEnv)).toEqual({
@@ -1542,6 +1837,23 @@ describe('android-scenarios asynchronous interaction settlement', () => {
     expect(panelOpen).toBe(true);
   });
 
+  it.each([false, true])('closes compact filters in their own window (underlying toggle visible: %s)', async showToggle => {
+    let open = true;
+    const createSnapshot = () => parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,1320]" />
+        ${open ? '<node resource-id="models-filter-panel" bounds="[0,120][1080,1320]" /><node resource-id="models-options-close" bounds="[880,145][1010,275]" />' : ''}
+        ${!open || showToggle ? '<node resource-id="models-filter-toggle" bounds="[40,100][520,200]" />' : ''}
+      </hierarchy>
+    `);
+    const tapBounds = jest.fn((_adb, _serial, bounds) => { open = bounds.centerX !== 945; });
+    await setCatalogFilterPanelOpen('adb', 'device-1', false, {
+      createSnapshot, tapBounds, delayFn: immediateDelay, timeoutMs: 0,
+    });
+    expect(tapBounds).toHaveBeenCalledTimes(1);
+    expect(tapBounds).toHaveBeenCalledWith('adb', 'device-1', expect.objectContaining({ centerX: 945, centerY: 210 }));
+  });
+
   it('recognizes an open native glass filter panel even when Android reports clipped bounds', async () => {
     const createSnapshot = () => parseUiSnapshot(`
       <hierarchy>
@@ -2202,6 +2514,83 @@ describe('android-scenarios UI snapshot matching', () => {
     expect(isBoundsClearOfBottomOverlay(safeLanguage.node.bounds, snapshot.viewportBounds)).toBe(true);
   });
 
+  it('fails the catalog smoke when a standalone adapter row is offered or no file is shown', () => {
+    function picker(fileName) {
+      return parseUiSnapshot(`<hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node resource-id="test.qa:id/model-variant-org/model-${fileName}" clickable="true" bounds="[0,10][800,200]" />
+      </hierarchy>`);
+    }
+    expect(() => assertStandalonePickerRows(picker('recompute/Base-Repair-LoRA.gguf'))).toThrow(/adapter/iu);
+    expect(() => assertStandalonePickerRows(picker('merged-LoRA-Q5_K_M.gguf'))).not.toThrow();
+    expect(() => assertStandalonePickerRows(picker('Base-LoRA-merged-Q4_K_M.gguf'))).not.toThrow();
+    expect(() => assertStandalonePickerRows(picker(''))).toThrow(/no visible/iu);
+  });
+
+  it('skips variant buttons underneath the floating search and sort controls', () => {
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node resource-id="models-search-input" bounds="[61,284][1019,383]" />
+        <node resource-id="test.qa:id/models-filter-triggers" bounds="[42,533][1038,627]" />
+        <node resource-id="model-variant-selector-covered" clickable="true" bounds="[77,284][1004,421]" />
+        <node resource-id="model-variant-selector-disabled" clickable="true" enabled="false" bounds="[77,692][1004,764]" />
+        <node resource-id="test.qa:id/model-variant-selector-open" clickable="true" bounds="[77,846][1004,983]" />
+        <node resource-id="model-variant-selector-clipped" clickable="true" bounds="[77,2110][1004,2121]" />
+      </hierarchy>
+    `);
+    expect(findVisibleVariantSelector(snapshot)?.node.resourceId)
+      .toBe('test.qa:id/model-variant-selector-open');
+  });
+
+  it.each(['models-catalog-controls', 'models-floating-filter-row', 'models-sort-toggle'])(
+    'does not tap behind the measured bottom edge of %s', id => {
+      const snapshot = parseUiSnapshot(`
+        <hierarchy>
+          <node bounds="[0,0][1080,2412]" />
+          <node resource-id="${id}" bounds="[42,520][1038,753]" />
+          <node resource-id="model-variant-selector-clipped" clickable="true" bounds="[77,675][1004,779]" />
+          <node text="Q4_0 - 3 GB" clickable="true" bounds="[77,452][1004,507]" />
+        </hierarchy>
+      `);
+      expect(findVisibleVariantSelector(snapshot)).toBeNull();
+    },
+  );
+
+  it.each(['models-sort-panel', 'models-filter-panel'])('waits for %s to close before tapping a card', id => {
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node resource-id="${id}" bounds="[42,583][1038,1600]" />
+        <node resource-id="model-variant-selector-open" clickable="true" bounds="[77,846][1004,983]" />
+      </hierarchy>
+    `);
+    expect(findVisibleVariantSelector(snapshot)).toBeNull();
+  });
+
+  it('does not guess from nearby file sizes when the identified selector is disabled', () => {
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node resource-id="model-variant-selector-busy" clickable="true" enabled="false" bounds="[77,846][1004,983]" />
+        <node text="Q4_0 - 3 GB" clickable="true" bounds="[77,1020][1004,1170]" />
+      </hierarchy>
+    `);
+    expect(findVisibleVariantSelector(snapshot)).toBeNull();
+  });
+
+  it('prefers an enabled file selector to smaller controls containing a size', () => {
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2412]" />
+        <node text="Q4_0 - 3 GB" clickable="true" bounds="[77,952][1004,1007]" />
+        <node resource-id="model-variant-selector-open" clickable="true" bounds="[77,1220][1004,1357]" />
+      </hierarchy>
+    `);
+    expect(findVisibleVariantSelector(snapshot)?.node.resourceId)
+      .toBe('model-variant-selector-open');
+  });
+
   it('finds quantization selector rows by the compact value text', () => {
     const compactSelectorSnapshot = parseUiSnapshot(`
       <hierarchy>
@@ -2211,7 +2600,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const match = findQuantizationSelectorNodeClearOfBottomOverlay(compactSelectorSnapshot);
+    const match = findVisibleVariantSelector(compactSelectorSnapshot);
 
     expect(match).toBeTruthy();
     expect(match.node.text).toBe('Q4_K_M - 3.80 GB');
@@ -2226,7 +2615,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const match = findQuantizationSelectorNodeClearOfBottomOverlay(compactSelectorSnapshot);
+    const match = findVisibleVariantSelector(compactSelectorSnapshot);
 
     expect(match).toBeTruthy();
     expect(match.node.contentDesc).toBe('Choose GGUF file, current: Q8_0 - 7.20 GB');
@@ -2241,7 +2630,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const match = findQuantizationSelectorNodeClearOfBottomOverlay(genericSelectorSnapshot);
+    const match = findVisibleVariantSelector(genericSelectorSnapshot);
 
     expect(match).toBeTruthy();
     expect(match.node.resourceId).toBe('model-variant-selector-deepseek-v4-gguf');
@@ -2256,7 +2645,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const match = findQuantizationSelectorNodeClearOfBottomOverlay(compactSelectorSnapshot);
+    const match = findVisibleVariantSelector(compactSelectorSnapshot);
 
     expect(match).toBeTruthy();
     expect(match.node.text).toBe('IQ4_XS - 2.10 GB');
@@ -2268,7 +2657,7 @@ describe('android-scenarios UI snapshot matching', () => {
       </hierarchy>
     `);
 
-    const f16Match = findQuantizationSelectorNodeClearOfBottomOverlay(f16SelectorSnapshot);
+    const f16Match = findVisibleVariantSelector(f16SelectorSnapshot);
 
     expect(f16Match).toBeTruthy();
     expect(f16Match.node.text).toBe('F16 - unknown');
@@ -2735,172 +3124,110 @@ describe('android-scenarios bounded chat swipes', () => {
 });
 
 describe('android-scenarios UI hierarchy capture', () => {
-  it('waits for the target serial when uiautomator temporarily loses adb', () => {
+  const xml = '<hierarchy rotation="0"><node text="Pocket AI" bounds="[0,0][1,1]" /></hierarchy>';
+  const success = { status: 0, stdout: '<?xml version="1.0"?>' + xml + 'UI hierchary dumped to: /dev/tty' };
+  const timeout = { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) };
+  const offline = { status: 1, stderr: "error: device 'device-1' not found" };
+  const dumpArgs = ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'];
+
+  it('waits for the target serial on disconnect and reads a fresh inline snapshot on retry', () => {
     const sleepSync = jest.fn();
-    let dumpAttempts = 0;
-    const spawn = jest.fn((_command, args) => {
-      if (args.includes('wait-for-device')) {
-        return {
-          status: 0,
-          stdout: '',
-          stderr: '',
-        };
-      }
+    const spawnSync = jest.fn()
+      .mockReturnValueOnce(offline)
+      .mockReturnValueOnce({ status: 0 })
+      .mockReturnValueOnce(success);
 
-      if (args.includes('uiautomator')) {
-        dumpAttempts += 1;
-        return dumpAttempts === 1
-          ? {
-              status: 1,
-              stdout: '',
-              stderr: "error: device 'device-1' not found",
-            }
-          : {
-              status: 0,
-              stdout: 'UI hierchary dumped to: /sdcard/window_dump.xml',
-              stderr: '',
-            };
-      }
-
-      if (args.includes('cat')) {
-        return {
-          status: 0,
-          stdout: '<hierarchy><node text="Pocket AI" bounds="[0,0][1,1]" /></hierarchy>',
-          stderr: '',
-        };
-      }
-
-      return {
-        status: 0,
-        stdout: '',
-        stderr: '',
-      };
-    });
-
-    const xml = dumpUiHierarchy('adb', 'device-1', {
-      maxAttempts: 2,
-      retryDelayMs: 1,
-      sleepSync,
-      spawnSync: spawn,
-    });
-
-    expect(xml).toContain('Pocket AI');
-    expect(spawn).toHaveBeenCalledWith(
-      'adb',
-      ['-s', 'device-1', 'wait-for-device'],
-      expect.objectContaining({ timeout: 15000 })
-    );
-    expect(spawn).toHaveBeenCalledWith(
-      'adb',
-      ['-s', 'device-1', 'shell', 'uiautomator', 'dump', '/sdcard/window_dump.xml'],
-      expect.objectContaining({ timeout: 5000 })
-    );
-    expect(spawn).toHaveBeenCalledWith(
-      'adb',
-      ['-s', 'device-1', 'exec-out', 'cat', '/sdcard/window_dump.xml'],
-      expect.objectContaining({ timeout: 5000 })
-    );
+    expect(dumpUiHierarchy('adb', 'device-1', {
+      maxAttempts: 2, retryDelayMs: 1, sleepSync, spawnSync,
+    })).toBe(xml);
+    expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([
+      dumpArgs, ['-s', 'device-1', 'wait-for-device'], dumpArgs,
+    ]);
+    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([5000, 15000, 5000]);
     expect(sleepSync).toHaveBeenCalledWith(1);
   });
 
-  it('retries when uiautomator dump times out before succeeding', () => {
+  it.each([
+    ['ordinary', dumpUiHierarchy, 5000],
+    ['retrieval', dumpRetrievalUiHierarchy, 15000],
+    ['speech and document generation', dumpStreamingUiHierarchy, 15000],
+  ])('uses the %s budget from the first dump and retries without an intermediate file', (_name, dump, budgetMs) => {
     const sleepSync = jest.fn();
-    let dumpAttempts = 0;
-    const spawn = jest.fn((_command, args) => {
-      if (args.includes('uiautomator')) {
-        dumpAttempts += 1;
-        return dumpAttempts === 1
-          ? { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }
-          : {
-              status: 0,
-              stdout: 'UI hierchary dumped to: /sdcard/window_dump.xml',
-              stderr: '',
-            };
-      }
+    const spawnSync = jest.fn().mockReturnValueOnce(timeout).mockReturnValueOnce(success);
 
-      if (args.includes('cat')) {
-        return {
-          status: 0,
-          stdout: '<hierarchy><node text="Pocket AI" bounds="[0,0][1,1]" /></hierarchy>',
-          stderr: '',
-        };
-      }
-
-      return { status: 0, stdout: '', stderr: '' };
-    });
-
-    const xml = dumpUiHierarchy('adb', 'device-1', {
-      maxAttempts: 2,
-      retryDelayMs: 7,
-      sleepSync,
-      spawnSync: spawn,
-    });
-
-    expect(xml).toContain('Pocket AI');
-    expect(dumpAttempts).toBe(2);
+    expect(dump('adb', 'device-1', { spawnSync, sleepSync, retryDelayMs: 7 })).toBe(xml);
+    expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([dumpArgs, dumpArgs]);
+    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([budgetMs, budgetMs]);
     expect(sleepSync).toHaveBeenCalledWith(7);
   });
 
-  it('retries when UI hierarchy cat times out before succeeding', () => {
+  it('keeps ordinary timeouts fatal after four attempts', () => {
+    const spawnSync = jest.fn(() => timeout);
     const sleepSync = jest.fn();
-    let catAttempts = 0;
-    const spawn = jest.fn((_command, args) => {
-      if (args.includes('uiautomator')) {
-        return {
-          status: 0,
-          stdout: 'UI hierchary dumped to: /sdcard/window_dump.xml',
-          stderr: '',
-        };
-      }
-
-      if (args.includes('cat')) {
-        catAttempts += 1;
-        return catAttempts === 1
-          ? { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) }
-          : {
-              status: 0,
-              stdout: '<hierarchy><node text="Pocket AI" bounds="[0,0][1,1]" /></hierarchy>',
-              stderr: '',
-            };
-      }
-
-      return { status: 0, stdout: '', stderr: '' };
-    });
-
-    const xml = dumpUiHierarchy('adb', 'device-1', {
-      maxAttempts: 2,
-      retryDelayMs: 3,
-      sleepSync,
-      spawnSync: spawn,
-    });
-
-    expect(xml).toContain('Pocket AI');
-    expect(catAttempts).toBe(2);
-    expect(sleepSync).toHaveBeenCalledWith(3);
+    expect(() => dumpUiHierarchy('adb', 'device-1', { spawnSync, sleepSync })).toThrow(/ETIMEDOUT/);
+    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([5000, 5000, 5000, 5000]);
+    expect(sleepSync).toHaveBeenCalledTimes(3);
   });
 
-  it('summarizes exhausted UI hierarchy timeouts after bounded retries', () => {
-    const sleepSync = jest.fn();
-    const spawn = jest.fn((_command, args) => {
-      if (args.includes('uiautomator')) {
-        return { error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) };
-      }
+  it('lets retrieval polling wait for fresh evidence after a run of timeouts', () => {
+    const spawnSync = jest.fn(() => timeout);
+    const options = { spawnSync, sleepSync: jest.fn() };
+    expect(dumpRetrievalUiHierarchy('adb', 'device-1', options)).toBe('');
+    expect(spawnSync).toHaveBeenCalledTimes(4);
+    spawnSync.mockReturnValueOnce(success);
+    expect(dumpRetrievalUiHierarchy('adb', 'device-1', options)).toBe(xml);
+  });
 
-      return { status: 0, stdout: '', stderr: '' };
+  it.each([
+    ['empty success', { status: 0, stdout: '' }],
+    ['partial XML', { status: 0, stdout: '<hierarchy><node text="stale" />' }],
+    ['error on stdout', { status: 0, stdout: 'ERROR: could not get idle state.' }],
+    ['error on stderr', { ...success, stderr: 'ERROR: could not get idle state.' }],
+    ['command failure', { status: 1, stdout: xml }],
+  ])('rejects %s even after a retrieval timeout', (_name, failure) => {
+    const spawnSync = jest.fn().mockReturnValueOnce(timeout).mockReturnValueOnce(failure);
+    expect(() => dumpRetrievalUiHierarchy('adb', 'device-1', {
+      spawnSync, sleepSync: jest.fn(), maxAttempts: 2,
+    })).toThrow(/Failed to dump Android UI hierarchy/);
+    expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([dumpArgs, dumpArgs]);
+  });
+
+  it('distinguishes a busy device from a truncated retrieval snapshot without exposing screen content', () => {
+    const spawnSync = jest.fn().mockReturnValueOnce(timeout)
+      .mockReturnValueOnce({ status: 0, stdout: 'ERROR: could not get idle state.' })
+      .mockReturnValueOnce({ status: 0, stdout: '<hierarchy><node text="private-screen-content" />' });
+    const capture = () => dumpRetrievalUiHierarchy('adb', 'device-1', {
+      spawnSync, sleepSync: jest.fn(), maxAttempts: 3,
     });
+    const result = jest.fn(capture);
+    expect(result).toThrow(/ETIMEDOUT.*idle state.*no complete UI hierarchy/);
+    expect(result.mock.results[0].value.message).not.toContain('private-screen-content');
+  });
 
-    expect(() => dumpUiHierarchy('adb', 'device-1', {
-      maxAttempts: 2,
-      retryDelayMs: 5,
-      sleepSync,
-      spawnSync: spawn,
-    })).toThrow(/ETIMEDOUT/);
-    expect(spawn).toHaveBeenCalledTimes(2);
-    expect(sleepSync).toHaveBeenCalledTimes(1);
+  it('does not retry failed launches of adb', () => {
+    const error = Object.assign(new Error('missing adb'), { code: 'ENOENT' });
+    const spawnSync = jest.fn(() => ({ error }));
+    expect(() => dumpRetrievalUiHierarchy('adb', 'device-1', { spawnSync })).toThrow(error);
+    expect(spawnSync).toHaveBeenCalledTimes(1);
   });
 });
 
 describe('android-scenarios catalog risk matching', () => {
+  it.each(['en', 'ru'])('recognizes localized RAM risks but excludes positive estimates in %s', (language) => {
+    const { models } = require(`../../src/i18n/locales/${language}.json`);
+    const findCard = (label) => findCatalogRiskModelCard('ignored', 'ignored', parseUiSnapshot(`
+      <hierarchy>
+        <node text="" content-desc="" clickable="false" bounds="[0,0][1080,2400]" />
+        <node text="${label.toUpperCase()}" content-desc="" clickable="false" bounds="[40,500][400,560]" />
+        <node text="Details" content-desc="" clickable="true" bounds="[820,500][1020,560]" />
+      </hierarchy>
+    `));
+    expect(findCard(models.ramFitYes)).toBeNull();
+    for (const label of [models.ramLikelyOom, models.ramBorderline, models.ramWarning, models.ramFitUnknown]) {
+      expect(findCard(label)).toBeTruthy();
+    }
+  });
+
   it('picks the details CTA closest to a visible RAM-risk badge', () => {
     const snapshot = parseUiSnapshot(`
       <hierarchy>
@@ -2994,6 +3321,17 @@ describe('android-scenarios CLI parsing', () => {
 
 describe('android-scenarios pack selection', () => {
   const scenarios = buildScenarios();
+
+  // The mocked ADB hierarchy never changes with wall time. Drive the real
+  // polling, warmup and menu delays on one clock, including Date.now().
+  async function runMockAttachmentScenario(scenario, ctx) {
+    jest.useFakeTimers();
+    try {
+      await Promise.all([scenario.run(ctx), jest.runAllTimersAsync()]);
+    } finally {
+      jest.useRealTimers();
+    }
+  }
 
   it('keeps the live-catalog variant picker smoke check targeted', () => {
     expect(scenarios).toEqual(
@@ -3237,7 +3575,7 @@ describe('android-scenarios pack selection', () => {
         captureScreenshot: jest.fn(() => path.join(tempDir, 'chat-attachment-current-state-smoke.png')),
       };
 
-      await scenario.run(ctx);
+      await runMockAttachmentScenario(scenario, ctx);
 
       expect(ctx.tapAnyText).toHaveBeenCalledWith(expect.arrayContaining(['New Chat']));
       expect(ctx.tapAnyText).not.toHaveBeenCalledWith(expect.arrayContaining(['Chat message input']), expect.anything());
@@ -3307,7 +3645,7 @@ describe('android-scenarios pack selection', () => {
         tapBottomTab: jest.fn().mockResolvedValue(undefined),
       };
 
-      await expect(scenario.run(ctx)).rejects.toThrow(/no-model chat state/);
+      await expect(runMockAttachmentScenario(scenario, ctx)).rejects.toThrow(/no-model chat state/);
       expect(ctx.tapBottomTab).not.toHaveBeenCalled();
     } finally {
       jest.dontMock('child_process');
@@ -3325,7 +3663,7 @@ describe('android-scenarios pack selection', () => {
     }
   });
 
-  it('sends a text prompt for current-state loaded fallback smoke with fallback copy only inside the attachment menu', async () => {
+  it.each([[true, false], [false, false], [true, true]])('sends after reading the fallback inside the attachment menu (controls: %s, scroll: %s)', async (showControls, offscreen) => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-adb-'));
     const previousAndroidHome = process.env.ANDROID_HOME;
     const previousAndroidSdkRoot = process.env.ANDROID_SDK_ROOT;
@@ -3335,12 +3673,21 @@ describe('android-scenarios pack selection', () => {
     let prompt = null;
     let sendTapped = false;
     let attachmentMenuOpened = false;
+    let qaPanel = true;
+    let firstSentFrame = true;
+    let scrolled = false;
     const textOnlyHierarchyXml = () => `
       <hierarchy>
         <node text="" content-desc="" clickable="false" enabled="true" bounds="[0,0][1080,2400]" />
         <node text="Pocket AI" content-desc="" clickable="false" enabled="true" bounds="[20,40][420,120]" />
         <node text="Recent Conversations" content-desc="" clickable="false" enabled="true" bounds="[20,160][720,240]" />
         <node text="Active model" content-desc="" clickable="false" enabled="true" bounds="[20,260][720,340]" />
+        ${qaPanel ? `
+          <node resource-id="chat-qa-generation-evidence" bounds="[0,360][1080,1050]">
+            ${showControls ? '<node resource-id="com.pocketai:id/chat-qa-hide-generation-evidence" content-desc="chat-qa-hide-generation-evidence-action" enabled="true" clickable="true" bounds="[440,700][640,800]" />' : ''}
+          </node>` : ''}
+        <node resource-id="chat-list-viewport" bounds="[0,1060][1080,1820]" />
+        <node resource-id="bottom-tab-chat" selected="true" bounds="[270,2100][540,2280]" />
         <node resource-id="chat-attach-menu-button" text="" content-desc="Attach file" clickable="true" enabled="true" bounds="[40,1840][180,1980]" />
         <node text="${prompt || ''}" content-desc="Chat message input" clickable="true" enabled="true" bounds="[200,1840][860,1980]" />
         <node text="" content-desc="Send message" clickable="true" enabled="${prompt ? 'true' : 'false'}" bounds="[900,1840][1040,1980]" />
@@ -3391,6 +3738,24 @@ describe('android-scenarios pack selection', () => {
           attachmentMenuOpened = false;
         }
         if (args.includes('exec-out')) {
+          if (sendTapped && showControls && firstSentFrame) {
+            // The user bubble moves up as the assistant answer grows.
+            firstSentFrame = false;
+            return {
+              status: 0,
+              stdout: `<hierarchy>
+                <node bounds="[0,0][1080,2400]" />
+                <node text="${prompt}" clickable="false" bounds="[40,1540][1040,1660]" />
+                <node content-desc="Chat message input" bounds="[200,1840][860,1980]" />
+              </hierarchy>`,
+              stderr: '',
+            };
+          }
+          if (sendTapped && offscreen && !scrolled) {
+            const replyOnly = sentHierarchyXml().replace(`text="${prompt}"`, 'text=""')
+              .replace('<hierarchy>', '<hierarchy><node resource-id="chat-list-viewport" bounds="[0,260][1080,1820]" />');
+            return { status: 0, stdout: replyOnly, stderr: '' };
+          }
           return {
             status: 0,
             stdout: sendTapped
@@ -3412,7 +3777,13 @@ describe('android-scenarios pack selection', () => {
 
       const scenario = isolatedBuildScenarios().find((candidate) => candidate.id === 'chat-attachment-current-state-smoke');
       const tapAnyText = jest.fn((labels) => {
+        if (labels.includes('chat-qa-hide-generation-evidence-action')) {
+          expect(attachmentMenuOpened).toBe(false);
+          expect(showControls && qaPanel).toBe(true);
+          qaPanel = false;
+        }
         if (labels.includes('Chat message input')) {
+          expect(qaPanel).toBe(!showControls);
           events.push('tap-input');
         }
         if (labels.includes('Send message')) {
@@ -3429,12 +3800,14 @@ describe('android-scenarios pack selection', () => {
         expectAnyText: jest.fn().mockResolvedValue(undefined),
         tapAnyText,
         tapBottomTab: jest.fn().mockResolvedValue(undefined),
+        swipeDown: jest.fn(async () => { scrolled = true; }),
         captureScreenshot: jest.fn(() => path.join(tempDir, 'chat-attachment-current-state-smoke.png')),
       };
 
-      await scenario.run(ctx);
+      await runMockAttachmentScenario(scenario, ctx);
 
       expect(attachmentMenuOpened).toBe(false);
+      expect(ctx.swipeDown).toHaveBeenCalledTimes(offscreen ? 1 : 0);
 
       expect(prompt).toMatch(/^Text fallback smoke \d+ \d+ Reply with hello only$/);
       expect(escapeAdbInputText(prompt)).toBe(prompt.replace(/ /g, '%s'));
@@ -3559,7 +3932,7 @@ describe('android-scenarios pack selection', () => {
         tapBottomTab: jest.fn().mockResolvedValue(undefined),
       };
 
-      await scenario.run(ctx);
+      await runMockAttachmentScenario(scenario, ctx);
 
       expect(attachmentMenuOpened).toBe(false);
 
@@ -3573,7 +3946,7 @@ describe('android-scenarios pack selection', () => {
       expect(ctx.tapBottomTab).toHaveBeenCalledWith(expect.arrayContaining(['Home']));
       expect(spawnSync).toHaveBeenCalledWith(
         adbPath,
-        ['-s', 'device-1', 'exec-out', 'cat', '/sdcard/window_dump.xml'],
+        ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'],
         expect.objectContaining({ timeout: 5_000 })
       );
     } finally {
@@ -3590,6 +3963,48 @@ describe('android-scenarios pack selection', () => {
       }
       fs.rmSync(tempDir, { force: true, recursive: true });
     }
+  });
+
+  it('does not count a matching chat title or an off-screen bubble as a visible fallback message', () => {
+    const prompt = 'Text fallback smoke';
+    const snapshot = parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2400]" />
+        <node resource-id="com.pocketai:id/chat-header-title" text="${prompt}" clickable="false" bounds="[179,112][766,226]" />
+        <node text="${prompt}" clickable="false" bounds="[153,1529][1012,1289]" />
+        <node text="" content-desc="Chat message input" clickable="true" bounds="[192,2003][888,2119]" />
+      </hierarchy>
+    `);
+
+    expect(findTextOnlySentMessageNode(snapshot, prompt)).toBeNull();
+  });
+
+  it('requires the same completed reply when a long response scrolls the verified prompt off-screen', () => {
+    const prompt = 'Text fallback smoke 123 456 Reply with hello only';
+    const frame = (showPrompt, state, id, contentId = id) => parseUiSnapshot(`
+      <hierarchy>
+        <node bounds="[0,0][1080,2400]" />
+        <node resource-id="chat-header-title" text="${prompt}" bounds="[179,112][766,226]" />
+        ${showPrompt ? `<node text="${prompt}" bounds="[140,320][1040,420]" />` : ''}
+        <node resource-id="com.pocketai:id/assistant-message-state-${state}-${id}" bounds="[50,500][1060,1820]">
+          <node resource-id="assistant-message-content-${contentId}" bounds="[60,510][1040,1790]">
+            <node text="A long reply" bounds="[80,540][1030,1780]" />
+          </node>
+        </node>
+        <node content-desc="Chat message input" bounds="[200,1840][860,1980]" />
+      </hierarchy>
+    `);
+    const first = observeTextOnlyFallbackReply(frame(true, 'streaming', 'a'), prompt);
+    expect(first).toEqual({ assistantId: 'a', response: null });
+    expect(observeTextOnlyFallbackReply(frame(false, 'complete', 'a'), prompt).response).toBeNull();
+    for (const snapshot of [
+      frame(false, 'complete', 'b'), frame(false, 'complete', 'a', 'b'), frame(false, 'error', 'a'),
+      frame(false, 'stopped', 'a'), frame(false, 'streaming', 'a'),
+    ]) {
+      expect(observeTextOnlyFallbackReply(snapshot, prompt, first.assistantId).response).toBeNull();
+    }
+    const completed = observeTextOnlyFallbackReply(frame(false, 'complete', 'a'), prompt, first.assistantId);
+    expect(completed.response.text).toBe('A long reply');
   });
 
   it('does not treat text still in the composer input as a sent fallback message', () => {
@@ -3970,6 +4385,16 @@ describe('android-scenarios pack selection', () => {
     }
   });
 
+  it('does not count localized vision fallback messages as model answers', () => {
+    const locales = [require('../../src/i18n/locales/en.json'), require('../../src/i18n/locales/ru.json')];
+    for (const locale of locales) {
+      for (const [key, message] of Object.entries(locale.chat.visionReadiness)) {
+        if (key === 'ready') continue;
+        expect(isPreparedAssistantResponseLabel(message, 'Describe prepared image 123')).toBe(false);
+      }
+    }
+  });
+
   it('does not treat generic status or error labels as a prepared assistant response', () => {
     expect(isPreparedAssistantResponseLabel('Thinking...', 'Describe prepared image 123')).toBe(false);
     expect(isPreparedAssistantResponseLabel('Response failed', 'Describe prepared image 123')).toBe(false);
@@ -4207,6 +4632,18 @@ describe('android-scenarios pack selection', () => {
       'native-glass-theme-matrix',
       'foreground-service-notification-states',
     ]);
+  });
+
+  it('keeps retrieval explicit, isolated and after the unchanged Stage 1–4 native baseline', () => {
+    const baseline = ['runtime-inference-lifecycle', 'runtime-model-resources', 'runtime-stage3', 'runtime-local-tools'];
+    expect(selectScenarios(scenarios, parseCliOptions(['--pack', 'inference'])).map(item => item.id)).toEqual(baseline);
+    const selected = selectScenarios(scenarios, parseCliOptions(['--pack', 'retrieval']));
+    expect(selected.map(item => item.id)).toEqual([...baseline, 'runtime-document-retrieval']);
+    expect(selected.every(item => item.requiresCurrentHeadProvenance && item.requiresIsolatedQaInstall)).toBe(true);
+    expect(() => validateScenarioExecutionOptions(selected, { isolatedQaInstall: false })).toThrow(ScenarioPreconditionFailureError);
+    const env = {};
+    expect(configureScenarioBuildEnvironment({ pack: 'retrieval' }, true, env)).toEqual({ androidQaEvidence: true, apkVariant: 'release' });
+    expect(env).toMatchObject({ ANDROID_SMOKE_APK_VARIANT: 'release', EXPO_PUBLIC_ANDROID_QA: '1', EXPO_PUBLIC_ANDROID_QA_DOCUMENTS: '1' });
   });
 
   it('requires state-mutating native scenarios to use the isolated QA package', () => {
@@ -4465,6 +4902,8 @@ describe('android-scenarios pack selection', () => {
       <hierarchy>
         <node bounds="[0,0][1080,2412]" />
         <node resource-id="settings-header" bounds="[0,96][1080,243]" />
+        <node resource-id="bottom-tab-settings" selected="true" bounds="[810,2200][1080,2400]" />
+        <node resource-id="settings-screen-content" bounds="[0,96][1080,2200]" />
         <node resource-id="settings-theme-mode-control" bounds="${bounds}" />
       </hierarchy>
     `);
@@ -4485,27 +4924,33 @@ describe('android-scenarios pack selection', () => {
     expect(createSnapshot).toHaveBeenCalledTimes(2);
   });
 
-  it('scrolls the visual-style control clear after its container becomes visible', async () => {
-    const calls = [];
-    const ctx = { serial: 'device-1' };
-
-    await openThemeStyleSheet(ctx, {
-      adbPath: 'adb',
-      goToSettings: async () => calls.push(['settings']),
-      scrollToResourceId: async (_ctx, resourceId) => calls.push(['scroll', resourceId]),
-      tapVisibleResource: async (_ctx, resourceId) => calls.push(['tap', resourceId]),
-      waitForResourceId: async (adbPath, serial, resourceId) => {
-        calls.push(['wait', adbPath, serial, resourceId]);
-      },
+  it('reveals the style selector without leaving Settings and requires the option in its sheet', async () => {
+    const settings = (bounds) => parseUiSnapshot(`<hierarchy>
+      <node bounds="[0,0][1080,2412]" />
+      <node resource-id="settings-header" bounds="[0,96][1080,243]" />
+      <node resource-id="bottom-tab-settings" selected="true" bounds="[810,2181][1080,2316]" />
+      <node resource-id="settings-screen-content" bounds="[0,246][1080,2142]" />
+      <node resource-id="settings-visual-style-container" bounds="[42,246][1038,938]" />
+      <node resource-id="settings-theme-style-control" clickable="true" bounds="${bounds}" />
+    </hierarchy>`);
+    const picker = (sheet) => parseUiSnapshot(`<hierarchy>
+      <node bounds="[0,0][1080,2412]" />
+      ${sheet ? '<node resource-id="settings-theme-style-sheet" bounds="[0,1400][1080,2412]" />' : ''}
+      <node resource-id="settings-theme-style-glass" clickable="true" bounds="[42,1850][1038,2050]" />
+    </hierarchy>`);
+    const ctx = { serial: 'device-1', swipeUp: jest.fn(), swipeDown: jest.fn() };
+    const createSnapshot = jest.fn().mockReturnValueOnce(settings('[77,246][1004,250]'))
+      .mockReturnValueOnce(settings('[77,777][1004,909]'))
+      .mockReturnValueOnce(picker(false)).mockReturnValueOnce(picker(true));
+    const tapBounds = jest.fn(() => expect(createSnapshot).toHaveBeenCalledTimes(2));
+    const option = await openThemeStyleSheet(ctx, {
+      adbPath: 'adb', createSnapshot, tapBounds, themeStyle: 'glass',
     });
-
-    expect(calls).toEqual([
-      ['settings'],
-      ['scroll', 'settings-visual-style-container'],
-      ['scroll', 'settings-theme-style-control'],
-      ['tap', 'settings-theme-style-control'],
-      ['wait', 'adb', 'device-1', 'settings-theme-style-sheet'],
-    ]);
+    expect(ctx.swipeDown).toHaveBeenCalledTimes(1);
+    expect(ctx.swipeUp).not.toHaveBeenCalled();
+    expect(tapBounds).toHaveBeenCalledWith('adb', ctx.serial, expect.objectContaining({ centerY: 843 }));
+    expect(option.key).toBe('glass');
+    expect(createSnapshot).toHaveBeenCalledTimes(4);
   });
 
   it('attempts every notification-state cleanup step and aggregates failures', async () => {
@@ -4569,6 +5014,13 @@ describe('android-scenarios pack selection', () => {
     ]);
   });
 
+  it('runs publication recovery after native baselines without repeating the ranking matrix', () => {
+    const selected = selectScenarios(scenarios, parseCliOptions(['--pack', 'retrieval-publication']));
+    expect(selected.map(scenario => scenario.id)).toEqual(['runtime-inference-lifecycle', 'runtime-model-resources',
+      'runtime-stage3', 'runtime-local-tools', 'runtime-document-index-publication']);
+    expect(selected.every(scenario => scenario.requiresCurrentHeadProvenance && scenario.requiresIsolatedQaInstall)).toBe(true);
+  });
+
   it('keeps direct scenario selection working for optional checks', () => {
     expect(selectScenarios(scenarios, parseCliOptions(['--scenario', 'memory-fit-download-warning'])).map((scenario) => scenario.id)).toEqual([
       'memory-fit-download-warning',
@@ -4623,6 +5075,22 @@ describe('android-scenarios pack selection', () => {
         ...DOCUMENT_SCENARIOS,
         ...DOCUMENT_BENCHMARK_SCENARIOS,
         ...STATE_MUTATING_CATALOG_SCENARIOS,
+        'chat-keyboard',
+        'runtime-inference-lifecycle',
+        'runtime-model-resources',
+        'runtime-stage3',
+        'runtime-local-tools',
+        'runtime-document-retrieval',
+        'runtime-document-index-publication',
+        'runtime-local-tts-tokens',
+        'runtime-local-tts-continuous',
+        'runtime-local-tts-playback',
+        'runtime-stage7-recording',
+        'runtime-stage7-import',
+        'runtime-stage7-audio-input',
+        'runtime-stage7-voices',
+        'runtime-stage7-phonemizer',
+        'runtime-stage7-reference',
         'native-glass-theme-matrix',
         'foreground-service-notification-states',
       ].includes(scenarioId)));
@@ -4640,6 +5108,52 @@ describe('android-scenarios pack selection', () => {
     expect(selectedIds).not.toContain('native-glass-theme-matrix');
     expect(selectedIds).not.toContain('foreground-service-notification-states');
     expect(selectedIds).not.toEqual(expect.arrayContaining(BRANCH_REGENERATION_SCENARIOS));
+  });
+
+  it('keeps real TTS downloads and private ASR exports in the explicit isolated local pack', () => {
+    const selected = selectScenarios(scenarios, parseCliOptions(['--pack', 'tts', '--apk-variant', 'release', '--isolated-qa-install']));
+    expect(selected.map(item => item.id)).toEqual([
+      'runtime-inference-lifecycle', 'runtime-model-resources', 'runtime-stage3', 'runtime-local-tools',
+      'runtime-document-index-publication', 'runtime-local-tts-tokens', 'runtime-local-tts-continuous',
+    ]);
+    expect(selected.every(item => item.requiresCurrentHeadProvenance && item.requiresIsolatedQaInstall)).toBe(true);
+    for (const pack of ['all', 'native', 'runtime']) {
+      expect(selectScenarios(scenarios, parseCliOptions(['--pack', pack])).map(item => item.id))
+        .not.toEqual(expect.arrayContaining(['runtime-local-tts-tokens', 'runtime-local-tts-continuous']));
+    }
+  });
+
+  it('forwards one named QA instance and binds the actual scenario build environment', () => {
+    const options = parseCliOptions(['--isolated-qa-install', '--qa-instance', 'stage7', '--pack', 'audio-voices']);
+    expect(buildSmokeLaunchArgs(options, 'physical-device')).toEqual(
+      expect.arrayContaining(['--isolated-qa-install', '--qa-instance', 'stage7', '--serial', 'physical-device']),
+    );
+    const env = { ANDROID_SMOKE_APK_VARIANT: 'release' };
+    configureScenarioBuildEnvironment(options, true, env);
+    expect(env).toMatchObject({ POCKET_AI_ANDROID_QA_INSTANCE: 'stage7', EXPO_PUBLIC_ANDROID_QA: '1',
+      POCKET_AI_QA_PRIVATE_FILE_ACCESS: '1' });
+    expect(() => parseCliOptions(['--qa-instance', 'stage7'])).toThrow(/requires --isolated-qa-install/);
+    expect(() => parseCliOptions(['--isolated-qa-install', '--qa-instance', 'other.stage7'])).toThrow(/QA instance/);
+    expect(() => configureScenarioBuildEnvironment({ pack: 'audio-voices' }, true,
+      { POCKET_AI_ANDROID_QA_INSTANCE: 'stage7' })).toThrow(/requires --isolated-qa-install/);
+  });
+
+  it('keeps Stage7 import storage/cold proof explicit and requires its isolated native build', () => {
+    const options = parseCliOptions(['--scenario', 'runtime-stage7-import', '--apk-variant', 'release', '--isolated-qa-install']);
+    const selected = selectScenarios(scenarios, options);
+    expect(selected.map(item => item.id)).toEqual(['runtime-stage7-import']);
+    expect(selected[0]).toMatchObject({ requiresCurrentHeadProvenance: true, requiresIsolatedQaInstall: true });
+    const env = {};
+    configureScenarioBuildEnvironment(options, true, env);
+    expect(env).toMatchObject({ EXPO_PUBLIC_ANDROID_QA: '1', EXPO_PUBLIC_ANDROID_QA_DOCUMENTS: '1', POCKET_AI_QA_PRIVATE_FILE_ACCESS: '1' });
+    expect(() => configureScenarioBuildEnvironment({ scenario: 'runtime-stage7-import', apkVariant: 'release' }, true, {}))
+      .toThrow(/isolated-qa-install/);
+  });
+
+  it('keeps Stage7 capture, audio input and voices in one explicit bounded pack', () => {
+    const selected = selectScenarios(scenarios, parseCliOptions(['--pack', 'audio-voices', '--apk-variant', 'release', '--isolated-qa-install']));
+    expect(selected.map(item => item.id)).toEqual(['runtime-stage7-recording', 'runtime-stage7-audio-input', 'runtime-stage7-voices']);
+    expect(selected.every(item => item.requiresCurrentHeadProvenance && item.requiresIsolatedQaInstall)).toBe(true);
   });
 });
 
@@ -4808,11 +5322,12 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
   });
 
   it('binds precise generation-gate observations to a new streaming assistant and one UI snapshot', () => {
-    const buildGateSnapshot = ({ phase, assistantId, content = '' }) => parseUiSnapshot(`
+    const buildGateSnapshot = ({ phase, assistantId, content = '', waitingId }) => parseUiSnapshot(`
       <hierarchy>
         <node resource-id="" bounds="[0,0][1080,2400]" />
         <node resource-id="com.example:id/chat-qa-generation-gate-${phase}-${assistantId}" bounds="[0,10][1,11]" />
         <node resource-id="com.example:id/assistant-message-state-streaming-${assistantId}" bounds="[40,300][1040,500]" />
+        ${waitingId ? `<node resource-id="com.example:id/assistant-waiting-${waitingId}" content-desc="Preparing a reply" bounds="[45,325][400,430]" />` : ''}
         ${content ? `<node resource-id="com.example:id/assistant-message-content-${assistantId}" text="${content}" bounds="[40,330][1040,450]" />` : ''}
         <node resource-id="com.example:id/chat-primary-action-stop" clickable="true" enabled="true" bounds="[900,2100][1040,2240]" />
       </hierarchy>
@@ -4820,6 +5335,7 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
     const beforeSnapshot = buildGateSnapshot({
       phase: 'before-first-output',
       assistantId: 'assistant-before',
+      waitingId: 'assistant-before',
     });
     const before = resolveAndroidQaGenerationGateObservation(beforeSnapshot, {
       phase: 'before-first-output',
@@ -4835,8 +5351,20 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
         bottom: 2240,
       }),
       surface: null,
+      waitingVisible: true,
       snapshot: beforeSnapshot,
     }));
+
+    for (const waitingId of [undefined, 'assistant-old']) {
+      expect(resolveAndroidQaGenerationGateObservation(buildGateSnapshot({
+        phase: 'before-first-output',
+        assistantId: 'assistant-before',
+        waitingId,
+      }), {
+        phase: 'before-first-output',
+        baselineAssistantIds: new Set(['assistant-old']),
+      })).toBeNull();
+    }
 
     const after = resolveAndroidQaGenerationGateObservation(buildGateSnapshot({
       phase: 'after-first-durable-output',
@@ -4849,7 +5377,18 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
     expect(after).toEqual(expect.objectContaining({
       assistantId: 'assistant-after',
       surface: 'content',
+      waitingVisible: false,
     }));
+
+    expect(resolveAndroidQaGenerationGateObservation(buildGateSnapshot({
+      phase: 'after-first-durable-output',
+      assistantId: 'assistant-after',
+      waitingId: 'assistant-after',
+      content: 'first durable patch',
+    }), {
+      phase: 'after-first-durable-output',
+      baselineAssistantIds: new Set(),
+    })).toBeNull();
 
     expect(resolveAndroidQaGenerationGateObservation(parseUiSnapshot(
       '<hierarchy><node resource-id="" bounds="[0,0][1080,2400]" /></hierarchy>'
@@ -5110,6 +5649,37 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
 
     expect(() => resolveReasoningAuthoritativeClearConfiguration(snapshot))
       .toThrow(/reasoning-effort-off is not visible/);
+  });
+
+  it.each(['image', 'document', 'audio'])('captures the full turn before scrolling to the %s', async attachmentKind => {
+    const ctx = {};
+    const target = { userId: 'question', attachmentKind, attachmentResourceIds: ['original'] };
+    const question = conversationToken('user', target.userId);
+    const reply = conversationToken('assistant', 'original-reply');
+    let atAttachment = false;
+    const scan = () => topologyFromOrder(atAttachment ? [question] : [question, reply]);
+    const verifyVisible = jest.fn(async () => { atAttachment = true; });
+    const result = await prepareBranchRegeneration(ctx, target, { scan, verifyVisible });
+    expect(verifyVisible).toHaveBeenCalledWith(ctx, target, attachmentKind);
+    expect(result.baseline.previousAssistantId).toBe(reply.id);
+    expect(result.beforeTopology.order).toEqual([question, reply]);
+    expect(scan().order).toEqual([question]);
+  });
+
+  it('rejects broken attachment adjacency and missing visible attachments before a retry', async () => {
+    const target = { userId: 'question', attachmentKind: 'image', attachmentResourceIds: ['original'] };
+    const question = conversationToken('user', target.userId);
+    const reply = conversationToken('assistant', 'original-reply');
+    const verifyVisible = jest.fn().mockRejectedValue(new Error('Missing attachment'));
+    for (const order of [[question], [question, conversationToken('model_switch', 'change'), reply]]) {
+      const scan = () => topologyFromOrder(order);
+      await expect(prepareBranchRegeneration({}, target, { scan, verifyVisible }))
+        .rejects.toThrow(/no directly adjacent assistant/);
+    }
+    expect(verifyVisible).not.toHaveBeenCalled();
+    const scan = () => topologyFromOrder([question, reply]);
+    await expect(prepareBranchRegeneration({}, target, { scan, verifyVisible }))
+      .rejects.toThrow('Missing attachment');
   });
 
   it('requires a new completed assistant directly adjacent to the target user', () => {
@@ -5383,12 +5953,22 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
     })).toBe(false);
   });
 
-  it('recomputes current QA provenance through the same isolated Gradle home as the build', () => {
+  it.each([null, 'stage81'])('recomputes QA provenance with the isolated Gradle home and instance %s', (qaInstance) => {
     const appRoot = path.resolve(__dirname, '..', '..');
     const setupGradleHome = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-setup-gradle-'));
     const setupGradleInitDirectory = path.join(setupGradleHome, 'init.d');
     const hmacKeyPath = path.join(setupGradleHome, 'reuse-hmac.key');
-    const previousGradleUserHome = process.env.GRADLE_USER_HOME;
+    const applicationId = qaInstance ? 'com.github.tah10n.pocketai.stage81.qa' : undefined;
+    const scenarioEnvironment = { ...process.env, GRADLE_USER_HOME: setupGradleHome };
+    const buildEnvironment = { ...process.env };
+    delete scenarioEnvironment.POCKET_AI_ANDROID_QA_INSTANCE;
+    delete buildEnvironment.POCKET_AI_ANDROID_QA_INSTANCE;
+    if (qaInstance) {
+      buildEnvironment.POCKET_AI_ANDROID_QA_INSTANCE = qaInstance;
+      buildEnvironment.EXPO_PUBLIC_ANDROID_QA = '1';
+      scenarioEnvironment.EXPO_PUBLIC_ANDROID_QA = '1';
+    }
+    configureScenarioBuildEnvironment({ isolatedQaInstall: Boolean(qaInstance), qaInstance }, false, scenarioEnvironment);
     fs.mkdirSync(setupGradleInitDirectory, { recursive: true });
     fs.writeFileSync(
       path.join(setupGradleInitDirectory, 'gradle-actions.build-result-capture.init.gradle'),
@@ -5407,13 +5987,14 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
     const nodeEnv = 'production';
     const isolatedEnvironment = createIsolatedAndroidBuildEnvironment(
       appRoot,
-      process.env,
+      buildEnvironment,
       { NODE_ENV: nodeEnv },
     );
     const gradleArgs = [
       ...withAndroidProvenanceGradleExecutionArgs([
         'app:assembleRelease',
         '-PreactNativeArchitectures=x86_64',
+        ...(applicationId ? [`-PpocketAiApplicationId=${applicationId}`] : []),
       ]),
       '--stacktrace',
     ];
@@ -5455,19 +6036,13 @@ describe('android-scenarios branch-regeneration fixture contract', () => {
     });
 
     try {
-      process.env.GRADLE_USER_HOME = setupGradleHome;
       const currentManifest = collectCurrentQaBuildProvenance({
         abi,
         build: { provenance: storedManifest },
         variant,
-      }, currentGit, { hmacKeyPath, toolchains });
+      }, currentGit, { applicationId, env: scenarioEnvironment, hmacKeyPath, toolchains });
       expect(currentManifest.digest).toBe(storedManifest.digest);
     } finally {
-      if (previousGradleUserHome == null) {
-        delete process.env.GRADLE_USER_HOME;
-      } else {
-        process.env.GRADLE_USER_HOME = previousGradleUserHome;
-      }
       fs.rmSync(setupGradleHome, { force: true, recursive: true });
     }
   });
@@ -6250,6 +6825,49 @@ describe('android-scenarios skip signaling', () => {
   });
 });
 
+describe('android-scenarios atomic report replacement', () => {
+  let dir;
+  let destination;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-atomic-report-'));
+    destination = path.join(dir, 'latest-report.json');
+    fs.writeFileSync(destination, 'old');
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('retries the same rename when the last report is briefly locked on Windows', () => {
+    const pause = jest.fn();
+    const rename = jest.fn()
+      .mockImplementationOnce(() => { throw Object.assign(new Error('busy'), { code: 'EPERM' }); })
+      .mockImplementationOnce((source, target) => {
+        expect(fs.readFileSync(target, 'utf8')).toBe('old');
+        fs.renameSync(source, target);
+      });
+    writeScenarioReportAtomically(destination, 'new', { platform: 'win32', rename, pause });
+    expect(rename.mock.calls[0]).toEqual(rename.mock.calls[1]);
+    expect(pause).toHaveBeenCalledTimes(1);
+    expect(fs.readdirSync(dir)).toEqual(['latest-report.json']);
+    expect(fs.readFileSync(destination, 'utf8')).toBe('new');
+  });
+
+  it.each([
+    ['win32', 'EBUSY', 5],
+    ['win32', 'EACCES', 5],
+    ['win32', 'ENOENT', 0],
+    ['linux', 'EPERM', 0],
+  ])('keeps the previous report after %s %s and removes only its own temp file', (platform, code, retries) => {
+    const error = Object.assign(new Error('rename failed'), { code });
+    const rename = jest.fn(() => { throw error; });
+    const pause = jest.fn();
+    fs.writeFileSync(path.join(dir, 'unrelated.tmp'), 'keep');
+    expect(() => writeScenarioReportAtomically(destination, 'new', { platform, rename, pause })).toThrow(error);
+    expect(rename).toHaveBeenCalledTimes(retries + 1);
+    expect(pause).toHaveBeenCalledTimes(retries);
+    expect(fs.readdirSync(dir).sort()).toEqual(['latest-report.json', 'unrelated.tmp']);
+    expect(fs.readFileSync(destination, 'utf8')).toBe('old');
+  });
+});
+
 describe('android-scenarios report path serialization', () => {
   it('stores artifact paths as relative report paths for all result outcomes', () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pocket-ai-report-paths-'));
@@ -6385,5 +7003,242 @@ describe('android-scenarios report path serialization', () => {
         },
       ])[0].screenshotPath
     ).toBe('nested/capture.png');
+  });
+});
+
+
+describe('Glass Settings navigation and failure evidence regression', () => {
+  const settingsSnapshot = (targetBounds, markerY = 500, extraNodes = '') => parseUiSnapshot(`
+    <hierarchy>
+      <node bounds="[0,0][720,1600]" />
+      <node resource-id="bottom-tab-settings" selected="true" bounds="[540,1450][720,1560]" />
+      <node resource-id="settings-screen-content" bounds="[0,100][720,1450]" />
+      <node resource-id="settings-header" bounds="[0,40][720,180]" />
+      <node resource-id="progress-row" bounds="[30,${markerY}][690,${markerY + 80}]" />
+      ${extraNodes}
+      ${targetBounds ? `<node resource-id="settings-visual-style-container" bounds="${targetBounds}" />` : ''}
+    </hierarchy>
+  `);
+
+  it('searches above a retained Settings position beyond three progressing downward swipes', async () => {
+    let position = 0;
+    const ctx = {
+      serial: 'test-only',
+      swipeDown: jest.fn(async () => { position += 1; }),
+      swipeUp: jest.fn(async () => {}),
+    };
+    const createSnapshot = jest.fn(() => settingsSnapshot(
+      position >= 4 ? '[30,400][690,700]' : null,
+      400 + position * 50,
+    ));
+    await expect(scrollToResourceId(ctx, 'settings-visual-style-container', {
+      adbPath: 'unused', createSnapshot,
+    })).resolves.toEqual(expect.objectContaining({ resourceId: 'settings-visual-style-container' }));
+    expect(ctx.swipeDown).toHaveBeenCalledTimes(4);
+    expect(ctx.swipeUp).not.toHaveBeenCalled();
+    expect(ctx.swipeDown.mock.calls[0][0].snapshot).toEqual(settingsSnapshot(null, 400));
+  });
+
+  it('moves a known target above the bottom overlay without first swiping the wrong direction', async () => {
+    const covered = settingsSnapshot('[30,1350][690,1550]');
+    const clear = settingsSnapshot('[30,500][690,800]');
+    const ctx = { serial: 'test-only', swipeDown: jest.fn(), swipeUp: jest.fn() };
+    await scrollToResourceId(ctx, 'settings-visual-style-container', {
+      adbPath: 'unused', createSnapshot: jest.fn().mockReturnValueOnce(covered).mockReturnValue(clear),
+    });
+    expect(ctx.swipeDown).not.toHaveBeenCalled();
+    expect(ctx.swipeUp).toHaveBeenCalledWith(expect.objectContaining({ snapshot: covered }));
+    const gesture = resolveScenarioVerticalSwipeGesture(covered, 'up');
+    expect(gesture.startX).toBe(360);
+    expect(gesture.startY).toBeLessThan(1376);
+    expect(gesture.endY).toBeGreaterThan(180);
+  });
+
+  it('stops a stationary Settings search and preserves its last snapshot without another adb dump', async () => {
+    const snapshot = settingsSnapshot(null);
+    const ctx = { serial: 'test-only', swipeDown: jest.fn(), swipeUp: jest.fn() };
+    const createSnapshot = jest.fn(() => snapshot);
+    let failure;
+    try {
+      await scrollToResourceId(ctx, 'settings-visual-style-container', { adbPath: 'unused', createSnapshot });
+    } catch (error) { failure = error; }
+    expect(failure.message).toContain('settings-visual-style-container');
+    expect(failure.uiSnapshot).toBe(snapshot);
+    expect(ctx.swipeDown.mock.calls.length + ctx.swipeUp.mock.calls.length).toBeLessThanOrEqual(4);
+    expect(createSnapshot.mock.calls.length).toBeLessThanOrEqual(5);
+  });
+
+  it('keeps the thirteen-gesture cap even while every snapshot changes', async () => {
+    let reads = 0;
+    const ctx = { serial: 'test-only', swipeDown: jest.fn(), swipeUp: jest.fn() };
+    await expect(scrollToResourceId(ctx, 'settings-visual-style-container', {
+      adbPath: 'unused', createSnapshot: () => settingsSnapshot(null, 300 + reads++),
+    })).rejects.toThrow('Bounded swipes: down=10, up=3');
+    expect(ctx.swipeDown.mock.calls.length + ctx.swipeUp.mock.calls.length).toBe(13);
+  });
+
+  it('does not reset the elapsed search bound after a progressing gesture', async () => {
+    let time = 0;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => time);
+    const ctx = {
+      serial: 'test-only', swipeDown: jest.fn(async () => { time = 1001; }), swipeUp: jest.fn(),
+    };
+    try {
+      await expect(scrollToResourceId(ctx, 'settings-visual-style-container', {
+        timeoutMs: 1000, adbPath: 'unused', createSnapshot: () => settingsSnapshot(null, 400 + time),
+      })).rejects.toThrow('Bounded swipes: down=1, up=0');
+      expect(ctx.swipeDown).toHaveBeenCalledTimes(1);
+      expect(ctx.swipeUp).not.toHaveBeenCalled();
+    } finally { now.mockRestore(); }
+  });
+
+  it('refuses a Settings swipe when the selected tab or destination is missing', () => {
+    const wrongRoute = parseUiSnapshot('<hierarchy><node bounds="[0,0][720,1600]" /><node resource-id="settings-header" bounds="[0,40][720,180]" /></hierarchy>');
+    expect(() => resolveScenarioVerticalSwipeGesture(wrongRoute, 'down')).toThrow(/Settings/);
+  });
+
+  it.each(['up', 'down'])('keeps both ends of a vertical Settings swipe %s off clickable cards', direction => {
+    const snapshot = settingsSnapshot(null, 500, `
+      <node resource-id="settings-speech" enabled="true" clickable="true" bounds="[48,220][672,410]" />
+      <node resource-id="settings-search" enabled="true" clickable="true" bounds="[48,670][672,880]" />
+      <node resource-id="settings-storage" enabled="true" clickable="true" bounds="[48,1090][672,1350]" />
+    `);
+    const { startX, endX, startY, endY } = resolveScenarioVerticalSwipeGesture(snapshot, direction);
+    expect(startX).toBe(endX);
+    expect(startX).toBeGreaterThan(0);
+    expect(startX).toBeLessThan(720);
+    expect(direction === 'up' ? startY - endY : endY - startY).toBeGreaterThan(0);
+    for (const y of [startY, endY]) {
+      expect(y).toBeGreaterThan(180);
+      expect(y).toBeLessThan(1376);
+      for (const { bounds } of snapshot.nodes.filter(node => node.enabled && node.clickable)) {
+        expect(startX < bounds.left || startX > bounds.right || y < bounds.top || y > bounds.bottom).toBe(true);
+      }
+    }
+  });
+
+  it('refuses a Settings swipe when every endpoint would touch an enabled card', () => {
+    const blocked = settingsSnapshot(null, 500,
+      '<node resource-id="settings-speech" enabled="true" clickable="true" bounds="[0,180][720,1450]" />');
+    expect(() => resolveScenarioVerticalSwipeGesture(blocked, 'down')).toThrow(/Settings/i);
+  });
+
+  it('does not tap a visible style control after leaving Settings', async () => {
+    const settings = settingsSnapshot('[30,400][690,700]', 500,
+      '<node resource-id="settings-theme-style-control" clickable="true" bounds="[40,440][680,640]" />');
+    const wrongRoute = parseUiSnapshot(settings.xml.replace('selected="true"', 'selected="false"'));
+    const top = settingsSnapshot(null);
+    const createSnapshot = jest.fn().mockReturnValueOnce(top).mockReturnValue(wrongRoute);
+    const tapBounds = jest.fn();
+    const ctx = { serial: 'test-only', swipeUp: jest.fn(), swipeDown: jest.fn() };
+    await expect(openThemeStyleSheet(ctx, {
+      adbPath: 'unused', createSnapshot, tapBounds,
+    })).rejects.toThrow(/Settings/);
+    expect(ctx.swipeUp).toHaveBeenCalledTimes(1);
+    expect(tapBounds).not.toHaveBeenCalled();
+  });
+
+  const themeOptions = (calls, primary, restoreFailure) => ({
+    readSelectedThemeMode: async () => 'system',
+    readSelectedThemeStyle: async () => 'default',
+    selectThemeStyle: async () => {},
+    selectThemeMode: async () => {},
+    captureCoreSurfaceScreenshots: async () => { calls.push('body'); if (primary) throw primary; return { screenshotPath: 'done.png' }; },
+    captureThemeFailureEvidence: () => { calls.push('failure-capture'); return { screenshotPath: 'before.png', uiDumpPath: 'before.xml' }; },
+    restoreThemePreferences: async () => { calls.push('restore'); if (restoreFailure) throw restoreFailure; },
+  });
+
+  it('captures failure before restoring theme and prevents the outer handler from replacing it with Home', async () => {
+    const calls = [];
+    const primary = new Error('original locator failure');
+    let caught;
+    try { await runNativeGlassThemeMatrix({}, themeOptions(calls, primary)); } catch (error) { caught = error; }
+    expect(calls).toEqual(['body', 'failure-capture', 'restore']);
+    expect(caught).toBe(primary);
+    const context = { captureScreenshot: jest.fn(() => 'home-after-restore.png') };
+    expect(captureFailedScenarioEvidence({ scenario: { id: 'native-glass-theme-matrix' }, context, error: caught }))
+      .toEqual(expect.objectContaining({ screenshotPath: 'before.png', uiDumpPath: 'before.xml' }));
+    expect(context.captureScreenshot).not.toHaveBeenCalled();
+  });
+
+  it('retains the primary failure when both evidence capture and restoration fail', async () => {
+    const calls = [];
+    const primary = new Error('original locator failure');
+    const cleanup = new Error('restore failed');
+    const options = themeOptions(calls, primary, cleanup);
+    options.captureThemeFailureEvidence = () => { calls.push('failure-capture'); throw new Error('capture failed'); };
+    let caught;
+    try { await runNativeGlassThemeMatrix({}, options); } catch (error) { caught = error; }
+    expect(calls).toEqual(['body', 'failure-capture', 'restore']);
+    expect(caught.message).toContain(primary.message);
+    expect(caught.cause).toBe(primary);
+    expect(caught.errors).toEqual([primary, cleanup]);
+    expect(caught.themeFailureEvidence.evidenceCaptureError).toContain('capture failed');
+  });
+
+  it('links separate restoration diagnostics without replacing the first failing screen', async () => {
+    const restoreEvidence = { failurePhase: 'restore-home', screenshotPath: 'during-restore.png' };
+    const cleanup = Object.assign(new Error('restore failed'), { themeFailureEvidence: restoreEvidence });
+    const options = themeOptions([], new Error('initial failure'), cleanup);
+    await expect(runNativeGlassThemeMatrix({}, options)).rejects.toMatchObject({
+      themeFailureEvidence: { screenshotPath: 'before.png', restoreEvidence },
+    });
+  });
+
+  it('writes failure-time XML and bounds even if screenshot capture fails', () => {
+    const snapshot = settingsSnapshot('[30,0][690,150]');
+    const writeFileSync = jest.fn();
+    const evidence = captureThemeFailureEvidence({
+      serial: 'test-only', captureScreenshot: () => { throw new Error('screenshot unavailable'); },
+    }, 'select-glass', snapshot, {
+      mkdirSync: jest.fn(), writeFileSync, outputRoot: '/test-artifacts',
+      createSnapshot: () => { throw new Error('must reuse exact failure snapshot'); },
+    });
+    expect(writeFileSync).toHaveBeenCalledWith(expect.stringContaining('before-restore.xml'), snapshot.xml);
+    expect(evidence.failurePhase).toBe('select-glass');
+    expect(evidence.failureBounds.header.bottom).toBe(180);
+    expect(evidence.failureBounds.target.bottom).toBe(150);
+    expect(evidence.evidenceCaptureError).toContain('screenshot unavailable');
+  });
+
+  it('restores theme after a successful full light/dark matrix without failure artifacts', async () => {
+    const calls = [];
+    const options = themeOptions(calls);
+    await expect(runNativeGlassThemeMatrix({}, options)).resolves.toEqual({ screenshotPath: 'done.png' });
+    expect(calls).toEqual(['body', 'body', 'restore']);
+  });
+
+  it('captures the first restoration failure before trying mode and Home and preserves both errors', async () => {
+    const ctx = { serial: 'test-only' };
+    const snapshot = settingsSnapshot(null);
+    const styleError = Object.assign(new Error('style picker failed'), { uiSnapshot: snapshot });
+    const modeError = new Error('mode picker failed');
+    const evidence = { failurePhase: 'restore-style', screenshotPath: 'before-mode.png' };
+    const calls = [];
+    const options = themeOptions(calls);
+    delete options.restoreThemePreferences;
+    options.selectThemeStyle = async (context, style) => {
+      calls.push([context, style]);
+      if (style === 'default') throw styleError;
+    };
+    options.selectThemeMode = async (context, mode) => {
+      calls.push([context, mode]);
+      if (mode === 'system') throw modeError;
+    };
+    options.goToHome = async context => calls.push([context, 'home']);
+    options.captureThemeFailureEvidence = jest.fn(() => { calls.push('evidence'); return evidence; });
+    let caught;
+    try { await runNativeGlassThemeMatrix(ctx, options); } catch (error) { caught = error; }
+    expect(calls).toEqual([[ctx, 'glass'], [ctx, 'light'], 'body', [ctx, 'dark'], 'body',
+      [ctx, 'default'], 'evidence', [ctx, 'system'], [ctx, 'home']]);
+    expect(options.captureThemeFailureEvidence).toHaveBeenCalledWith(ctx, 'restore-style', snapshot);
+    expect(caught).toBeInstanceOf(AggregateError);
+    expect(caught.errors).toHaveLength(2);
+    expect(caught.errors[0]).toBe(styleError);
+    expect(caught.errors[1]).toBe(modeError);
+    for (const part of ['restore-style', styleError.message, 'restore-mode', modeError.message]) {
+      expect(caught.message).toContain(part);
+    }
+    expect(caught.themeFailureEvidence).toEqual(evidence);
   });
 });

@@ -10,6 +10,8 @@ import type { SemanticForegroundRole } from '../../design-system/themes/foregrou
 import { MaterialSymbols, type MaterialSymbolName } from './MaterialSymbols';
 import { Text } from './text';
 import { getSelectedMtpDraftArtifact } from '../../utils/modelSpeculativeDecoding';
+import { isChatCatalogModel } from '../../utils/modelDiscovery';
+import { shouldDownloadProjectorOnSelection } from '../../utils/modelProjectors';
 
 type ModelSpeculativeDraftDownloadStatus = 'queued' | 'downloading' | 'paused' | 'verifying';
 
@@ -52,14 +54,15 @@ function ActionPill({
     <ScreenActionPill
       testID={testID}
       onPress={onPress}
+      accessibilityLabel={label}
       tone={tone}
-      size="sm"
+      size="md"
+      hitSlop={{ top: 4, bottom: 4 }}
       className={className ?? 'min-w-0 basis-0 flex-1'}
     >
       <Text
-        numberOfLines={1}
         colorRole={tone === 'primary' ? 'onAccent' : 'softAction'}
-        className="text-center text-sm font-semibold"
+        className="min-w-0 shrink text-center text-sm font-semibold"
       >
         {label}
       </Text>
@@ -218,7 +221,7 @@ function ModelDownloadProgressInner({
           >
             <MaterialSymbols name={progressPresentation.iconName} size="sm" colorRole={progressColorRole} />
           </ScreenIconTile>
-          <Text numberOfLines={1} colorRole={progressColorRole} className="min-w-0 flex-1 text-xs font-semibold uppercase tracking-wide">
+          <Text colorRole={progressColorRole} className="min-w-0 flex-1 text-xs font-semibold uppercase tracking-wide">
             {progressPresentation.label}
           </Text>
         </Box>
@@ -331,15 +334,15 @@ function getProjectorStatusPresentation(
   status: ModelProjectorLifecycleStatus,
 ): {
   titleKey: string;
-  descriptionKey: string;
+  descriptionKey?: string;
   iconName: MaterialSymbolName;
   tone: 'neutral' | 'primary' | 'success' | 'warning' | 'error' | 'info';
 } {
   if (status === 'downloaded' || status === 'active') {
     return {
       titleKey: 'models.multimodal.projectorStatusReadyTitle',
-      descriptionKey: 'models.multimodal.projectorStatusReadyDescription',
-      iconName: 'visibility',
+      descriptionKey: status === 'downloaded' ? 'models.multimodal.projectorStatusReadyDescription' : undefined,
+      iconName: 'check-circle',
       tone: 'success',
     };
   }
@@ -349,15 +352,38 @@ function getProjectorStatusPresentation(
       titleKey: 'models.multimodal.projectorStatusAmbiguousTitle',
       descriptionKey: 'models.multimodal.projectorStatusAmbiguousDescription',
       iconName: 'extension',
+      tone: 'info',
+    };
+  }
+
+  if (status === 'available') {
+    return {
+      titleKey: 'models.multimodal.projectorStatusAvailableTitle',
+      iconName: 'extension',
+      tone: 'info',
+    };
+  }
+
+  if (status === 'queued') {
+    return {
+      titleKey: 'models.multimodal.projectorStatusQueuedTitle',
+      iconName: 'schedule',
+      tone: 'info',
+    };
+  }
+
+  if (status === 'paused') {
+    return {
+      titleKey: 'models.multimodal.projectorStatusPausedTitle',
+      iconName: 'pause-circle-outline',
       tone: 'warning',
     };
   }
 
-  if (status === 'queued' || status === 'downloading' || status === 'paused') {
+  if (status === 'downloading') {
     return {
       titleKey: 'models.multimodal.projectorStatusDownloadingTitle',
-      descriptionKey: 'models.multimodal.projectorStatusDownloadingDescription',
-      iconName: status === 'paused' ? 'pause-circle-outline' : 'download',
+      iconName: 'download',
       tone: 'info',
     };
   }
@@ -397,6 +423,20 @@ export function ModelProjectorStatus({
 
   const presentation = getProjectorStatusPresentation(projectorState.status);
   const colorRole = getLifecycleColorRole(presentation.tone);
+  const { vision, audio } = projectorState.nativeSupport;
+  const media = vision && audio
+    ? t('models.multimodal.projectorMediaBoth')
+    : t(vision ? 'models.multimodal.projectorMediaImages' : 'models.multimodal.projectorMediaAudio');
+  // A choice on an installed model can initiate a download. Only offer changes
+  // while choosing files for a model that has not been queued yet.
+  const canChangeChoice = model.lifecycleStatus === LifecycleStatus.AVAILABLE
+    && projectorState.status === 'available'
+    && projectorState.candidates.length > 1;
+  const choiceLabel = canChangeChoice
+    ? 'models.multimodal.changeProjectorAction'
+    : projectorState.candidates.some(file => shouldDownloadProjectorOnSelection(model, file))
+      ? 'models.multimodal.chooseAndDownloadProjector'
+      : 'models.multimodal.chooseProjectorAction';
 
   return (
     <ScreenSurface
@@ -417,17 +457,24 @@ export function ModelProjectorStatus({
         </ScreenIconTile>
         <Box className="min-w-0 flex-1">
           <Text colorRole={colorRole} className="text-sm font-semibold">
-            {t(presentation.titleKey)}
+            {t(presentation.titleKey, { media })}
           </Text>
-          <Text colorRole="secondary" className="mt-1 text-xs leading-5  ">
-            {t(presentation.descriptionKey)}
-          </Text>
+          {presentation.descriptionKey ? (
+            <Text colorRole="secondary" className="mt-1 text-xs leading-5">
+              {t(presentation.descriptionKey)}
+            </Text>
+          ) : null}
+          {canChangeChoice && projectorState.selectedProjector ? (
+            <Text colorRole="secondary" className="mt-1 text-xs leading-5" numberOfLines={1} ellipsizeMode="middle">
+              {projectorState.selectedProjector.fileName}
+            </Text>
+          ) : null}
         </Box>
       </Box>
-      {projectorState.shouldPromptForChoice && onChooseProjector ? (
+      {(projectorState.shouldPromptForChoice || canChangeChoice) && onChooseProjector ? (
         <Box className="mt-3">
           <ActionPill
-            label={t('models.multimodal.chooseProjectorAction')}
+            label={t(choiceLabel)}
             tone="primary"
             onPress={() => onChooseProjector(model)}
             className="self-start"
@@ -454,16 +501,20 @@ export function ModelLifecycleActionRow({
   pillClassName,
 }: ModelLifecycleActionRowProps) {
   const { t } = useTranslation();
-  const projectorDownloadAction = getProjectorDownloadAction(model);
+  const canChat = isChatCatalogModel(model);
+  const active = model.lifecycleStatus === LifecycleStatus.ACTIVE;
+  const installed = active || model.lifecycleStatus === LifecycleStatus.DOWNLOADED;
+  const projectorDownloadAction = canChat ? getProjectorDownloadAction(model) : null;
 
   return (
     <Box className={className ?? 'flex-row items-center gap-2'}>
       {model.lifecycleStatus === LifecycleStatus.AVAILABLE ? (
         model.accessState === ModelAccessState.AUTH_REQUIRED ? (
-          <ActionPill label={t('models.setToken')} onPress={onConfigureToken} className={pillClassName} />
+          <ActionPill label={t('models.setToken')} tone="primary" onPress={onConfigureToken} className={pillClassName} />
         ) : model.accessState === ModelAccessState.ACCESS_DENIED ? (
           <ActionPill
             label={t('models.openOnHuggingFace')}
+            tone="primary"
             onPress={() => onOpenModelPage(model.id)}
             className={pillClassName}
           />
@@ -505,69 +556,57 @@ export function ModelLifecycleActionRow({
         />
       ) : null}
 
+      {installed && canChat ? (
+        <>
+          <ActionPill
+            label={t(active ? 'models.chat' : 'models.load')}
+            tone="primary"
+            onPress={active ? onChat : () => onLoad(model.id)}
+            className={pillClassName}
+          />
+          <ActionPill
+            testID={`settings-${model.id}`}
+            label={t('models.settings')}
+            onPress={() => onOpenSettings(model.id)}
+            className={pillClassName}
+          />
+        </>
+      ) : null}
+
       {projectorDownloadAction ? (
         <ActionPill
           testID={projectorDownloadAction.testID}
           label={t(projectorDownloadAction.labelKey)}
-          tone="primary"
           onPress={() => onDownload(model)}
           className={pillClassName}
         />
       ) : null}
 
-      {model.lifecycleStatus === LifecycleStatus.DOWNLOADED ? (
-        <>
-          <ActionPill
-            label={t('models.load')}
-            tone="primary"
-            onPress={() => onLoad(model.id)}
-            className={pillClassName}
-          />
-          <ActionPill
-            testID={`settings-${model.id}`}
-            label={t('models.settings')}
-            onPress={() => onOpenSettings(model.id)}
-            className={pillClassName}
-          />
-          <ScreenIconButton
-            onPress={() => onDelete(model.id)}
-            accessibilityLabel={t('common.delete')}
-            iconName="delete-outline"
-            size="compact"
-            tone="danger"
-            className="shrink-0 border-0"
-          />
-        </>
+      {model.lifecycleStatus === LifecycleStatus.DOWNLOADED && !canChat ? (
+        <ActionPill
+          label={t('models.openOnHuggingFace')}
+          onPress={() => onOpenModelPage(model.id)}
+          className={pillClassName}
+        />
       ) : null}
 
-      {model.lifecycleStatus === LifecycleStatus.ACTIVE ? (
-        <>
-          <ActionPill
-            label={t('models.chat')}
-            tone="primary"
-            onPress={onChat}
-            className={pillClassName}
-          />
-          <ActionPill
-            testID={`settings-${model.id}`}
-            label={t('models.settings')}
-            onPress={() => onOpenSettings(model.id)}
-            className={pillClassName}
-          />
-          <ActionPill
-            label={t('models.unload')}
-            onPress={onUnload}
-            className={pillClassName}
-          />
-          <ScreenIconButton
-            onPress={() => onDelete(model.id)}
-            accessibilityLabel={t('common.delete')}
-            iconName="delete-outline"
-            size="compact"
-            tone="danger"
-            className="shrink-0 border-0"
-          />
-        </>
+      {active ? (
+        <ActionPill
+          label={t('models.unload')}
+          onPress={onUnload}
+          className={pillClassName}
+        />
+      ) : null}
+
+      {installed ? (
+        <ScreenIconButton
+          onPress={() => onDelete(model.id)}
+          accessibilityLabel={t('common.delete')}
+          iconName="delete-outline"
+          size="compact"
+          tone="danger"
+          className="shrink-0 border-0"
+        />
       ) : null}
     </Box>
   );

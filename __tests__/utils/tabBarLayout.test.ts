@@ -43,8 +43,8 @@ describe('tabBarLayout', () => {
     expect(style.backgroundColor).toBe('transparent');
     expect(style).toMatchObject({
       position: 'absolute',
-      left: bottomTabBarMetrics.floatingHorizontalInset,
-      right: bottomTabBarMetrics.floatingHorizontalInset,
+      start: bottomTabBarMetrics.floatingHorizontalInset,
+      end: bottomTabBarMetrics.floatingHorizontalInset,
       bottom: bottomTabBarMetrics.floatingBottomGap,
       borderRadius: bottomTabBarMetrics.floatingRadius,
       height: bottomTabBarMetrics.floatingHeight,
@@ -58,8 +58,8 @@ describe('tabBarLayout', () => {
     expect(style.borderTopWidth).toBe(0);
     expect(style).toMatchObject({
       position: 'absolute',
-      left: bottomTabBarMetrics.floatingHorizontalInset,
-      right: bottomTabBarMetrics.floatingHorizontalInset,
+      start: bottomTabBarMetrics.floatingHorizontalInset,
+      end: bottomTabBarMetrics.floatingHorizontalInset,
       bottom: bottomTabBarMetrics.floatingBottomGap,
       height: bottomTabBarMetrics.floatingHeight,
     });

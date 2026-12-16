@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next';
 import type { ModelMetadata } from '../../types/models';
 import type { AndroidBlurTargetRef } from '../../utils/androidBlur';
 import { getVariantMemoryBadgePresentation } from '../../utils/modelMemoryBadgePresentation';
-import { formatModelFileSize } from '../../utils/modelSize';
+import { getChatCatalogModel } from '../../utils/chatCatalog';
+import { formatModelFileSize, getModelDisplayFileSizeBytes } from '../../utils/modelSize';
 import { getActiveModelVariant, getSelectableModelVariants } from '../../utils/modelVariants';
 import { ListPickerSheet, type ListPickerSheetItem } from './ListPickerSheet';
 
@@ -22,33 +23,36 @@ export function ModelVariantPickerSheet({
   onSelectVariant,
   onClose,
 }: ModelVariantPickerSheetProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const activeVariant = visible && model ? getActiveModelVariant(model) : undefined;
   const items = useMemo<ListPickerSheetItem[]>(() => {
     if (!visible || !model?.variants) {
       return [];
     }
 
+    const chatFiles = new Set(getChatCatalogModel(model)?.variants?.map(variant => variant.variantId));
     return getSelectableModelVariants(model).map((variant) => {
-      const isSizeResolving = variant.size === null && model.sizeResolutionState === 'resolving';
-      const sizeLabel = formatModelFileSize(
-        variant.size,
-        t(isSizeResolving ? 'models.sizeResolving' : 'models.sizeUnknown'),
-      );
       const selected = variant.variantId === activeVariant?.variantId;
+      const fileSize = selected ? getModelDisplayFileSizeBytes(model, variant) : variant.size;
+      const isSizeResolving = fileSize === null && model.sizeResolutionState === 'resolving';
+      const sizeLabel = formatModelFileSize(
+        fileSize,
+        t(isSizeResolving ? 'models.sizeResolving' : 'models.sizeUnknown'),
+        i18n?.language,
+      );
       const memoryBadge = getVariantMemoryBadgePresentation(model, variant, { useModelFallback: selected });
       const title = `${variant.quantizationLabel} - ${sizeLabel}`;
       return {
         key: variant.variantId,
         title,
         description: variant.fileName,
-        badges: [{
+        badges: chatFiles.has(variant.variantId) ? [{
           key: 'memory-fit',
           label: t(memoryBadge.labelKey),
           tone: memoryBadge.tone,
           iconName: memoryBadge.iconName,
           testID: `model-variant-${model.id}-${variant.variantId}-memory-fit`,
-        }],
+        }] : undefined,
         selected,
         accessibilityLabel: t('models.variantPickerItemAccessibilityLabel', {
           modelName: model.name,
@@ -69,12 +73,13 @@ export function ModelVariantPickerSheet({
         testID: `model-variant-${model.id}-${variant.variantId}`,
       };
     });
-  }, [activeVariant?.variantId, model, onClose, onSelectVariant, t, visible]);
+  }, [activeVariant?.variantId, i18n?.language, model, onClose, onSelectVariant, t, visible]);
 
   return (
     <ListPickerSheet
       visible={visible}
       title={t('models.variantPickerTitle')}
+      selectedLabel={t('resources.selected')}
       subtitle={t('models.variantPickerSubtitle')}
       items={items}
       onClose={onClose}

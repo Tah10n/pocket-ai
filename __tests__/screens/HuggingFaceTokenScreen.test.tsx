@@ -1,8 +1,14 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
-import { Alert, KeyboardAvoidingView, Linking, Platform, StyleSheet } from 'react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
+import { Alert, KeyboardAvoidingView, Linking, NativeModules, Platform, StyleSheet } from 'react-native';
+import { observeAndroidKeyboardInsets } from '../../src/utils/androidKeyboardInsets';
 import { HuggingFaceTokenScreen } from '../../src/ui/screens/HuggingFaceTokenScreen';
 import { HUGGING_FACE_TOKEN_SETTINGS_URL } from '../../src/services/ModelCatalogService';
+
+jest.mock('../../src/utils/androidKeyboardInsets', () => ({ observeAndroidKeyboardInsets: jest.fn() }));
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 24, left: 0, right: 0, bottom: 20 }),
+}));
 
 const mockRouter = {
   back: jest.fn(),
@@ -60,7 +66,11 @@ jest.mock('../../src/components/ui/pressable', () => {
 jest.mock('../../src/components/ui/ScreenShell', () => ({
   joinClassNames: (...values: Array<string | undefined | false>) => values.filter(Boolean).join(' '),
   ScreenHeaderShell: ({ children }: any) => children,
-  ScreenRoot: ({ children }: any) => children,
+  ScreenRoot: ({ children, avoidKeyboard }: any) => {
+    const mockReact = require('react');
+    const { KeyboardViewport } = require('../../src/components/ui/ModalKeyboardBoundary');
+    return avoidKeyboard ? mockReact.createElement(KeyboardViewport, { surface: 'screen' }, children) : children;
+  },
   ScreenContent: ({ children, ...props }: any) => {
     const mockReact = require('react');
     const { View } = require('react-native');
@@ -153,12 +163,56 @@ describe('HuggingFaceTokenScreen', () => {
     openUrlSpy.mockRestore();
   });
 
-  it('keeps the token form and footer inside a keyboard-avoiding boundary', () => {
+  it('keeps the masked input mounted when the Android keyboard leaves only a short viewport', () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'android');
+    const bridge = Object.getOwnPropertyDescriptor(NativeModules, 'PocketKeyboardInsets');
+    Object.defineProperty(NativeModules, 'PocketKeyboardInsets', { configurable: true, value: { observe: jest.fn() } });
     const screen = render(<HuggingFaceTokenScreen />);
-    const keyboardBoundary = screen.UNSAFE_getByType(KeyboardAvoidingView);
+    try {
+      const boundary = screen.getByTestId('screen-keyboard-boundary');
+      expect(within(boundary).getByText('settings.huggingFaceToken')).toBeTruthy();
+      const field = screen.getByPlaceholderText('settings.huggingFaceTokenInputPlaceholder');
+      expect(field.props.secureTextEntry).toBe(true);
+      fireEvent.changeText(field, 'test-only');
+      const change = jest.mocked(observeAndroidKeyboardInsets).mock.calls[0][1];
+      fireEvent(boundary, 'layout', { nativeEvent: { layout: { height: 440 } } });
+      act(() => change(121));
+      expect(StyleSheet.flatten(boundary.props.style).paddingBottom).toBe(319);
+      expect(screen.queryByText('settings.huggingFaceToken')).toBeNull();
+      const form = within(screen.getByTestId('hugging-face-token-scroll'));
+      expect(form.getByTestId('hugging-face-token-input')).toBe(field);
+      const labels = form.getAllByText(/^(common\.(save|clear)|settings\.huggingFaceToken(Helper|EducationTitle))$/);
+      expect(labels.map(node => node.props.children)).toEqual([
+        'common.save', 'common.clear', 'settings.huggingFaceTokenHelper', 'settings.huggingFaceTokenEducationTitle',
+      ]);
+      act(() => change(null));
+      expect(StyleSheet.flatten(boundary.props.style).paddingBottom).toBe(0);
+      expect(screen.getByText('settings.huggingFaceToken')).toBeTruthy();
+      expect(form.queryByText('common.save')).toBeNull();
+      expect(screen.getByTestId('hugging-face-token-input')).toBe(field);
+      expect(field.props.value).toBe('test-only');
+      expect(field.props.secureTextEntry).toBe(true);
+      expect(mockTokenService.saveToken).not.toHaveBeenCalled();
+    } finally {
+      screen.unmount();
+      if (bridge) Object.defineProperty(NativeModules, 'PocketKeyboardInsets', bridge);
+      else Reflect.deleteProperty(NativeModules, 'PocketKeyboardInsets');
+      platform.restore();
+    }
+  });
 
-    expect(keyboardBoundary.props.behavior).toBe(Platform.OS === 'ios' ? 'padding' : 'height');
-    expect(StyleSheet.flatten(keyboardBoundary.props.style)).toMatchObject({ flex: 1 });
+  it('keeps the token form and footer inside a single padding boundary on iOS', () => {
+    const platform = jest.replaceProperty(Platform, 'OS', 'ios');
+    const screen = render(<HuggingFaceTokenScreen />);
+    try {
+      const keyboardBoundary = screen.UNSAFE_getByType(KeyboardAvoidingView);
+      expect(keyboardBoundary.props.behavior).toBe('padding');
+      expect(StyleSheet.flatten(keyboardBoundary.props.style)).toMatchObject({ flex: 1 });
+      expect(within(keyboardBoundary).getByText('common.save')).toBeTruthy();
+    } finally {
+      screen.unmount();
+      platform.restore();
+    }
   });
 
   it('keeps the token form separated from the header without offsetting the footer', () => {

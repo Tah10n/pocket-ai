@@ -9,6 +9,12 @@ import {
 } from '@/types/multimodal';
 import type { ChatAttachment, ChatDocumentAttachmentDraft, ChatMediaAttachmentDraft } from '@/types/attachments';
 import type { ChatThread } from '@/types/chat';
+import { AudioPreparationError, isPreparedAudioUri, type PreparedAudio } from './AudioPreparationService';
+import { validateImportedAudio, ImportedAudioValidationError } from '@/utils/importedAudioValidation';
+import { assertPrivateStorageWritable } from './storage';
+import { prepareVideoClip } from './VideoPreparationService';
+import { isPreparedVideoAttachment } from '@/utils/chatVideoAttachments';
+import { MAX_CHAT_VIDEO_ATTACHMENT_BYTES, VIDEO_CLIP_VERSION, isPreparedVideoInfo } from '@/utils/videoClip';
 import {
   MAX_CHAT_AUDIO_ATTACHMENT_BYTES,
   isSupportedChatDocumentDraftFormat,
@@ -201,7 +207,7 @@ export function isChatDocumentAttachmentUnsupportedTypeError(
 }
 
 export class ChatMediaAttachmentTooLargeError extends Error {
-  constructor(kind: 'audio') {
+  constructor(kind: 'audio' | 'video') {
     super(`Selected ${kind} exceeds chat attachment size limits.`);
     this.name = 'ChatMediaAttachmentTooLargeError';
     Object.setPrototypeOf(this, ChatMediaAttachmentTooLargeError.prototype);
@@ -213,7 +219,7 @@ export function isChatMediaAttachmentTooLargeError(error: unknown): error is Cha
 }
 
 export class ChatMediaAttachmentUnsupportedTypeError extends Error {
-  constructor(kind: 'audio') {
+  constructor(kind: 'audio' | 'video') {
     super(`Selected ${kind} format is unsupported.`);
     this.name = 'ChatMediaAttachmentUnsupportedTypeError';
     Object.setPrototypeOf(this, ChatMediaAttachmentUnsupportedTypeError.prototype);
@@ -682,6 +688,19 @@ export function materializeMediaDraftsForMessage({
       throw new Error(`Media attachment draft at index ${index} is not ready to send.`);
     }
 
+    if (isPreparedVideoAttachment(draft)) {
+      const { width, height, durationMs, frameCount, sha256, samplingVersion } = draft.video;
+      const displayName = readNonEmptyString(draft.displayName);
+      attachments.push({
+        id, kind: 'video', state: 'ready', threadId, messageId, localUri,
+        pathCategory: CHAT_IMAGE_ATTACHMENT_PATH_CATEGORY, fileName, mimeType, sizeBytes,
+        ...(displayName ? { displayName } : null),
+        source: 'document_picker', createdAt: draft.createdAt ?? createdAt,
+        video: { width, height, durationMs, frameCount, sha256, samplingVersion, derivedAttachmentIds: [] },
+      });
+      return;
+    }
+
     if (draft.kind === 'audio') {
       const format = draft.audio?.format
         ?? resolveChatAudioFormatFromMimeType(mimeType)
@@ -701,9 +720,11 @@ export function materializeMediaDraftsForMessage({
         fileName,
         mimeType,
         sizeBytes,
-        source: 'document_picker',
+        ...(readNonEmptyString(draft.displayName) ? { displayName: readNonEmptyString(draft.displayName)! } : null),
+        source: draft.source === 'microphone' ? 'microphone' : 'document_picker',
         createdAt: draft.createdAt ?? createdAt,
         audio: {
+          ...draft.audio,
           format,
           ...(normalizePositiveInteger(draft.audio?.durationMs) ? { durationMs: normalizePositiveInteger(draft.audio?.durationMs) } : null),
         },
@@ -720,6 +741,11 @@ export function materializeMediaDraftsForMessage({
 export class ChatAttachmentStorageService {
   private readonly now: () => number;
   private readonly random: () => number;
+  // Failed rollback files stay owned here and block publication until their cleanup succeeds.
+  private readonly failedAudioCopies = new Set<string>();
+  private readonly failedVideoCopies = new Set<string>();
+  private readonly videoCopies = new Set<Promise<ChatMediaAttachmentDraft>>();
+  private videoResetDepth = 0;
 
   constructor(options: ChatAttachmentStorageServiceOptions = {}) {
     this.now = options.now ?? Date.now;
@@ -1012,75 +1038,143 @@ export class ChatAttachmentStorageService {
     };
   }
 
-  public async copyAudioAssetToDraft(asset: CopyableDocumentAsset): Promise<ChatMediaAttachmentDraft> {
-    const sourceUri = asset.uri.trim();
-    if (!sourceUri) {
-      throw new Error('Selected audio URI is empty.');
-    }
-
-    const copyFormat = resolveAudioCopyFormat(asset);
-    if (!copyFormat) {
-      throw new ChatMediaAttachmentUnsupportedTypeError('audio');
-    }
-
-    const assetSize = normalizePositiveInteger(asset.size);
-    if (assetSize && assetSize > MAX_CHAT_AUDIO_ATTACHMENT_BYTES) {
-      throw new ChatMediaAttachmentTooLargeError('audio');
-    }
-
-    const directory = await this.ensureBaseDirectory();
-    const draftId = createDraftId(this.now(), this.random());
-    const fileName = `${draftId}.${copyFormat.extension}`;
-    const localUri = `${directory}${fileName}`;
-
+  private async removeVideoCopy(localUri: string): Promise<void> {
+    this.failedVideoCopies.add(localUri);
     try {
-      await FileSystem.copyAsync({ from: sourceUri, to: localUri });
+      await FileSystem.deleteAsync(localUri, { idempotent: true });
+      this.failedVideoCopies.delete(localUri);
+    } catch {
+      throw Object.assign(new Error('Could not remove the prepared clip.'), { code: 'cleanup_failed' });
+    }
+  }
+
+  public copyVideoAssetToDraft(
+    asset: CopyableDocumentAsset, options: { assertCurrent?: () => void } = {},
+  ): Promise<ChatMediaAttachmentDraft> {
+    const task = this.copyVideoClip(asset, () => {
+      assertPrivateStorageWritable();
+      if (this.videoResetDepth) throw new Error('Attachment storage is being reset.');
+      options.assertCurrent?.();
+    });
+    this.videoCopies.add(task);
+    return task.finally(() => this.videoCopies.delete(task));
+  }
+
+  private async copyVideoClip(asset: CopyableDocumentAsset, check: () => void): Promise<ChatMediaAttachmentDraft> {
+    check();
+    const type = asset.mimeType?.trim().toLowerCase();
+    if (!/^content:\/\/[^/\s]+\//u.test(asset.uri)
+      || (type !== 'video/mp4' && (type && type !== 'application/octet-stream' || !/\.mp4$/iu.test(asset.name)))) {
+      throw new ChatMediaAttachmentUnsupportedTypeError('video');
+    }
+    if (asset.size !== undefined && asset.size > MAX_CHAT_VIDEO_ATTACHMENT_BYTES) {
+      throw new ChatMediaAttachmentTooLargeError('video');
+    }
+    for (const failedUri of this.failedVideoCopies) await this.removeVideoCopy(failedUri);
+    check();
+    const directory = await this.ensureBaseDirectory();
+    check();
+    const id = createDraftId(this.now(), this.random());
+    const fileName = id + '.clip.mp4';
+    const localUri = directory + fileName;
+    let ownsCopy = false;
+    try {
+      // Native creation is exclusive. A collision never authorizes deleting another copy.
+      const info = await prepareVideoClip(asset.uri, fileName);
+      ownsCopy = true;
+      check();
+      if (!isPreparedVideoInfo(info)) throw new ChatMediaAttachmentUnsupportedTypeError('video');
+      const { width, height, durationMs, frameCount, sha256, sizeBytes } = info;
+      return {
+        id, kind: 'video', pickerUri: localUri, localUri, pathCategory: CHAT_IMAGE_ATTACHMENT_PATH_CATEGORY,
+        fileName, displayName: readNonEmptyString(asset.name)?.slice(0, 160), mimeType: 'video/mp4',
+        sizeBytes, source: 'document_picker', createdAt: this.now(), copyStatus: 'copied',
+        video: { width, height, durationMs, frameCount, sha256, samplingVersion: VIDEO_CLIP_VERSION, derivedAttachmentIds: [] },
+      };
     } catch (error) {
-      await this.deleteLocalUriQuietly(localUri, 'partial_audio_copy_cleanup');
+      if (ownsCopy || (error && typeof error === 'object' && 'code' in error && error.code === 'ERR_VIDEO_CLEANUP')) {
+        await this.removeVideoCopy(localUri);
+      }
       throw error;
     }
+  }
 
-    let copiedInfo: Awaited<ReturnType<typeof FileSystem.getInfoAsync>>;
+  private async rollbackAudioCopy(localUri: string): Promise<void> {
+    this.failedAudioCopies.add(localUri);
     try {
-      copiedInfo = await FileSystem.getInfoAsync(localUri);
+      await FileSystem.deleteAsync(localUri, { idempotent: true });
+      this.failedAudioCopies.delete(localUri);
+    } catch { throw new AudioPreparationError('cleanup_failed'); }
+  }
+
+  public async cleanupFailedAudioCopies(): Promise<void> {
+    for (const uri of this.failedAudioCopies) await this.rollbackAudioCopy(uri);
+  }
+
+  public async copyAudioAssetToDraft(asset: CopyableDocumentAsset, options: { assertCurrent?: () => void } = {}): Promise<ChatMediaAttachmentDraft> {
+    const check = () => { assertPrivateStorageWritable(); options.assertCurrent?.(); };
+    check();
+    await this.cleanupFailedAudioCopies();
+    const sourceUri = asset.uri.trim();
+    if (!sourceUri) throw new Error('Selected audio URI is empty.');
+    const format = resolveAudioCopyFormat(asset);
+    if (!format) throw new ChatMediaAttachmentUnsupportedTypeError('audio');
+    if (asset.size && asset.size > MAX_CHAT_AUDIO_ATTACHMENT_BYTES) throw new ChatMediaAttachmentTooLargeError('audio');
+    const directory = await this.ensureBaseDirectory();
+    check();
+    const draftId = createDraftId(this.now(), this.random());
+    const fileName = `${draftId}.${format.format}`;
+    const localUri = `${directory}${fileName}`;
+    try {
+      await FileSystem.copyAsync({ from: sourceUri, to: localUri });
+      check();
+      const copied = await FileSystem.getInfoAsync(localUri);
+      check();
+      if (!copied.exists || copied.isDirectory || !Number.isSafeInteger(copied.size) || copied.size < 1) {
+        throw new ChatMediaAttachmentUnsupportedTypeError('audio');
+      }
+      if (copied.size > MAX_CHAT_AUDIO_ATTACHMENT_BYTES) throw new ChatMediaAttachmentTooLargeError('audio');
+      const audio = await validateImportedAudio(localUri, copied.size, format.format, check);
+      check();
+      return { id: draftId, kind: 'audio', pickerUri: sourceUri, localUri, pathCategory: CHAT_IMAGE_ATTACHMENT_PATH_CATEGORY,
+        fileName, displayName: readNonEmptyString(asset.name) ?? fileName, mimeType: format.format === 'wav' ? 'audio/wav' : 'audio/mpeg',
+        sizeBytes: copied.size, source: 'document_picker', createdAt: this.now(), copyStatus: 'copied', audio };
     } catch (error) {
-      await this.deleteLocalUriQuietly(localUri, 'unknown_size_audio_copy_cleanup');
-      console.warn('[ChatAttachmentStorage] Failed to inspect copied audio attachment', {
-        pathCategory: CHAT_IMAGE_ATTACHMENT_PATH_CATEGORY,
-        context: 'copied_audio_file_size_inspection',
-        ...getSanitizedErrorDetails(error),
-      });
-      throw new Error('Copied chat audio file size is unknown.');
+      await this.rollbackAudioCopy(localUri);
+      if (error instanceof ImportedAudioValidationError) {
+        if (error.code === 'audio_limit') throw new ChatMediaAttachmentTooLargeError('audio');
+        throw new ChatMediaAttachmentUnsupportedTypeError('audio');
+      }
+      throw error;
     }
+  }
 
-    const copiedSize = copiedInfo.exists ? normalizePositiveInteger(copiedInfo.size) : undefined;
-    if (!copiedSize) {
-      await this.deleteLocalUriQuietly(localUri, 'unknown_size_audio_copy_cleanup');
-      throw new Error('Copied chat audio file size is unknown.');
+  /** The prepared file is borrowed. Only the copied draft belongs to the attachment lifecycle. */
+  public async copyPreparedAudioToDraft(prepared: PreparedAudio, source: 'document_picker' | 'microphone'): Promise<ChatMediaAttachmentDraft> {
+    await this.cleanupFailedAudioCopies();
+    if (!isPreparedAudioUri(prepared.uri) || prepared.channels !== 1 || !Number.isSafeInteger(prepared.sampleRate) || prepared.sampleRate < 8_000
+      || prepared.sampleRate > 48_000 || !Number.isSafeInteger(prepared.sampleCount) || prepared.sampleCount < 1
+      || prepared.sampleCount > prepared.sampleRate * 30 || prepared.sizeBytes !== 44 + prepared.sampleCount * 2
+      || !/^[a-f0-9]{64}$/u.test(prepared.sourceSha256) || prepared.identity.length > 2048) {
+      throw new ChatMediaAttachmentUnsupportedTypeError('audio');
     }
-
-    if (copiedSize > MAX_CHAT_AUDIO_ATTACHMENT_BYTES) {
-      await this.deleteLocalUriQuietly(localUri, 'oversized_audio_copy_cleanup');
-      throw new ChatMediaAttachmentTooLargeError('audio');
+    const directory = await this.ensureBaseDirectory();
+    const draftId = createDraftId(this.now(), this.random());
+    const fileName = `${draftId}.wav`;
+    const localUri = `${directory}${fileName}`;
+    try {
+      await FileSystem.copyAsync({ from: prepared.uri, to: localUri });
+      const copied = await FileSystem.getInfoAsync(localUri);
+      if (!copied.exists || copied.isDirectory || copied.size !== prepared.sizeBytes) throw new Error('Copied audio file is invalid.');
+    } catch (error) {
+      await this.rollbackAudioCopy(localUri);
+      throw error;
     }
-
-    return {
-      id: draftId,
-      kind: 'audio',
-      pickerUri: sourceUri,
-      localUri,
-      pathCategory: CHAT_IMAGE_ATTACHMENT_PATH_CATEGORY,
-      fileName,
-      displayName: readNonEmptyString(asset.name) ?? fileName,
-      mimeType: copyFormat.mimeType,
-      sizeBytes: copiedSize,
-      source: 'document_picker',
-      createdAt: this.now(),
-      copyStatus: 'copied',
-      audio: {
-        format: copyFormat.format,
-      },
-    };
+    return { id: draftId, kind: 'audio', pickerUri: prepared.uri, localUri, pathCategory: CHAT_IMAGE_ATTACHMENT_PATH_CATEGORY,
+      fileName, displayName: fileName, mimeType: 'audio/wav', sizeBytes: prepared.sizeBytes, source,
+      createdAt: this.now(), copyStatus: 'copied', audio: { format: 'wav', durationMs: Math.ceil(prepared.durationMs),
+        sampleRate: prepared.sampleRate, channels: 1, sampleCount: prepared.sampleCount,
+        sourceSha256: prepared.sourceSha256, preparationIdentity: prepared.identity } };
   }
 
   public async discardDrafts(drafts: readonly AttachmentDraft[]): Promise<void> {
@@ -1107,6 +1201,10 @@ export class ChatAttachmentStorageService {
       return;
     }
 
+    if (draft.kind === 'video') {
+      await this.removeVideoCopy(localUri);
+      return;
+    }
     await FileSystem.deleteAsync(localUri, { idempotent: true });
   }
 
@@ -1115,6 +1213,17 @@ export class ChatAttachmentStorageService {
   }
 
   public async deleteAllAttachmentFilesForPrivateStorageReset(): Promise<void> {
+    this.videoResetDepth += 1;
+    try {
+      if (this.videoCopies.size) await Promise.allSettled([...this.videoCopies]);
+      await this.clearAttachmentDirectoryForReset();
+      this.failedVideoCopies.clear();
+    } finally {
+      this.videoResetDepth -= 1;
+    }
+  }
+
+  private async clearAttachmentDirectoryForReset(): Promise<void> {
     const directory = getChatAttachmentsDir();
     if (!directory) {
       return;

@@ -1,5 +1,6 @@
+import { runWithIdleModelDownloads } from './ModelDownloadManager';
 import * as FileSystem from 'expo-file-system/legacy';
-import { getQueuedDownloadFileNames } from '../store/downloadStore';
+import { getQueuedDownloadFileNames, useDownloadStore } from '../store/downloadStore';
 import { storage as appStorage } from '../store/storage';
 import { getAppCacheRootDir, getCacheDir, getModelsDir } from './FileSystemSetup';
 import { llmEngineService } from './LLMEngineService';
@@ -11,6 +12,7 @@ import {
   CHAT_HISTORY_PREFIX,
   SETTINGS_KEY,
   resetAllParametersForModel,
+  clearAuxiliaryBindingsForModel,
   resetSettings,
   storage as settingsStorage,
 } from './SettingsStore';
@@ -20,7 +22,11 @@ import {
   ESTIMATED_MODEL_RUNTIME_OVERHEAD_FACTOR,
 } from '../utils/contextWindow';
 import type { ProjectorArtifact } from '../types/multimodal';
+import { getCompanionBindingIdentity, getCompanionSourceIdentity, getManagedCompanionArtifacts } from '../utils/modelArtifacts';
+import { hasCompatibleProjectorRuntimeIdentity } from '../utils/projectorRuntimeState';
 import {
+  getModelStoredArtifactsSizeBytes,
+  hasTrackableCompanionFile,
   hasTrackableProjectorLocalFile,
   isStoredProjectorArtifact,
   normalizePositiveByteSize,
@@ -789,22 +795,6 @@ async function resolveStoredProjectorCandidates(
     : model;
 }
 
-function isStoredProjectorModelArtifact(artifact: Pick<ModelArtifactMetadata, 'installState'>): boolean {
-  return artifact.installState === 'installed';
-}
-
-function hasTrackableProjectorArtifactLocalFile(
-  artifact: Pick<ModelArtifactMetadata, 'installState' | 'localPath'>,
-): boolean {
-  return typeof artifact.localPath === 'string'
-    && (
-      artifact.installState === 'installed'
-      || artifact.installState === 'downloading'
-      || artifact.installState === 'verifying'
-      || artifact.installState === 'failed'
-    );
-}
-
 async function resolveStoredCompanionArtifacts(
   model: ModelMetadata,
   statLimiter: DirectoryStatLimiter,
@@ -820,9 +810,8 @@ async function resolveStoredCompanionArtifacts(
       return;
     }
 
-    const shouldStatLocalFile = hasTrackableProjectorArtifactLocalFile(artifact)
-      && isValidLocalFileName(artifact.localPath);
-    const shouldUsePersistedSizeFallback = isStoredProjectorModelArtifact(artifact);
+    const shouldStatLocalFile = hasTrackableCompanionFile(artifact);
+    const shouldUsePersistedSizeFallback = artifact.installState === 'installed';
     if (!shouldUsePersistedSizeFallback && !shouldStatLocalFile) {
       return;
     }
@@ -876,12 +865,59 @@ async function resolveStoredArtifactSizes(
     : model;
 }
 
+/** Track file lifecycle changes without rescanning storage on every progress event. */
+export function subscribeStorageFileChanges(listener: () => void): () => void {
+  const unsubscribeModels = registry.subscribeModels(listener);
+  const unsubscribeQueue = useDownloadStore.subscribe(
+    state => JSON.stringify(state.queue.map(item => [item.id, item.lifecycleStatus])),
+    listener,
+  );
+  return () => {
+    unsubscribeModels();
+    unsubscribeQueue();
+  };
+}
+
+/**
+ * A paused transfer can own the only path to a partial companion file.
+ * Borrow just that path and its state for the stat pass. Never install a queue
+ * entry or replace a completed file based on a pending transfer.
+ */
+function withPendingStorageFiles(model: ModelMetadata, queued?: ModelMetadata): ModelMetadata {
+  if (!queued || (queued.localPath && model.localPath && queued.localPath !== model.localPath)) return model;
+  const identity = getCompanionBindingIdentity(model);
+  if (getCompanionBindingIdentity(queued) !== identity) return model;
+
+  const pendingProjectors = getAllModelProjectorCandidates(queued).filter(candidate =>
+    !isStoredProjectorArtifact(candidate) && hasTrackableProjectorLocalFile(candidate)
+    && isValidLocalFileName(candidate.localPath));
+  const next = pendingProjectors.length ? mapModelProjectorCandidates(model, projector => {
+    if (isStoredProjectorArtifact(projector)) return projector;
+    const pending = pendingProjectors.find(item => hasCompatibleProjectorRuntimeIdentity(item, projector));
+    return pending ? { ...projector, localPath: pending.localPath, lifecycleStatus: pending.lifecycleStatus } : projector;
+  }) : model;
+
+  const pendingArtifacts = getManagedCompanionArtifacts(queued).filter(item =>
+    item.installState !== 'installed' && hasTrackableCompanionFile(item)
+    && (!item.boundToModelIdentity || item.boundToModelIdentity === identity));
+  if (!pendingArtifacts.length || !model.artifacts?.length) return next;
+  const artifacts = model.artifacts.map(artifact => {
+    if (artifact.installState === 'installed'
+      || (artifact.boundToModelIdentity && artifact.boundToModelIdentity !== identity)) return artifact;
+    const pending = pendingArtifacts.find(item => item.id === artifact.id && item.kind === artifact.kind
+      && getCompanionSourceIdentity(item) === getCompanionSourceIdentity(artifact));
+    return pending ? { ...artifact, localPath: pending.localPath, installState: pending.installState } : artifact;
+  });
+  return { ...next, artifacts };
+}
+
 async function getDownloadedModelsWithResolvedSizes(): Promise<ModelMetadata[]> {
   const downloadedModels = getDownloadedModels();
+  const queue = new Map(useDownloadStore.getState().queue.map(item => [item.id, item]));
   const statLimiter = createDirectoryStatLimiter(DIRECTORY_SIZE_MAX_CONCURRENT_STATS);
   const localSizeByPath = new Map<string, Promise<number | null>>();
   return Promise.all(downloadedModels.map((model) => (
-    resolveStoredArtifactSizes(model, statLimiter, localSizeByPath)
+    resolveStoredArtifactSizes(withPendingStorageFiles(model, queue.get(model.id)), statLimiter, localSizeByPath)
   )));
 }
 
@@ -1040,63 +1076,9 @@ async function getActiveModelEstimateBytes(downloadedModels: ModelMetadata[]) {
 }
 
 function getDownloadedModelsStoredBytes(downloadedModels: ModelMetadata[]): number {
-  const countedProjectorKeys = new Set<string>();
-  return downloadedModels.reduce((sum, model) => {
-    const modelSizeBytes = normalizePositiveByteSize(model.size) ?? 0;
-    const candidateProjectorSizeBytes = getAllModelProjectorCandidates(model).reduce((projectorSum, projector) => {
-      const hasCountablePartialLocalFile = !isStoredProjectorArtifact(projector)
-        && hasTrackableProjectorLocalFile(projector)
-        && isValidLocalFileName(projector.localPath);
-      if (!isStoredProjectorArtifact(projector) && !hasCountablePartialLocalFile) {
-        return projectorSum;
-      }
-
-      const projectorSize = normalizePositiveByteSize(projector.size);
-      if (projectorSize === null) {
-        return projectorSum;
-      }
-
-      const projectorKey = projector.localPath && isValidLocalFileName(projector.localPath)
-        ? `path:${projector.localPath}`
-        : `id:${projector.id}`;
-      if (countedProjectorKeys.has(projectorKey)) {
-        return projectorSum;
-      }
-
-      countedProjectorKeys.add(projectorKey);
-      return projectorSum + projectorSize;
-    }, 0);
-
-    const artifactProjectorSizeBytes = (model.artifacts ?? []).reduce((projectorSum, artifact) => {
-      if (artifact.kind === 'main_model') {
-        return projectorSum;
-      }
-
-      const hasCountablePartialLocalFile = !isStoredProjectorModelArtifact(artifact)
-        && hasTrackableProjectorArtifactLocalFile(artifact)
-        && isValidLocalFileName(artifact.localPath);
-      if (!isStoredProjectorModelArtifact(artifact) && !hasCountablePartialLocalFile) {
-        return projectorSum;
-      }
-
-      const projectorSize = normalizePositiveByteSize(artifact.sizeBytes);
-      if (projectorSize === null) {
-        return projectorSum;
-      }
-
-      const projectorKey = artifact.localPath && isValidLocalFileName(artifact.localPath)
-        ? `path:${artifact.localPath}`
-        : `id:${artifact.id}`;
-      if (countedProjectorKeys.has(projectorKey)) {
-        return projectorSum;
-      }
-
-      countedProjectorKeys.add(projectorKey);
-      return projectorSum + projectorSize;
-    }, 0);
-
-    return sum + modelSizeBytes + candidateProjectorSizeBytes + artifactProjectorSizeBytes;
-  }, 0);
+  const countedFiles = new Set<string>();
+  return downloadedModels.reduce((sum, model) =>
+    sum + getModelStoredArtifactsSizeBytes(model, { countedFiles, partialsMeasured: true }), 0);
 }
 
 export async function getAppStorageMetrics(options: AppStorageMetricsOptions = {}): Promise<AppStorageMetrics> {
@@ -1131,17 +1113,21 @@ export async function getAppStorageMetrics(options: AppStorageMetricsOptions = {
 }
 
 export async function offloadModel(modelId: string, options?: OffloadModelOptions) {
-  const preserveSettings = options?.preserveSettings !== false;
+  return runWithIdleModelDownloads(async () => {
+    const preserveSettings = options?.preserveSettings !== false;
 
-  if (llmEngineService.getState().activeModelId === modelId) {
-    await llmEngineService.unload();
-  }
+    if (llmEngineService.getState().activeModelId === modelId) {
+      await llmEngineService.unload();
+    }
 
-  await registry.removeModel(modelId);
+    const paths = registry.getModelResourcePathsForRemoval(modelId);
+    await llmEngineService.runWithIdleModelResources(() => registry.removeModel(modelId, paths), paths);
+    clearAuxiliaryBindingsForModel(modelId);
 
-  if (!preserveSettings) {
-    resetAllParametersForModel(modelId);
-  }
+    if (!preserveSettings) {
+      resetAllParametersForModel(modelId);
+    }
+  });
 }
 
 export async function clearActiveCache() {
@@ -1234,43 +1220,45 @@ export async function clearActiveCache() {
 }
 
 export async function cleanupQuarantinedModelFiles() {
-  invalidateDirectorySizeMeasurements();
-  const getCurrentQueuedModelFileNames = () => getQueuedDownloadFileNames();
-  await registry.validateRegistry(getCurrentQueuedModelFileNames());
+  return runWithIdleModelDownloads(() => llmEngineService.runWithIdleModelResources(async () => {
+    invalidateDirectorySizeMeasurements();
+    const getCurrentQueuedModelFileNames = () => getQueuedDownloadFileNames();
+    await registry.validateRegistry(getCurrentQueuedModelFileNames());
 
-  const fileNames = registry.getQuarantinedModelFileNames();
-  let deletedCount = 0;
-  let failedQuarantinedDeletes = 0;
-  let firstError: unknown = null;
+    const fileNames = registry.getQuarantinedModelFileNames();
+    let deletedCount = 0;
+    let failedQuarantinedDeletes = 0;
+    let firstError: unknown = null;
 
-  for (const fileName of fileNames) {
-    try {
-      deletedCount += await registry.deleteQuarantinedModelFiles(
-        [fileName],
-        getCurrentQueuedModelFileNames,
-      );
-    } catch (error) {
-      failedQuarantinedDeletes += 1;
-      firstError ??= error;
+    for (const fileName of fileNames) {
+      try {
+        deletedCount += await registry.deleteQuarantinedModelFiles(
+          [fileName],
+          getCurrentQueuedModelFileNames,
+        );
+      } catch (error) {
+        failedQuarantinedDeletes += 1;
+        firstError ??= error;
+      }
     }
-  }
 
-  if (failedQuarantinedDeletes > 0) {
-    console.warn('[StorageManagerService] Failed to delete quarantined model files', {
-      pathCategory: 'model_storage',
-      scope: 'quarantined_model_cleanup',
-      failedCount: failedQuarantinedDeletes,
-      ...getPrivacySafeErrorLogDetails(firstError),
-    });
-  }
+    if (failedQuarantinedDeletes > 0) {
+      console.warn('[StorageManagerService] Failed to delete quarantined model files', {
+        pathCategory: 'model_storage',
+        scope: 'quarantined_model_cleanup',
+        failedCount: failedQuarantinedDeletes,
+        ...getPrivacySafeErrorLogDetails(firstError),
+      });
+    }
 
-  invalidateDirectorySizeMeasurements();
+    invalidateDirectorySizeMeasurements();
 
-  if (firstError) {
-    throw firstError;
-  }
+    if (firstError) {
+      throw firstError;
+    }
 
-  return deletedCount;
+    return deletedCount;
+  }));
 }
 
 export async function resetAppSettings() {

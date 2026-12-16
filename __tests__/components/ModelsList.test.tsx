@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render } from '@testing-library/react-native';
-import { View } from 'react-native';
+import { Keyboard, View } from 'react-native';
 import { ModelsList } from '../../src/components/models/ModelsList';
 import { useModelsCatalogData } from '../../src/hooks/useModelsCatalogData';
 import { useModelsStore } from '../../src/store/modelsStore';
@@ -10,6 +10,7 @@ import { buildProjectorArtifactId } from '../../src/utils/modelProjectors';
 import { registry } from '../../src/services/LocalStorageRegistry';
 
 let mockLastFlashListProps: any = null;
+const mockReestimateSelection = jest.fn((model: ModelMetadata) => model);
 let mockNativeScrollOffset = 0;
 let mockListHeaderHeight = 0;
 const mockScrollToOffset = jest.fn();
@@ -20,6 +21,7 @@ let mockLastProjectorChoiceSheetProps: any = null;
 let mockLastModelsFilterProps: any = null;
 let mockDownloadQueue: ModelMetadata[] = [];
 let mockOpenModelDetails = jest.fn();
+let mockOpenModelPage = jest.fn();
 let mockUseModelActionsInput: any = null;
 let mockHandleDownload = jest.fn();
 let mockRegistryModel: ModelMetadata | undefined;
@@ -59,7 +61,7 @@ function hasAncestorWithTestId(node: any, testID: string): boolean {
 }
 
 jest.mock('@shopify/flash-list', () => {
-  const mockReact = require('react');
+  const mockReact = jest.requireActual('react');
   return { FlashList: mockReact.forwardRef(function MockFlashList(props: any, ref: any) {
       mockLastFlashListProps = props;
       mockReact.useImperativeHandle(ref, () => ({
@@ -117,29 +119,29 @@ jest.mock('../../src/components/models/ModelsFilter', () => ({
 
 jest.mock('@/components/ui/box', () => ({
   Box: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
 }));
 
 jest.mock('@/components/ui/button', () => ({
   Button: ({ children, onPress, ...props }: any) => {
-    const mockReact = require('react');
-    const { Pressable } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { Pressable } = jest.requireActual('react-native');
     return mockReact.createElement(Pressable, { ...props, onPress }, children);
   },
   ButtonText: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { Text } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { Text } = jest.requireActual('react-native');
     return mockReact.createElement(Text, props, children);
   },
 }));
 
 jest.mock('@/components/ui/ErrorReportSheet', () => ({
   ErrorReportSheet: () => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-error-report-sheet' });
   },
 }));
@@ -154,16 +156,16 @@ jest.mock('@/components/ui/ModelCard', () => ({
 jest.mock('@/components/ui/ModelWarmupBanner', () => ({
   MODEL_WARMUP_BANNER_RESERVED_HEIGHT: 0,
   ModelWarmupBanner: () => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-warmup-banner' });
   },
 }));
 
 jest.mock('@/components/ui/ModelParametersSheet', () => ({
   ModelParametersSheet: () => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-parameters-sheet' });
   },
 }));
@@ -171,8 +173,8 @@ jest.mock('@/components/ui/ModelParametersSheet', () => ({
 jest.mock('@/components/ui/ModelVariantPickerSheet', () => ({
   ModelVariantPickerSheet: (props: any) => {
     mockLastVariantPickerProps = props;
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-variant-picker-sheet' });
   },
 }));
@@ -180,32 +182,34 @@ jest.mock('@/components/ui/ModelVariantPickerSheet', () => ({
 jest.mock('@/components/ui/ProjectorChoiceSheet', () => ({
   ProjectorChoiceSheet: (props: any) => {
     mockLastProjectorChoiceSheetProps = props;
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, { testID: 'models-projector-choice-sheet' });
   },
 }));
 
+const mockScrollUnderControls = jest.fn(() => false);
 jest.mock('@/components/ui/ScreenShell', () => ({
+  useScrollUnderCatalogControls: () => mockScrollUnderControls(),
   useAndroidLiquidGlassSceneRefresh: () => mockRequestGlassSceneRefresh,
   ScreenAndroidContentBlurTarget: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
   ScreenBanner: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
   ScreenCard: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
   ScreenStack: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { View } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
     return mockReact.createElement(View, props, children);
   },
 }));
@@ -216,8 +220,8 @@ jest.mock('@/components/ui/spinner', () => ({
 
 jest.mock('@/components/ui/text', () => ({
   Text: ({ children, ...props }: any) => {
-    const mockReact = require('react');
-    const { Text } = require('react-native');
+    const mockReact = jest.requireActual('react');
+    const { Text } = jest.requireActual('react-native');
     return mockReact.createElement(Text, props, children);
   },
 }));
@@ -230,8 +234,10 @@ jest.mock('@/hooks/useErrorReportSheetController', () => ({
 }));
 
 jest.mock('@/hooks/useTabBarContentInset', () => ({
-  useFloatingScrollInsets: () => ({
-    paddingBottom: 0,
+  useTabListInsets: () => ({
+    tabBarInset: 100,
+    paddingBottom: mockScrollUnderControls() ? 100 : 0,
+    marginBottom: mockScrollUnderControls() ? 0 : 100,
     paddingTop: 0,
   }),
 }));
@@ -278,7 +284,7 @@ jest.mock('@/hooks/useModelActions', () => ({
     handleUnload: jest.fn(),
     openChat: jest.fn(),
     openModelDetails: mockOpenModelDetails,
-    openModelPage: jest.fn(),
+    openModelPage: mockOpenModelPage,
     openTokenSettings: jest.fn(),
     };
   },
@@ -286,6 +292,12 @@ jest.mock('@/hooks/useModelActions', () => ({
 
 jest.mock('@/hooks/useModelsCatalogData', () => ({
   useModelsCatalogData: jest.fn(),
+}));
+
+jest.mock('@/services/ModelCatalogService', () => ({
+  modelCatalogService: {
+    reestimateSelection: (model: ModelMetadata) => mockReestimateSelection(model),
+  },
 }));
 
 jest.mock('@/services/LocalStorageRegistry', () => ({
@@ -455,6 +467,7 @@ describe('ModelsList', () => {
     mockLastModelsFilterProps = null;
     mockDownloadQueue = [];
     mockOpenModelDetails = jest.fn();
+    mockOpenModelPage = jest.fn();
     mockUseModelActionsInput = null;
     mockHandleDownload = jest.fn();
     mockRegistryModel = undefined;
@@ -464,6 +477,118 @@ describe('ModelsList', () => {
       mockRegistryModel = model;
     });
     setModelsStoreState();
+  });
+
+  it.each(['all', 'downloaded'] as const)('keeps only chat models on the %s tab', activeTab => {
+    const local = { lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'model.gguf' };
+    const chat = createModel({ ...local, id: 'org/chat' });
+    const resource = createModel({ ...local, id: 'org/Qwen3-Embedding', tags: ['feature-extraction'] });
+    const voice = createModel({ ...local, id: 'org/OuteTTS-1.0' });
+    const recognition = createModel({ ...local, id: 'org/voice', pipelineTag: 'automatic-speech-recognition' });
+    const adapter = createModel({ ...local, id: 'org/adapter', resolvedFileName: 'model-LoRA-r2-F16.gguf' });
+    const models = [chat, resource, voice, recognition, adapter];
+    (registry.getModels as jest.Mock).mockReturnValue(models);
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()), hasMore: false, models,
+    } as any);
+    render(<ModelsList activeTab={activeTab} searchQuery="" />);
+    expect(mockLastFlashListProps.data.map((model: ModelMetadata) => model.id)).toEqual(['org/chat']);
+  });
+
+  it.each([false, true])('summarizes the active memory and token filters and can clear them (token %s)', hasTokenConfigured => {
+    setModelsStoreState(defaultFilters, 'guided');
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()), hasMore: false, hasTokenConfigured, models: [createModel()],
+    } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="" />);
+    const key = hasTokenConfigured ? 'models.guidedDiscoveryWithToken' : 'models.guidedDiscoveryWithoutToken';
+    expect(screen.getByText(key)).toBeTruthy();
+    const { showFullCatalog } = (useModelsStore as unknown as jest.Mock).mock.results[0].value;
+    fireEvent.press(screen.getByTestId('models-clear-guided-filters'));
+    expect(showFullCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers one filter reset and keeps looking in place when guided results do not fit', async () => {
+    setModelsStoreState(defaultFilters, 'guided');
+    const more = jest.fn();
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData('https://huggingface.co/api/models?cursor=page-2', more),
+      models: [
+        createModel({ variants: undefined, memoryFitDecision: 'likely_oom', fitsInRam: false }),
+        createModel({ id: 'org/NeuTTS' }),
+      ],
+    } as any);
+    const view = render(<ModelsList activeTab="all" searchQuery="" onOpenFeatureSettings={jest.fn()} />);
+    expect(view.getByTestId('models-clear-guided-filters')).toBeTruthy();
+    expect(view.queryByText('models.clearFilters')).toBeNull();
+    expect(view.queryByText('models.chatCatalogHint')).toBeNull();
+    expect(view.getByText('models.noMatchesOnLoadedPages')).toBeTruthy();
+    expect(view.getByTestId('models-load-more')).toHaveTextContent('models.findMore');
+    expect(more).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.press(view.getByTestId('models-load-more')); });
+    expect(more).toHaveBeenCalledTimes(1);
+    expect(more).toHaveBeenCalledWith('manual');
+  });
+
+  it('offers the relevant settings on an empty search without showing a helper as a chat option', () => {
+    const open = jest.fn();
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()), hasMore: false,
+      models: [createModel({ id: 'org/Qwen3-Embedding' })],
+    } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="embedding" onOpenFeatureSettings={open} />);
+    expect(mockLastFlashListProps.data).toEqual([]);
+    expect(screen.getByText('models.chatCatalogHint')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
+    expect(screen.queryByTestId('models-settings-speech')).toBeNull();
+    fireEvent.press(screen.getByTestId('models-settings-document-search'));
+    expect(open).toHaveBeenCalledWith('/document-search');
+  });
+
+  it('distinguishes installed feature files from an empty library or an unmatched local query', () => {
+    const local = { lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'e5.gguf' };
+    (registry.getModels as jest.Mock).mockReturnValue([
+      createModel({ ...local, id: 'org/multilingual-e5-small', name: 'Multilingual E5 Small' }),
+      createModel({ ...local, id: 'org/OuteTTS-1.0', name: 'OuteTTS', localPath: 'voice.gguf' }),
+    ]);
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()), models: [], hasMore: false,
+    } as any);
+    const open = jest.fn();
+    const list = (query: string) => (
+      <ModelsList activeTab="downloaded" searchQuery={query} onOpenFeatureSettings={open} />
+    );
+    const screen = render(list(''));
+    expect(screen.queryByText('models.emptyDownloadedTitle')).toBeNull();
+    expect(screen.getByTestId('models-settings-speech')).toBeTruthy();
+    expect(screen.getByTestId('models-settings-document-search')).toBeTruthy();
+
+    screen.rerender(list(' E5 '));
+    expect(screen.getByText('models.chatCatalogHint')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
+    expect(screen.queryByTestId('models-settings-speech')).toBeNull();
+    fireEvent.press(screen.getByTestId('models-settings-document-search'));
+    expect(open).toHaveBeenCalledWith('/document-search');
+
+    screen.rerender(list('missing'));
+    expect(screen.queryByText('models.chatCatalogHint')).toBeNull();
+    expect(screen.getByText('No models found')).toBeTruthy();
+  });
+
+  it('reads a buffered page when the only visible results are speech models and filters are off', async () => {
+    setModelsStoreState({ fitsInRamOnly: false, noTokenRequiredOnly: false, sizeRanges: [] });
+    const more = jest.fn();
+    const open = jest.fn();
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData('catalog-buffer:0:1', more), models: [createModel({ id: 'org/NeuTTS' })],
+    } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="tts" onOpenFeatureSettings={open} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(more).toHaveBeenCalledTimes(1);
+    expect(more).toHaveBeenCalledWith('manual');
+    expect(screen.queryByText('models.noMatchesOnLoadedPages')).toBeNull();
+    fireEvent.press(screen.getByTestId('models-settings-speech'));
+    expect(open).toHaveBeenCalledWith('/speech');
   });
 
   it('refreshes Glass when a populated catalog becomes an empty search result', () => {
@@ -524,6 +649,60 @@ describe('ModelsList', () => {
     screen.rerender(<ModelsList activeTab="downloaded" searchQuery="" />);
     expect(screen.getByText('models.emptyFiltered')).toBeTruthy();
     expect(screen.queryByText('models.emptyDownloadedHint')).toBeNull();
+  });
+
+  it('searches downloaded and queued models by name or ID and restores the list on clear', () => {
+    const local = createModel({ id: 'org/a', name: 'Small Phi', lifecycleStatus: LifecycleStatus.DOWNLOADED });
+    const queued = createModel({ id: 'another/qwen', name: 'Large', lifecycleStatus: LifecycleStatus.QUEUED });
+    mockDownloadQueue = [queued];
+    (registry.getModels as jest.Mock).mockReturnValue([local]);
+    const catalog = createCatalogData(null, jest.fn());
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, hasMore: false } as any);
+
+    const screen = render(<ModelsList activeTab="downloaded" searchQuery=" PHI " />);
+    expect(mockLastFlashListProps.data).toMatchObject([{ id: local.id }]);
+    screen.rerender(<ModelsList activeTab="downloaded" searchQuery="Another/Q" />);
+    expect(mockLastFlashListProps.data).toMatchObject([{ id: queued.id }]);
+    screen.rerender(<ModelsList activeTab="downloaded" searchQuery="none" />);
+    expect(screen.getByText('models.emptySearchHint')).toBeTruthy();
+    screen.rerender(<ModelsList activeTab="downloaded" searchQuery="" />);
+    expect(mockLastFlashListProps.data).toHaveLength(2);
+    expect(screen.queryByText('models.emptySearchHint')).toBeNull();
+    expect(catalog.handleLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('offers a refresh instead of a false empty result when the first page failed', () => {
+    const catalog = createCatalogData(null, jest.fn());
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, hasMore: false, warningMessage: 'Offline' } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="" />);
+    expect(screen.getByText('Offline')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
+    expect(screen.queryByText('models.clearFilters')).toBeNull();
+    fireEvent.press(screen.getByText('common.retry'));
+    expect(catalog.handlePullToRefresh).toHaveBeenCalledTimes(1);
+    expect(catalog.handleLoadMore).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a filtered page with more results available from an exhausted search', () => {
+    const catalog = createCatalogData('https://huggingface.co/api/models?cursor=page-2', jest.fn());
+    const models = [createModel({ variants: undefined, memoryFitDecision: 'likely_oom', fitsInRam: false })];
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, models } as any);
+    const screen = render(<ModelsList activeTab="all" searchQuery="model" />);
+    expect(screen.getByText('models.noMatchesOnLoadedPages')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
+    expect(screen.getByTestId('models-load-more')).toBeTruthy();
+    expect(catalog.handleLoadMore).not.toHaveBeenCalled();
+
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, models, isFetchingMore: true } as any);
+    screen.rerender(<ModelsList activeTab="all" searchQuery="model" />);
+    expect(screen.queryByText('models.noMatchesOnLoadedPages')).toBeNull();
+    expect(screen.queryByText('models.clearFilters')).toBeNull();
+
+    mockUseModelsCatalogData.mockReturnValue({ ...catalog, models, nextCursor: null, hasMore: false } as any);
+    screen.rerender(<ModelsList activeTab="all" searchQuery="model" />);
+    expect(screen.getByText('No models found')).toBeTruthy();
+    expect(screen.getByText('models.clearFilters')).toBeTruthy();
+    expect(screen.queryByTestId('models-load-more')).toBeNull();
   });
 
   it('refreshes Glass for locally filtered empty results without refreshing every metadata update', () => {
@@ -905,6 +1084,68 @@ describe('ModelsList', () => {
     expect(mockModelCardPropsLog).toEqual([]);
   });
 
+  it.each([
+    ['standalone', undefined, 152],
+    ['routed', 136, 136],
+  ] as const)('reserves only additional trigger height when the %s catalog wraps', (_, offset, base) => {
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()),
+      models: [createModel()],
+    } as any);
+    const screen = render(
+      <ModelsList
+        activeTab="all"
+        searchQuery=""
+        catalogContentTopOffset={offset}
+        renderContentContainer={offset == null ? undefined : (content, controls) => <>{controls}{content}</>}
+      />,
+    );
+
+    for (const [height, expected] of [[36, base], [52, base + 16], [0, base + 16], [36, base], [32, base]]) {
+      act(() => {
+        mockLastModelsFilterProps.onTriggerRowLayout({ nativeEvent: { layout: { height } } });
+      });
+      const viewport = screen.getByTestId('models-list-viewport');
+      expect(viewport.props.style.marginBottom).toBe(100);
+      expect(mockLastFlashListProps.contentContainerStyle.paddingBottom).toBe(24);
+      expect(viewport.props.className).toContain('overflow-hidden');
+      expect(viewport.props.style.marginTop).toBe(expected - 4);
+      expect(mockLastFlashListProps.contentContainerStyle.paddingTop).toBe(4);
+      expect(mockLastFlashListProps.progressViewOffset).toBe(4);
+    }
+  });
+
+  it.each([false, true])('bounds panels by the visible list on resize (live glass %s)', (live) => {
+    mockUseModelsCatalogData.mockReturnValue({ ...createCatalogData(null, jest.fn()), models: [createModel()] } as any);
+    mockScrollUnderControls.mockReturnValue(live);
+    try {
+      const screen = render(<ModelsList activeTab="all" searchQuery="" />);
+      // Opaque lists already exclude the header and navigation bar via margins.
+      for (const space of [340, 74, 0, 215]) {
+        const height = live ? space + 152 + 100 : space + 4;
+        fireEvent(screen.getByTestId('models-list-viewport'), 'layout', { nativeEvent: { layout: { height } } });
+        expect(mockLastModelsFilterProps.availableHeight).toBe(space);
+      }
+    } finally {
+      mockScrollUnderControls.mockReturnValue(false);
+    }
+  });
+
+  it('retains a real scrolling backdrop for the controls when live effects are available', () => {
+    mockUseModelsCatalogData.mockReturnValue({ ...createCatalogData(null, jest.fn()), models: [createModel()] } as any);
+    mockScrollUnderControls.mockReturnValue(true);
+    try {
+      const screen = render(<ModelsList activeTab="all" searchQuery="" />);
+      expect(screen.getByTestId('models-list-viewport').props.style.marginTop).toBe(0);
+      expect(screen.getByTestId('models-list-viewport').props.style.marginBottom).toBe(0);
+      expect(mockLastFlashListProps.contentContainerStyle.paddingBottom).toBe(124);
+      expect(mockLastFlashListProps.contentContainerStyle.paddingTop).toBe(152);
+      expect(mockLastFlashListProps.progressViewOffset).toBe(152);
+    } finally {
+      mockScrollUnderControls.mockReturnValue(false);
+    }
+  });
+
   it('keeps Android glass overlays outside the provided full-screen blur target', async () => {
     const handleLoadMore = jest.fn();
     const androidBlurTargetRef = React.createRef<any>();
@@ -936,9 +1177,10 @@ describe('ModelsList', () => {
       .toBe('min-h-9');
     expect(mockLastFlashListProps.contentContainerStyle).toMatchObject({
       flexGrow: 1,
-      paddingTop: 152,
+      paddingTop: 4,
     });
-    expect(mockLastFlashListProps.progressViewOffset).toBe(152);
+    expect(getByTestId('models-list-viewport').props.style.marginTop).toBe(148);
+    expect(mockLastFlashListProps.progressViewOffset).toBe(4);
     [
       'models-warmup-banner',
       'models-parameters-sheet',
@@ -990,6 +1232,9 @@ describe('ModelsList', () => {
   });
 
   it('opens projector choice from the list download flow and resumes download after selection', async () => {
+    mockReestimateSelection.mockImplementationOnce(model => ({
+      ...model, fitsInRam: false, memoryFitDecision: 'likely_oom',
+    }));
     const handleLoadMore = jest.fn();
     const firstProjector = createProjectorCandidate('projector-a', 'mmproj-a.gguf');
     const secondProjector = createProjectorCandidate('projector-b', 'mmproj-b.gguf');
@@ -1014,16 +1259,32 @@ describe('ModelsList', () => {
 
     expect(mockLastProjectorChoiceSheetProps).toEqual(expect.objectContaining({
       visible: true,
+      downloadRequested: true,
       model,
     }));
 
+    const firstSheet = mockLastProjectorChoiceSheetProps;
     act(() => {
-      mockLastProjectorChoiceSheetProps.onSelectProjector(secondProjector.id);
+      firstSheet.onClose();
+      mockUseModelActionsInput.openProjectorChoice(model);
+      firstSheet.onSelectProjector(firstProjector.id);
     });
+    expect(mockHandleDownload).not.toHaveBeenCalled();
+    const choose = mockLastProjectorChoiceSheetProps.onSelectProjector;
+    act(() => {
+      choose(secondProjector.id);
+      choose(firstProjector.id);
+    });
+    expect(mockHandleDownload).toHaveBeenCalledTimes(1);
+    expect(mockReestimateSelection).toHaveBeenCalledWith(expect.objectContaining({
+      selectedProjectorId: secondProjectorId, fitsInRam: null, memoryFitDecision: undefined,
+    }));
 
     expect(mockHandleDownload).toHaveBeenCalledWith(expect.objectContaining({
       id: model.id,
       selectedProjectorId: secondProjectorId,
+      fitsInRam: false,
+      memoryFitDecision: 'likely_oom',
       projectorCandidates: [
         expect.objectContaining({ id: firstProjectorId }),
         expect.objectContaining({
@@ -1036,7 +1297,39 @@ describe('ModelsList', () => {
     expect(mockLastProjectorChoiceSheetProps.visible).toBe(false);
   });
 
+  it('keeps the fresh size for a known projector and local file state when resuming from the catalog', () => {
+    const small = createProjectorCandidate('small', 'mmproj-small.gguf');
+    const large = { ...createProjectorCandidate('large', 'mmproj-large.gguf'), size: 9_000_000_000 };
+    const model = createModel({ chatModalities: ['text', 'vision'], projectorCandidates: [small, large] });
+    mockRegistryModel = {
+      ...model,
+      lifecycleStatus: LifecycleStatus.DOWNLOADED,
+      localPath: 'models/model.Q4_K_M.gguf',
+      projectorCandidates: [small, { ...large, size: null }],
+    };
+    mockUseModelsCatalogData.mockReturnValue({ ...createCatalogData(null, jest.fn()), models: [model] } as any);
+    render(<ModelsList activeTab="all" searchQuery="vision" />);
+    act(() => { mockUseModelActionsInput.openProjectorChoice(model); });
+    const selectedProjectorId = getCanonicalProjectorId(large);
+    act(() => { mockLastProjectorChoiceSheetProps.onSelectProjector(selectedProjectorId); });
+
+    const expected = expect.objectContaining({
+      selectedProjectorId,
+      localPath: mockRegistryModel.localPath,
+      projectorCandidates: expect.arrayContaining([
+        expect.objectContaining({ id: selectedProjectorId, size: large.size }),
+      ]),
+    });
+    expect(mockReestimateSelection).toHaveBeenCalledWith(expected);
+    expect(mockRegistryUpdateModel).toHaveBeenCalledTimes(1);
+    expect(mockRegistryUpdateModel).toHaveBeenCalledWith(expected);
+    expect(mockHandleDownload).toHaveBeenCalledWith(expected);
+  });
+
   it('uses the selected projector from the sheet when the registry has stale projector metadata', async () => {
+    mockReestimateSelection.mockImplementationOnce(model => ({
+      ...model, fitsInRam: false, memoryFitDecision: 'likely_oom',
+    }));
     const handleLoadMore = jest.fn();
     const firstProjector = createProjectorCandidate('projector-a', 'mmproj-a.gguf');
     const secondProjector = createProjectorCandidate('projector-b', 'mmproj-b.gguf');
@@ -1070,6 +1363,8 @@ describe('ModelsList', () => {
       lifecycleStatus: LifecycleStatus.DOWNLOADED,
       localPath: 'models/model.Q4_K_M.gguf',
       selectedProjectorId: secondProjectorId,
+      fitsInRam: false,
+      memoryFitDecision: 'likely_oom',
       projectorCandidates: [
         expect.objectContaining({ id: firstProjectorId }),
         expect.objectContaining({ id: secondProjectorId, matchStatus: 'user_selected' }),
@@ -1078,6 +1373,7 @@ describe('ModelsList', () => {
     expect(mockHandleDownload).toHaveBeenCalledWith(expect.objectContaining({
       lifecycleStatus: LifecycleStatus.DOWNLOADED,
       selectedProjectorId: secondProjectorId,
+      memoryFitDecision: 'likely_oom',
     }));
   });
 
@@ -1095,7 +1391,7 @@ describe('ModelsList', () => {
     const secondProjectorId = getCanonicalProjectorId(secondProjector);
     const activeVariant = {
       ...createModel().variants![0],
-      chatModalities: ['text', 'audio'] as Array<'text' | 'audio'>,
+      chatModalities: ['text', 'audio'] as ('text' | 'audio')[],
       projectorCandidates: [firstProjector, secondProjector],
     };
     const model = createModel({
@@ -1227,15 +1523,71 @@ describe('ModelsList', () => {
       requiresTreeProbe: true,
       sizeResolutionState: 'resolving',
     });
-    const catalog = createCatalogData(null, jest.fn());
+    const catalog = createCatalogData('https://huggingface.co/api/models?cursor=page-2', jest.fn());
     mockUseModelsCatalogData.mockReturnValue({ ...catalog, models: [summary] } as any);
     const screen = render(<ModelsList activeTab="all" searchQuery="phi" />);
     expect(mockLastFlashListProps.data).toHaveLength(0);
+    expect(screen.getByText('models.checkingCompatibility')).toBeTruthy();
+    expect(screen.queryByText('No models found')).toBeNull();
+    expect(screen.queryByText('models.noMatchesOnLoadedPages')).toBeNull();
+    expect(screen.queryByText('models.clearFilters')).toBeNull();
+    expect(catalog.handleLoadMore).not.toHaveBeenCalled();
 
     mockUseModelsCatalogData.mockReturnValue({ ...catalog, models: [createModel()] } as any);
     screen.rerender(<ModelsList activeTab="all" searchQuery="phi" />);
     expect(mockLastFlashListProps.data).toHaveLength(1);
+    expect(screen.queryByText('models.checkingCompatibility')).toBeNull();
     expect(mockModelCardPropsLog.at(-1)?.model.id).toBe(summary.id);
+  });
+
+  it('opens a file picker on the first handled tap after search without starting a download', () => {
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()),
+      models: [createModel()],
+    } as any);
+    const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
+    try {
+      render(<ModelsList activeTab="all" searchQuery="phi" />);
+      expect(mockLastFlashListProps.keyboardShouldPersistTaps).toBe('handled');
+      const open = mockModelCardPropsLog.at(-1).onOpenVariantSelector;
+      act(() => open('missing/model'));
+      expect(dismiss).not.toHaveBeenCalled();
+      expect(mockLastVariantPickerProps.visible).toBe(false);
+
+      act(() => open('org/model'));
+      expect(dismiss).toHaveBeenCalledTimes(1);
+      expect(mockLastVariantPickerProps.visible).toBe(true);
+      expect(mockLastVariantPickerProps.model.id).toBe('org/model');
+      expect(mockHandleDownload).not.toHaveBeenCalled();
+    } finally {
+      dismiss.mockRestore();
+    }
+  });
+
+  it.each(['onDownload', 'onOpenModelPage'])('keeps a search dismissal from invoking %s', action => {
+    mockUseModelsCatalogData.mockReturnValue({
+      ...createCatalogData(null, jest.fn()),
+      models: [createModel()],
+    } as any);
+    const visible = jest.spyOn(Keyboard, 'isVisible').mockReturnValue(true);
+    const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
+    try {
+      render(<ModelsList activeTab="all" searchQuery="phi" />);
+      const card = mockModelCardPropsLog.at(-1);
+      const handler = action === 'onDownload' ? mockHandleDownload : mockOpenModelPage;
+      const arg = action === 'onDownload' ? card.model : card.model.id;
+      act(() => { card[action](arg); });
+      expect(handler).not.toHaveBeenCalled();
+      expect(dismiss).toHaveBeenCalledTimes(1);
+
+      visible.mockReturnValue(false);
+      act(() => { card[action](arg); });
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(handler).toHaveBeenCalledWith(arg);
+    } finally {
+      visible.mockRestore();
+      dismiss.mockRestore();
+    }
   });
 
   it('hides a selected variant that no longer satisfies RAM filters', async () => {
@@ -1448,7 +1800,7 @@ describe('ModelsList', () => {
       models: [createModel({ lifecycleStatus: LifecycleStatus.PAUSED })],
     } as any);
 
-    render(<ModelsList activeTab="downloaded" searchQuery="phi" />);
+    render(<ModelsList activeTab="downloaded" searchQuery="model" />);
 
     expect(mockLastFlashListProps.data).toHaveLength(1);
     expect(mockLastVariantPickerProps.visible).toBe(false);

@@ -2,6 +2,17 @@
 
 Pocket AI supports long-running model downloads and on-device generation while the app is backgrounded. The implementation is intentionally conservative because Android and iOS have strict background-execution rules.
 
+Experimental [local speech](local-tts.md) has foreground-only synthesis/playback ownership. Backgrounding invalidates its request, waits for native drain and clears its temporary player/clip. It does not use the inference foreground service or resume speech when the app returns to the foreground. The Expo audio configuration disables background playback and recording.
+
+Explicit audio recording also stays foreground-only. Backgrounding stops and finalizes an active
+capture into an interrupted draft for explicit review; it cannot resume automatically. Cancelled
+permission or preparation work cannot start capture later. Recorder, sample preview and speech
+playback share one session and await confirmed native disposal before handoff. The C15 physical
+Android API 34 recorder run passed background interruption/no-resume within its seven lifecycle
+cases. TTS/reference acceptance remains unverified. The separate bounded C15 privacy audit
+inspected 1,687 application records / 256,959 bytes with zero candidates; it covers only its
+captured window and does not turn recorder cleanup into general privacy proof.
+
 ## Android
 
 ### Foreground service
@@ -13,6 +24,14 @@ On Android, Pocket AI relies on a foreground service (via `react-native-backgrou
 - backend benchmark/autotune runs that temporarily reuse the inference background task
 
 The service shows a persistent notification while work is active.
+
+[Android foreground actions](../src/services/ForegroundActions.android.ts) use the native
+`RNBackgroundActions` service in version 4.1.0. Each start has its own identifier.
+The service promotes the notification before running its headless JavaScript task.
+The app waits for the matching task before it reports success or stops a cancelled
+start. If promotion goes unconfirmed for 15 seconds after dispatch, the app stops
+the attempt and reports a degraded start. A late callback finishes only its own task.
+This matters when a model download ends just before its decoder starts.
 
 ### Notification permission (Android 13+)
 

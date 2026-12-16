@@ -20,6 +20,7 @@ import {
   ModelProjectorStatus,
 } from '@/components/ui/ModelLifecycleControls';
 import { MaterialSymbols } from '@/components/ui/MaterialSymbols';
+import { useKeyboardViewportMode } from '@/components/ui/ModalKeyboardBoundary';
 import { ErrorReportSheet } from '@/components/ui/ErrorReportSheet';
 import { ModelVariantPickerSheet } from '@/components/ui/ModelVariantPickerSheet';
 import { ProjectorChoiceSheet } from '@/components/ui/ProjectorChoiceSheet';
@@ -32,14 +33,15 @@ import { Text } from '@/components/ui/text';
 import { ValueSelectorRow } from '@/components/ui/ValueSelectorRow';
 import { useModelDetailsController } from '@/hooks/useModelDetailsController';
 import { EngineStatus, LifecycleStatus, ModelAccessState } from '@/types/models';
-import {
-  getModelAudioCapabilityBadgePresentation,
-  getModelVisionCapabilityBadgePresentation,
-} from '@/utils/modelCapabilities';
+import { getModelCapabilityBadges } from '@/utils/modelCapabilities';
 import { getVariantMemoryBadgePresentation } from '@/utils/modelMemoryBadgePresentation';
+import { isChatCatalogModel } from '@/utils/modelDiscovery';
+import { getModelDisplayTitle } from '@/utils/modelLabel';
 import {
   formatModelFileSize,
+  formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
+  getModelDisplayFileSizeBytes,
   getModelDisplayProjectorCandidates,
   getModelDisplaySelectedProjectorId,
 } from '@/utils/modelSize';
@@ -53,11 +55,28 @@ import {
   resolveEffectiveSpeculativeDecoding,
 } from '@/utils/modelSpeculativeDecoding';
 import { selectModelProjectorLifecycleState } from '@/store/modelsStore';
+import { ModelResourcesSection } from '@/components/model-details/ModelResourcesSection';
+
+// Android scrolls the focused field to the very edge of the visible viewport.
+// Leave room for its outline when the keyboard is docked, including in split screen.
+function ModelDetailsScroll({ children }: { children: React.ReactNode }) {
+  const mode = useKeyboardViewportMode();
+  return (
+    <ScrollView
+      testID="model-details-scroll"
+      className="flex-1"
+      keyboardShouldPersistTaps="handled"
+      style={{ marginBottom: mode === 'normal' ? 0 : 8 }}
+    >
+      {children}
+    </ScrollView>
+  );
+}
 
 export function ModelDetailsScreen() {
   const router = useRouter();
-  const { t } = useTranslation();
-  const params = useLocalSearchParams<{ modelId?: string; variantId?: string }>();
+  const { t, i18n } = useTranslation();
+  const params = useLocalSearchParams<{ modelId?: string; variantId?: string; catalog?: string }>();
   const modelId = typeof params.modelId === 'string' ? params.modelId : '';
   const variantId = typeof params.variantId === 'string' ? params.variantId : undefined;
   const {
@@ -85,9 +104,10 @@ export function ModelDetailsScreen() {
     openModelParameters,
     openProjectorChoice,
     projectorChoiceModel,
+    projectorDownloadRequested,
     closeProjectorChoice,
     reportEngineError,
-  } = useModelDetailsController(modelId, variantId);
+  } = useModelDetailsController(modelId, variantId, params.catalog === 'chat');
   const modelDescription = useMemo(
     () => formatModelDetailsDescription(displayModel?.description),
     [displayModel?.description],
@@ -127,6 +147,7 @@ export function ModelDetailsScreen() {
     className: 'max-w-full',
   })) ?? [];
   const activeVariant = displayModel ? getActiveModelVariant(displayModel) : undefined;
+  const canChat = Boolean(displayModel && isChatCatalogModel(displayModel));
   const detailsProjectorCandidates = displayModel
     ? getModelDisplayProjectorCandidates(displayModel)
     : undefined;
@@ -144,14 +165,15 @@ export function ModelDetailsScreen() {
         selectedProjectorId: detailsSelectedProjectorId,
       }
     : null;
-  const detailsMemoryBadge = displayModel
+  const detailsMemoryBadge = displayModel && canChat
     ? getVariantMemoryBadgePresentation(displayModel, activeVariant, { useModelFallback: true })
     : null;
   const detailsMemoryDecision = activeVariant?.ramFit ?? displayModel?.memoryFitDecision;
+  const fileSize = displayModel ? getModelDisplayFileSizeBytes(displayModel, activeVariant) : null;
   const detailsDisplaySize = displayModel
     ? getModelDisplayArtifactSizeBytes(
       displayModel,
-      activeVariant?.size ?? displayModel.size,
+      fileSize,
       detailsProjectorCandidates,
       detailsSelectedProjectorId,
     )
@@ -161,19 +183,24 @@ export function ModelDetailsScreen() {
     || (detailsMemoryDecision === 'unknown' && detailsDisplaySize !== null)
   );
   const detailsQuantizationLabel = activeVariant?.quantizationLabel ?? displayModel?.gguf?.sizeLabel?.trim();
-  const variantSelectorValue = useMemo(() => {
-    if (!detailsQuantizationLabel) {
-      return null;
-    }
-
-    return `${detailsQuantizationLabel} - ${formatModelFileSize(detailsDisplaySize, t('models.sizeUnknown'))}`;
-  }, [detailsDisplaySize, detailsQuantizationLabel, t]);
+  const { fileLabel, combinedLabel } = formatModelSizeBreakdown(
+    fileSize,
+    detailsDisplaySize,
+    t('models.sizeUnknown'),
+    i18n?.language,
+  );
+  const variantSelectorValue = detailsQuantizationLabel
+    ? `${detailsQuantizationLabel} - ${fileLabel}`
+    : null;
   const shouldShowStandaloneDetailsMemoryBadge = !variantSelectorValue && shouldShowDetailsMemoryBadge;
-  const detailsVisionBadge = detailsPresentationModel ? getModelVisionCapabilityBadgePresentation(detailsPresentationModel) : null;
-  const detailsAudioBadge = detailsPresentationModel ? getModelAudioCapabilityBadgePresentation(detailsPresentationModel) : null;
-  const detailsProjectorLifecycle = detailsPresentationModel ? selectModelProjectorLifecycleState(detailsPresentationModel) : null;
+  const capabilityBadges = detailsPresentationModel
+    ? getModelCapabilityBadges(detailsPresentationModel, canChat, activeVariant?.fileName)
+    : [];
+  const detailsProjectorLifecycle = detailsPresentationModel && canChat
+    ? selectModelProjectorLifecycleState(detailsPresentationModel)
+    : null;
   const shouldShowProjectorStatus = detailsProjectorLifecycle !== null && detailsProjectorLifecycle.status !== 'text_only';
-  const speculativeDecoding = displayModel
+  const speculativeDecoding = displayModel && canChat
     ? resolveEffectiveSpeculativeDecoding(displayModel)
     : undefined;
   const speculativeDraftArtifact = displayModel
@@ -183,11 +210,12 @@ export function ModelDetailsScreen() {
     || speculativeDraftArtifact?.installState === 'downloading'
     || speculativeDraftArtifact?.installState === 'verifying';
   const isSpeculativeDraftReady = speculativeDraftArtifact?.installState === 'installed';
+  const isActive = displayModel?.lifecycleStatus === LifecycleStatus.ACTIVE;
+  const installed = isActive || displayModel?.lifecycleStatus === LifecycleStatus.DOWNLOADED;
   const canDownloadSpeculativeDraft = speculativeDecoding?.mode === 'draft_model'
     && !isSpeculativeDraftReady
     && !isSpeculativeDraftBusy
-    && (displayModel?.lifecycleStatus === LifecycleStatus.DOWNLOADED
-      || displayModel?.lifecycleStatus === LifecycleStatus.ACTIVE);
+    && installed;
   const shouldShowDownloadProgress = Boolean(displayModel && (
     isModelDownloading(displayModel)
     || displayModel.lifecycleStatus === LifecycleStatus.PAUSED
@@ -209,7 +237,7 @@ export function ModelDetailsScreen() {
   }, [canOpenVariantPicker, displayModel, handleSelectVariant, modelId, router]);
 
   return (
-    <ScreenRoot>
+    <ScreenRoot avoidKeyboard>
       <ScreenAndroidContentBlurTarget
         blurTargetRef={warmupContentBlurTargetRef}
         style={{ flex: 1 }}
@@ -217,7 +245,7 @@ export function ModelDetailsScreen() {
       >
         <HeaderBar
           title={t('models.detailTitle')}
-          subtitle={displayModel?.id ?? modelId}
+          subtitle={displayModel ? undefined : modelId}
           onBack={handleBack}
           backAccessibilityLabel={t('chat.headerBackAccessibilityLabel')}
         />
@@ -229,7 +257,7 @@ export function ModelDetailsScreen() {
                 {t('common.errors.modelLoadFailed')}
               </Text>
               <Text colorRole="danger" selectable className="mt-1 text-sm  ">
-                {engineState.lastError}
+                {engineState.auxiliaryRestoreError ? t('resources.errors.restore_failed') : engineState.lastError}
               </Text>
               <Box className="mt-3 flex-row gap-2">
                 <Button action="secondary" size="sm" onPress={dismissEngineError} className="flex-1">
@@ -243,7 +271,7 @@ export function ModelDetailsScreen() {
           </ScreenContent>
         ) : null}
 
-        <ScrollView className="flex-1">
+        <ModelDetailsScroll>
           <ScreenContent
             testID="model-details-content"
             className="flex-1"
@@ -278,24 +306,28 @@ export function ModelDetailsScreen() {
                 <ModelDetailsHeroCard
                   badges={(
                     <>
-                      <ScreenBadge tone={accessBadge.tone} size="micro" iconName={accessBadge.iconName}>
-                        {accessBadge.label}
-                      </ScreenBadge>
-                      {displayModel.lifecycleStatus === LifecycleStatus.ACTIVE ? (
+                      {installed ? (
                         <ScreenBadge tone="success" size="micro">
-                          {t('common.active')}
+                          {t(isActive ? 'common.active' : 'models.statusDownloaded')}
                         </ScreenBadge>
-                      ) : null}
-                      {detailsVisionBadge ? (
-                        <ScreenBadge tone={detailsVisionBadge.tone} size="micro" iconName={detailsVisionBadge.iconName}>
-                          {t(detailsVisionBadge.labelKey)}
+                      ) : (
+                        <ScreenBadge tone={accessBadge.tone} size="micro" iconName={accessBadge.iconName}>
+                          {accessBadge.label}
                         </ScreenBadge>
-                      ) : null}
-                      {detailsAudioBadge ? (
-                        <ScreenBadge tone={detailsAudioBadge.tone} size="micro" iconName={detailsAudioBadge.iconName}>
-                          {t(detailsAudioBadge.labelKey)}
+                      )}
+                      {capabilityBadges.map(badge => (
+                        <ScreenBadge
+                          key={badge.labelKey}
+                          tone={badge.tone}
+                          size="micro"
+                          className="max-w-full"
+                          textClassName="min-w-0 shrink"
+                          iconName={badge.iconName}
+                          accessibilityLabel={t(badge.accessibilityKey)}
+                        >
+                          {t(badge.labelKey)}
                         </ScreenBadge>
-                      ) : null}
+                      ))}
                       {shouldShowStandaloneDetailsMemoryBadge && detailsMemoryBadge ? (
                         <ScreenBadge tone={detailsMemoryBadge.tone} size="micro" iconName={detailsMemoryBadge.iconName}>
                           {t(detailsMemoryBadge.labelKey)}
@@ -303,7 +335,7 @@ export function ModelDetailsScreen() {
                       ) : null}
                     </>
                   )}
-                  title={displayModel.name}
+                  title={getModelDisplayTitle(displayModel)}
                   modelId={displayModel.id}
                   actions={(
                     <ModelLifecycleActionRow
@@ -334,6 +366,7 @@ export function ModelDetailsScreen() {
                   variantSelector={variantSelectorValue ? (
                     <ValueSelectorRow
                       value={variantSelectorValue}
+                      supportingText={combinedLabel ? t('models.sizeWithCompanions', { size: combinedLabel }) : undefined}
                       badges={detailsMemoryBadge ? (
                         <ScreenBadge
                           tone={detailsMemoryBadge.tone}
@@ -355,12 +388,14 @@ export function ModelDetailsScreen() {
                       testID={`model-details-variant-selector-${displayModel.id}`}
                     />
                   ) : undefined}
-                  openOnHuggingFaceButton={!(
-                    displayModel.lifecycleStatus === LifecycleStatus.AVAILABLE
-                    && displayModel.accessState === ModelAccessState.ACCESS_DENIED
-                  ) ? (openOnHuggingFaceButton ?? undefined) : undefined}
+                  openOnHuggingFaceButton={
+                    (displayModel.lifecycleStatus === LifecycleStatus.AVAILABLE && displayModel.accessState === ModelAccessState.ACCESS_DENIED)
+                    || (displayModel.lifecycleStatus === LifecycleStatus.DOWNLOADED && !canChat)
+                      ? undefined : (openOnHuggingFaceButton ?? undefined)
+                  }
                 />
 
+                {!canChat ? <ModelResourcesSection model={displayModel} /> : null}
                 <Box className="flex-row flex-wrap gap-2.5">
                   {heroMetrics.map((item) => (
                     <DetailValueCard
@@ -373,12 +408,14 @@ export function ModelDetailsScreen() {
                   ))}
                 </Box>
 
+                {canChat ? <ModelResourcesSection model={displayModel} /> : null}
+
                 <SectionCard
                   title={t('models.descriptionLabel')}
                   iconName="description"
                   tone="info"
                 >
-                  <Text colorRole="secondary" className="text-sm leading-6  ">
+                  <Text colorRole="secondary" selectable className="text-sm leading-6">
                     {modelDescription ?? t('models.descriptionUnavailable')}
                   </Text>
                 </SectionCard>
@@ -429,6 +466,7 @@ export function ModelDetailsScreen() {
                           {speculativeDraftArtifact.remoteFileName} · {formatModelFileSize(
                             speculativeDraftArtifact.sizeBytes,
                             t('models.sizeUnknown'),
+                            i18n?.language,
                           )}
                         </Text>
                       ) : null}
@@ -469,7 +507,7 @@ export function ModelDetailsScreen() {
             ) : null}
             </ScreenStack>
           </ScreenContent>
-        </ScrollView>
+        </ModelDetailsScroll>
       </ScreenAndroidContentBlurTarget>
 
       <ModelWarmupBanner androidContentBlurTargetRef={warmupContentBlurTargetRef} engineState={engineState} />
@@ -487,6 +525,7 @@ export function ModelDetailsScreen() {
       <ProjectorChoiceSheet
         visible={isProjectorChoiceVisible}
         model={projectorChoiceModel ?? displayModel}
+        downloadRequested={projectorDownloadRequested}
         androidContentBlurTargetRef={warmupContentBlurTargetRef}
         onSelectProjector={handleSelectProjector}
         onClose={closeProjectorChoice}

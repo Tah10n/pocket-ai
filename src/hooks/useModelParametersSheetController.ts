@@ -1,3 +1,5 @@
+import { useChatStore } from '@/store/chatStore';
+import { getThreadActiveModelId } from '@/types/chat';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import DeviceInfo from 'react-native-device-info';
@@ -5,10 +7,11 @@ import { useTranslation } from 'react-i18next';
 import { llmEngineService, type LoadModelOptions } from '@/services/LLMEngineService';
 import { backgroundTaskService } from '@/services/BackgroundTaskService';
 import { notificationService } from '@/services/NotificationService';
-import { toAppError } from '@/services/AppError';
+import { AppError, toAppError } from '@/services/AppError';
 import { inferenceAutotuneService, type AutotuneProgressSnapshot } from '@/services/InferenceAutotuneService';
 import { readAutotuneResult, type AutotuneResult } from '@/services/InferenceAutotuneStore';
 import { registry } from '@/services/LocalStorageRegistry';
+import { applyActiveModelLoadProfile, captureModelProfileSelection } from '@/services/ModelLoadProfileTransactionService';
 import { modelCatalogService } from '@/services/ModelCatalogService';
 import { useLLMEngine } from '@/hooks/useLLMEngine';
 import {
@@ -19,6 +22,7 @@ import {
   getSettings,
   resetGenerationParametersForModel,
   resetModelLoadParametersForModel,
+  sanitizeModelLoadParameters,
   subscribeSettings,
   updateGenerationParametersForModel,
   updateModelLoadParametersForModel,
@@ -29,7 +33,8 @@ import {
 import { EngineStatus, LifecycleStatus, type ModelMetadata, type ModelMetadataTrust } from '@/types/models';
 import { clampContextWindowTokens, resolveContextWindowCeiling } from '@/utils/contextWindow';
 import { resolveModelCapabilitySnapshot } from '@/utils/modelCapabilities';
-import { hasPersistedLoadProfileChanges } from '@/utils/modelLoadProfile';
+import { getExtendedLoadProfileIdentity, hasPersistedLoadProfileChanges } from '@/utils/modelLoadProfile';
+import { getInstalledThinkingCapability } from '@/utils/modelThinkingProbe';
 import { handleModelLoadMemoryPolicyError } from '@/utils/modelLoadMemoryPolicyPrompt';
 import {
   clampReasoningEffort,
@@ -37,6 +42,7 @@ import {
   resolveModelReasoningCapability,
 } from '@/utils/modelReasoningCapabilities';
 import { resolveKvCacheTypes } from '@/utils/kvCache';
+import { getOptionalAdvancedLoadProfileIdentity, getLoraAdapterMemoryBytes } from '@/utils/advancedLoadProfile';
 import { getShortModelLabel } from '@/utils/modelLabel';
 import {
   getConfiguredMtpDraftArtifact,
@@ -51,6 +57,7 @@ interface UseModelParametersSheetControllerOptions {
   canApplyReload?: boolean;
   modelLabelOverride?: string;
   paramsOverride?: GenerationParameters;
+  loraOverride?: ModelLoadParameters['loraAdapters'];
   defaultParamsOverride?: GenerationParameters;
   onChangeParams?: (modelId: string | null, partial: Partial<GenerationParameters>) => void;
   onResetParamField?: (modelId: string | null, field: keyof GenerationParameters) => void;
@@ -118,10 +125,6 @@ function resolveHeuristicModel(
           ...(model.gguf ?? {}),
         }
     : undefined;
-  const resolvedThinkingCapability = preferPersisted
-    ? persistedModel.thinkingCapability ?? model.thinkingCapability
-    : model.thinkingCapability ?? persistedModel.thinkingCapability;
-
   return {
     ...model,
     size: preferPersisted ? persistedModel.size ?? model.size : model.size ?? persistedModel.size,
@@ -129,7 +132,7 @@ function resolveHeuristicModel(
     sha256: preferPersisted ? persistedModel.sha256 ?? model.sha256 : model.sha256 ?? persistedModel.sha256,
     metadataTrust: resolvedMetadataTrust,
     gguf: resolvedGguf,
-    thinkingCapability: resolvedThinkingCapability,
+    thinkingCapability: getInstalledThinkingCapability(model, persistedModel),
     maxContextTokens: resolvedMaxContextTokens,
     hasVerifiedContextWindow: resolvedHasVerifiedContextWindow,
     capabilitySnapshot: preferPersisted
@@ -148,6 +151,7 @@ function resolveModelContextWindowCeiling({
   gpuLayers,
   kvCacheType,
   fallbackGpuLayers,
+  advancedProfile,
 }: {
   modelSizeBytes: number | null | undefined;
   modelMaxContextTokens: number | undefined;
@@ -158,12 +162,14 @@ function resolveModelContextWindowCeiling({
   gpuLayers: ModelLoadParameters['gpuLayers'];
   kvCacheType: ModelLoadParameters['kvCacheType'];
   fallbackGpuLayers: number;
+  advancedProfile: ModelLoadParameters;
 }): number {
   return resolveContextWindowCeiling({
     modelMaxContextTokens,
     totalMemoryBytes,
     input: {
       modelSizeBytes: modelSizeBytes ?? null,
+      loraSizeBytes: getLoraAdapterMemoryBytes(advancedProfile.loraAdapters),
       verifiedFileSizeBytes: modelMetadataTrust === 'verified_local'
         ? modelGgufMetadata?.totalBytes ?? modelSizeBytes ?? undefined
         : undefined,
@@ -173,6 +179,8 @@ function resolveModelContextWindowCeiling({
         gpuLayers: gpuLayers ?? fallbackGpuLayers,
         ...resolveKvCacheTypes({
           kvCacheType,
+          cacheTypeK: advancedProfile.cacheTypeK,
+          cacheTypeV: advancedProfile.cacheTypeV,
           requestedContextTokens: contextSize,
           totalMemoryBytes,
         }),
@@ -192,6 +200,7 @@ export function useModelParametersSheetController({
   canApplyReload = true,
   modelLabelOverride,
   paramsOverride,
+  loraOverride,
   defaultParamsOverride,
   onChangeParams,
   onResetParamField,
@@ -202,7 +211,7 @@ export function useModelParametersSheetController({
   const { state: engineState } = useLLMEngine();
   const [isOpen, setOpen] = useState(false);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
-  const [, setSettingsRevision] = useState(0);
+  const [settingsRevision, setSettingsRevision] = useState(0);
   const [recommendedGpuLayers, setRecommendedGpuLayers] = useState(0);
   const [gpuLayersCeiling, setGpuLayersCeiling] = useState(UNKNOWN_MODEL_GPU_LAYERS_CEILING);
   const [measuredContextWindowCeiling, setMeasuredContextWindowCeiling] = useState<number | null>(null);
@@ -258,14 +267,22 @@ export function useModelParametersSheetController({
   }, [activeModelId]);
 
   useEffect(() => {
-    if (!isOpen || paramsOverride !== undefined) {
+    // Chat generation overrides do not replace the persisted model load profile.
+    if (!isOpen) {
       return undefined;
     }
 
+    // Opening already reads the latest profile. Ignore the subscription's
+    // synchronous initial notification so it cannot restart metadata loading.
+    let initialNotification = true;
     return subscribeSettings(() => {
+      if (initialNotification) {
+        initialNotification = false;
+        return;
+      }
       setSettingsRevision((current) => current + 1);
     });
-  }, [isOpen, paramsOverride]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!didSaveLoadProfile) {
@@ -317,7 +334,13 @@ export function useModelParametersSheetController({
     () => normalizeReasoningPreference(defaultParams, reasoningCapability),
     [defaultParams, reasoningCapability],
   );
-  const currentLoadParams = getModelLoadParametersForModel(configurableModelId);
+  const resetLoadProfileRef = useRef(false);
+  const currentLoadParams = useMemo(() => {
+    // Reopen reads changes made while the settings subscription was inactive.
+    void isOpen;
+    void settingsRevision;
+    return { ...getModelLoadParametersForModel(configurableModelId), ...(loraOverride !== undefined ? { loraAdapters: loraOverride } : {}) };
+  }, [configurableModelId, settingsRevision, loraOverride, isOpen]);
   const defaultLoadParams = getModelLoadParametersForModel(null);
   const persistedMtp = persistedConfigurableModel
     ? resolveEffectiveSpeculativeDecoding(persistedConfigurableModel)
@@ -375,6 +398,7 @@ export function useModelParametersSheetController({
     gpuLayers: currentGpuLayers,
     kvCacheType: currentKvCacheType,
     fallbackGpuLayers: recommendedGpuLayers,
+    advancedProfile: currentLoadParams,
   }), [
     heuristicModelGgufMetadata,
     heuristicModelMaxContextTokens,
@@ -385,6 +409,7 @@ export function useModelParametersSheetController({
     currentKvCacheType,
     deviceTotalMemoryBytes,
     recommendedGpuLayers,
+    currentLoadParams,
   ]);
   const contextWindowCeiling = measuredContextWindowCeiling ?? baseContextWindowCeiling;
   const isNpuBackendKnownUnavailable = backendAvailability.npuBackendAvailable === false;
@@ -404,6 +429,7 @@ export function useModelParametersSheetController({
     return policy;
   }, [isNpuBackendKnownUnavailable]);
   const effectiveCurrentLoadParams = {
+    ...currentLoadParams,
     contextSize: clampContextWindowTokens(currentLoadParams.contextSize, contextWindowCeiling),
     gpuLayers: currentLoadParams.gpuLayers,
     kvCacheType: currentLoadParams.kvCacheType,
@@ -411,6 +437,7 @@ export function useModelParametersSheetController({
     backendPolicy: normalizeBackendPolicy(currentLoadParams.backendPolicy),
   };
   const effectiveDefaultLoadParams = {
+    ...defaultLoadParams,
     contextSize: clampContextWindowTokens(defaultLoadParams.contextSize, contextWindowCeiling),
     gpuLayers: defaultLoadParams.gpuLayers,
     kvCacheType: defaultLoadParams.kvCacheType,
@@ -451,6 +478,7 @@ export function useModelParametersSheetController({
       persistedMtpEnabled,
       persistedLoadParams: normalizedPersistedLoadParams,
     })
+    || getExtendedLoadProfileIdentity(draftLoadParams) !== getExtendedLoadProfileIdentity(currentLoadParams)
     || isApplyingModelProfile
   );
   const canRunAutotune = Boolean(configurableModelId)
@@ -570,6 +598,7 @@ export function useModelParametersSheetController({
           kvCacheType: currentKvCacheType,
           modelFileSizeBytes: autotuneModelFileSizeBytes,
           modelSha256: autotuneModelSha256,
+          allocationIdentity: getOptionalAdvancedLoadProfileIdentity(currentLoadParams),
         })
       : null);
     llmEngineService.ensurePersistedCapabilitySnapshot(refreshTargetModel);
@@ -628,6 +657,7 @@ export function useModelParametersSheetController({
         : Promise.resolve(refreshTargetModel),
     ])
       .then(([totalMemoryBytes, resolvedModel]) => {
+        if (isCancelled) return;
         const resolvedGpuLayersCeiling = llmEngineService.ensurePersistedCapabilitySnapshot(resolvedModel)?.gpuLayersCeiling
           ?? stableGpuLayersCeiling;
 
@@ -644,6 +674,7 @@ export function useModelParametersSheetController({
             gpuLayers: currentGpuLayers,
             kvCacheType: currentKvCacheType,
             fallbackGpuLayers: 0,
+            advancedProfile: currentLoadParams,
           }));
         }
 
@@ -663,6 +694,7 @@ export function useModelParametersSheetController({
                 gpuLayers: currentGpuLayers,
                 kvCacheType: currentKvCacheType,
                 fallbackGpuLayers: recommendation.recommendedGpuLayers,
+                advancedProfile: currentLoadParams,
               }));
             }
           })
@@ -689,6 +721,7 @@ export function useModelParametersSheetController({
     currentKvCacheType,
     isOpen,
     stableGpuLayersCeiling,
+    currentLoadParams,
   ]);
 
   useEffect(() => {
@@ -700,6 +733,7 @@ export function useModelParametersSheetController({
     const shouldInitializeDraft = loadDraftSeedRef.current !== seedKey;
 
     if (shouldInitializeDraft) {
+      resetLoadProfileRef.current = false;
       loadDraftSourceRef.current = {
         contextSize: 'current',
         gpuLayers: 'current',
@@ -752,7 +786,8 @@ export function useModelParametersSheetController({
       const clampedNextGpuLayers = clampGpuLayers(nextGpuLayers, gpuLayersCeiling);
 
       if (
-        current.contextSize === nextContextSize
+        !shouldInitializeDraft
+        && current.contextSize === nextContextSize
         && current.gpuLayers === clampedNextGpuLayers
         && current.kvCacheType === nextKvCacheType
         && current.backendPolicy === nextBackendPolicy
@@ -762,6 +797,7 @@ export function useModelParametersSheetController({
       }
 
       return {
+        ...(shouldInitializeDraft ? currentLoadParams : current),
         contextSize: nextContextSize,
         gpuLayers: clampedNextGpuLayers,
         kvCacheType: nextKvCacheType,
@@ -772,7 +808,7 @@ export function useModelParametersSheetController({
   }, [
     configurableModelId,
     contextWindowCeiling,
-    currentLoadParams.gpuLayers,
+    currentLoadParams,
     effectiveCurrentLoadParams.contextSize,
     effectiveCurrentLoadParams.kvCacheType,
     effectiveCurrentLoadParams.mtpEnabled,
@@ -793,6 +829,8 @@ export function useModelParametersSheetController({
 
     setDidSaveLoadProfile(false);
     setApplyingModelProfile(true);
+    const selectionIsCurrent = captureModelProfileSelection(configurableModelId);
+    const resetLoadProfile = resetLoadProfileRef.current;
 
     try {
       const nextContextSize = clampContextWindowTokens(
@@ -827,8 +865,11 @@ export function useModelParametersSheetController({
         && clampedNextGpuLayers === null
         && nextKvCacheType === DEFAULT_MODEL_LOAD_PARAMETERS.kvCacheType
         && (!mtpSupported || draftLoadParams.mtpEnabled === undefined)
-        && normalizedNextBackendPolicy === undefined;
+        && normalizedNextBackendPolicy === undefined
+        && JSON.stringify(sanitizeModelLoadParameters({ ...draftLoadParams, gpuLayers: clampedNextGpuLayers }))
+          === JSON.stringify(sanitizeModelLoadParameters(DEFAULT_MODEL_LOAD_PARAMETERS));
       const nextLoadParams: ModelLoadParameters = {
+        ...draftLoadParams,
         contextSize: nextContextSize,
         gpuLayers: clampedNextGpuLayers,
         kvCacheType: nextKvCacheType,
@@ -841,11 +882,28 @@ export function useModelParametersSheetController({
           return;
         }
 
+        if (!selectionIsCurrent()) {
+          throw new AppError('engine_busy', 'The load settings change was cancelled because the model selection changed.');
+        }
+
         didCommitLoadProfile = true;
-        if (isResetToDefaultProfile) {
+        if (isResetToDefaultProfile && (loraOverride === undefined || resetLoadProfile)) {
           resetModelLoadParametersForModel(configurableModelId);
         } else {
-          updateModelLoadParametersForModel(configurableModelId, nextLoadParams);
+          updateModelLoadParametersForModel(configurableModelId, {
+            ...nextLoadParams,
+            // A chat snapshot must not silently become the model default.
+            ...(loraOverride !== undefined && !resetLoadProfile
+              ? { loraAdapters: getModelLoadParametersForModel(configurableModelId).loraAdapters } : {}),
+          }, 'replace');
+        }
+        if (resetLoadProfile) {
+          const state = useChatStore.getState();
+          const thread = state.activeThreadId ? state.threads[state.activeThreadId] : undefined;
+          if (thread && getThreadActiveModelId(thread) === configurableModelId) {
+            state.updateThreadLoraSnapshot(thread.id, []);
+          }
+          resetLoadProfileRef.current = false;
         }
       };
 
@@ -857,10 +915,11 @@ export function useModelParametersSheetController({
       }
 
       if (isActiveModel) {
-        await llmEngineService.load(configurableModelId, {
+        await applyActiveModelLoadProfile(configurableModelId, {
           forceReload: true,
           loadParamsOverride: nextLoadParams,
-        });
+          loadParamsMode: 'replace',
+        }, selectionIsCurrent);
         commitLoadProfile();
 
         const effectiveLoadedContextSize = llmEngineService.getContextSize();
@@ -893,6 +952,7 @@ export function useModelParametersSheetController({
       const appError = toAppError(error);
 
       const nextLoadParams: ModelLoadParameters = {
+        ...draftLoadParams,
         contextSize: clampContextWindowTokens(
           draftLoadParams.contextSize,
           contextWindowCeiling,
@@ -926,28 +986,48 @@ export function useModelParametersSheetController({
         && nextLoadParams.gpuLayers === null
         && nextLoadParams.kvCacheType === DEFAULT_MODEL_LOAD_PARAMETERS.kvCacheType
         && nextLoadParams.mtpEnabled === undefined
-        && nextLoadParams.backendPolicy === undefined;
+        && nextLoadParams.backendPolicy === undefined
+        && JSON.stringify(sanitizeModelLoadParameters(nextLoadParams))
+          === JSON.stringify(sanitizeModelLoadParameters(DEFAULT_MODEL_LOAD_PARAMETERS));
       let didCommitLoadProfile = false;
       const commitLoadProfile = () => {
         if (didCommitLoadProfile) {
           return;
         }
 
+        if (!selectionIsCurrent()) {
+          throw new AppError('engine_busy', 'The load settings change was cancelled because the model selection changed.');
+        }
+
         didCommitLoadProfile = true;
-        if (shouldResetLoadProfile) {
+        if (shouldResetLoadProfile && (loraOverride === undefined || resetLoadProfile)) {
           resetModelLoadParametersForModel(configurableModelId);
         } else {
-          updateModelLoadParametersForModel(configurableModelId, nextLoadParams);
+          updateModelLoadParametersForModel(configurableModelId, {
+            ...nextLoadParams,
+            // A chat snapshot must not silently become the model default.
+            ...(loraOverride !== undefined && !resetLoadProfile
+              ? { loraAdapters: getModelLoadParametersForModel(configurableModelId).loraAdapters } : {}),
+          }, 'replace');
+        }
+        if (resetLoadProfile) {
+          const state = useChatStore.getState();
+          const thread = state.activeThreadId ? state.threads[state.activeThreadId] : undefined;
+          if (thread && getThreadActiveModelId(thread) === configurableModelId) {
+            state.updateThreadLoraSnapshot(thread.id, []);
+          }
+          resetLoadProfileRef.current = false;
         }
       };
       const baseLoadOptions: LoadModelOptions = {
         forceReload: true,
         loadParamsOverride: nextLoadParams,
+        loadParamsMode: 'replace',
       };
       const retryLoad = (loadOptions: LoadModelOptions) => {
         void (async () => {
           try {
-            await llmEngineService.load(configurableModelId, loadOptions);
+            await applyActiveModelLoadProfile(configurableModelId, loadOptions, selectionIsCurrent);
             commitLoadProfile();
             await Promise.resolve(onAfterActiveModelReload?.(configurableModelId));
           } catch (retryError) {
@@ -980,16 +1060,13 @@ export function useModelParametersSheetController({
     }
   }, [
     applyReloadErrorScope,
+    loraOverride,
     mtpSupported,
     configurableModelId,
     contextWindowCeiling,
     currentLoadParams.gpuLayers,
     currentLoadParams.kvCacheType,
-    draftLoadParams.backendPolicy,
-    draftLoadParams.contextSize,
-    draftLoadParams.gpuLayers,
-    draftLoadParams.kvCacheType,
-    draftLoadParams.mtpEnabled,
+    draftLoadParams,
     effectiveCurrentLoadParams.backendPolicy,
     effectiveDefaultLoadParams.gpuLayers,
     effectiveDefaultLoadParams.kvCacheType,
@@ -1283,6 +1360,7 @@ export function useModelParametersSheetController({
   ]);
 
   const handleResetAll = useCallback(() => {
+    resetLoadProfileRef.current = true;
     loadDraftSourceRef.current = {
       contextSize: 'default',
       gpuLayers: 'default',
@@ -1347,6 +1425,7 @@ export function useModelParametersSheetController({
       isApplyingReload: isApplyingModelProfile,
       showApplyReload,
       mtpSupported,
+      hasSpeculativeDraft: configuredMtp?.mode === 'draft_model',
       mtpArtifactReady,
       mtpEnabled: draftMtpEnabled ?? false,
       mtpHasPendingChange: mtpSupported && draftMtpEnabled !== persistedMtpEnabled,

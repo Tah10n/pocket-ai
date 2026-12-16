@@ -1,13 +1,15 @@
+import { AppError, getErrorMessage, resolveSavedAssistantErrorCode } from '../../services/AppError';
 import React, { useEffect, useRef, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { formatDisplayDecimal, getDisplayGenerationSpeed, getDraftAcceptancePercent } from '../../utils/displayNumbers';
 import * as Clipboard from 'expo-clipboard';
 import { Box } from '@/components/ui/box';
 import { Image } from '@/components/ui/image';
 import { Pressable } from '@/components/ui/pressable';
 import { Text } from '@/components/ui/text';
 import type { ChatAttachment } from '@/types/attachments';
-import type { ChatMessageState } from '@/types/chat';
+import type { ChatMessage, ChatMessageState } from '@/types/chat';
 import type { InferenceCompletionTelemetry } from '@/types/models';
 import type { ChatImageAttachment } from '@/types/multimodal';
 import { MaterialSymbols } from './MaterialSymbols';
@@ -15,6 +17,8 @@ import { ScreenBadge, ScreenIconButton, ScreenIconTile } from './ScreenShell';
 import { Surface } from '../../design-system/materials/Surface';
 import { useTheme } from '../../providers/ThemeProvider';
 import { StreamingCursor } from './StreamingCursor';
+import { ReplyActivity } from './ReplyActivity';
+import { StoppedReplyNotice } from './StoppedReplyNotice';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ThinkingPulse } from './ThinkingPulse';
 import { getAssistantPresentation } from '../../utils/chatPresentation';
@@ -28,6 +32,7 @@ const ERROR_CONTENT_MATERIAL = { role: 'content', variant: 'messageError' } as c
 
 export interface ChatMessageBubbleProps {
   id: string;
+  createdAt?: number;
   isUser: boolean;
   content: string;
   attachments?: (ChatImageAttachment | ChatAttachment)[];
@@ -35,10 +40,16 @@ export interface ChatMessageBubbleProps {
   errorMessage?: string;
   isStreaming?: boolean;
   messageState?: ChatMessageState;
+  isCurrentStop?: boolean;
   tokensPerSec?: number;
   inferenceMetrics?: InferenceCompletionTelemetry;
+  structuredOutput?: ChatMessage['structuredOutput'];
+  toolRun?: ChatMessage['toolRun'];
+  errorCode?: string;
   canDelete?: boolean;
   canRegenerate?: boolean;
+  canSpeak?: boolean;
+  onSpeak?: (messageId: string) => void;
   onDelete?: (messageId: string) => void;
   onRegenerate?: (messageId: string) => void;
   onLayout?: (event: LayoutChangeEvent) => void;
@@ -64,6 +75,7 @@ function areChatImageAttachmentPropsEqual(
       && attachment.localUri === nextAttachment.localUri
       && getAttachmentPreferredPreviewUri(attachment) === getAttachmentPreferredPreviewUri(nextAttachment)
       && attachment.fileName === nextAttachment.fileName
+      && ('kind' in attachment ? attachment.displayName : undefined) === ('kind' in nextAttachment ? nextAttachment.displayName : undefined)
     );
   });
 }
@@ -111,17 +123,12 @@ function getAttachmentIconName(attachment: ChatAttachment): React.ComponentProps
   }
 }
 
-function getAttachmentLabel(attachment: ChatAttachment): string {
+function getAttachmentLabelKey(attachment: ChatAttachment): string {
   switch (attachment.kind) {
-    case 'audio':
-      return 'Audio';
-    case 'document':
-      return 'Document';
-    case 'video':
-      return 'Video';
-    case 'image':
-    default:
-      return 'Image';
+    case 'audio': return 'chat.attachments.audioLabel';
+    case 'document': return 'chat.attachments.documentLabel';
+    case 'video': return 'chat.attachments.videoSilent';
+    default: return 'chat.attachments.imageLabel';
   }
 }
 
@@ -139,6 +146,7 @@ function areAttachmentPreviewUriMapsEqual(
 function areChatMessageBubblePropsEqual(prev: ChatMessageBubbleProps, next: ChatMessageBubbleProps) {
   return (
     prev.id === next.id
+    && prev.createdAt === next.createdAt
     && prev.isUser === next.isUser
     && prev.content === next.content
     && areChatImageAttachmentPropsEqual(prev.attachments, next.attachments)
@@ -146,10 +154,16 @@ function areChatMessageBubblePropsEqual(prev: ChatMessageBubbleProps, next: Chat
     && prev.errorMessage === next.errorMessage
     && prev.isStreaming === next.isStreaming
     && prev.messageState === next.messageState
+    && prev.isCurrentStop === next.isCurrentStop
     && prev.tokensPerSec === next.tokensPerSec
     && prev.inferenceMetrics === next.inferenceMetrics
+    && prev.structuredOutput === next.structuredOutput
+    && prev.toolRun === next.toolRun
+    && prev.errorCode === next.errorCode
     && prev.canDelete === next.canDelete
     && prev.canRegenerate === next.canRegenerate
+    && prev.canSpeak === next.canSpeak
+    && prev.onSpeak === next.onSpeak
     && prev.onDelete === next.onDelete
     && prev.onRegenerate === next.onRegenerate
     && prev.onLayout === next.onLayout
@@ -176,7 +190,8 @@ function IconActionButton({
       accessibilityLabel={label}
       iconName={iconName}
       iconSize="sm"
-      size="micro"
+      size="compact"
+      hitSlop={6}
       tone={isDestructive ? 'danger' : 'neutral'}
       className="border-0"
     />
@@ -185,6 +200,7 @@ function IconActionButton({
 
 const ChatMessageBubbleComponent = ({
   id,
+  createdAt,
   isUser,
   content,
   attachments,
@@ -192,53 +208,58 @@ const ChatMessageBubbleComponent = ({
   errorMessage,
   isStreaming,
   messageState,
+  isCurrentStop = false,
   tokensPerSec,
   inferenceMetrics,
+  structuredOutput,
+  toolRun,
+  errorCode,
   canDelete = false,
   canRegenerate = false,
+  canSpeak = false,
+  onSpeak,
   onDelete,
   onRegenerate,
   onLayout,
 }: ChatMessageBubbleProps) => {
   const [copied, setCopied] = useState(false);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
   const [isThoughtExpanded, setThoughtExpanded] = useState(false);
   const [attachmentPreviewUris, setAttachmentPreviewUris] = useState<Record<string, string | null>>({});
   const failedAttachmentPreviewUrisRef = useRef<Record<string, Set<string>>>({});
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const theme = useTheme();
+  const isJsonOutput = !isUser && (structuredOutput?.mode === 'json_object' || structuredOutput?.mode === 'json_schema');
+  const isConstrainedOutput = isJsonOutput || (!isUser && structuredOutput?.mode === 'gbnf');
   const hasExplicitThoughtContent = explicitThoughtContent !== undefined;
-  const assistantPresentation = isUser
+  const assistantPresentation = isUser || isConstrainedOutput
     ? null
     : hasExplicitThoughtContent
       ? null
       : getAssistantPresentation(content, {
           isStreaming: Boolean(isStreaming),
         });
-  const isAssistantStreaming = !isUser && Boolean(isStreaming);
   const reduceAndroidQaStreamingMotion = shouldReduceAndroidQaStreamingMotion();
   const assistantMessageState = messageState
     ?? (isStreaming ? 'streaming' : errorMessage ? 'error' : 'complete');
+  const isAssistantStreaming = !isUser && assistantMessageState === 'streaming' && Boolean(isStreaming);
   const thoughtContent = hasExplicitThoughtContent
     ? explicitThoughtContent ?? ''
     : assistantPresentation?.thoughtContent ?? '';
-  const hasThought = hasExplicitThoughtContent
-    ? thoughtContent.trim().length > 0
-    : Boolean(assistantPresentation?.hasThought);
-  const sanitizedExplicitAssistantContent = hasExplicitThoughtContent
-    ? getAssistantPresentation(content).finalContent
+  // An incomplete reasoning tag is not yet something the user can expand.
+  const hasThought = /\S/.test(thoughtContent);
+  const sanitizedExplicitAssistantContent = hasExplicitThoughtContent && !isConstrainedOutput
+    ? getAssistantPresentation(content, { isStreaming: isAssistantStreaming }).finalContent
     : content;
   const finalContent = hasExplicitThoughtContent
     ? sanitizedExplicitAssistantContent
     : assistantPresentation?.finalContent ?? content;
-  const shouldAnimateThought = isAssistantStreaming && hasThought;
-  const displayedTokensPerSecond = typeof inferenceMetrics?.predictedPerSecond === 'number'
-    && Number.isFinite(inferenceMetrics.predictedPerSecond)
-    ? inferenceMetrics.predictedPerSecond
-    : tokensPerSec;
-  const showPerformanceLabel =
-    !isUser &&
-    typeof displayedTokensPerSecond === 'number' &&
-    Number.isFinite(displayedTokensPerSecond);
+  const awaitingAnswer = isAssistantStreaming && !/\S/.test(finalContent);
+  const stopped = !isUser && assistantMessageState === 'stopped';
+  const stoppedBeforeOutput = stopped && !hasThought && !/\S/.test(finalContent);
+  const shouldAnimateThought = awaitingAnswer && hasThought && !errorMessage;
+  const displayedTokensPerSecond = getDisplayGenerationSpeed(inferenceMetrics, tokensPerSec);
+  const showPerformanceLabel = !isUser && !stoppedBeforeOutput && displayedTokensPerSecond !== undefined;
   const mtpTelemetryLabel = (() => {
     const mtp = inferenceMetrics?.mtp;
     if (!mtp) {
@@ -266,24 +287,22 @@ const ChatMessageBubbleComponent = ({
       return t('chat.inferenceMetrics.mtpFallback');
     }
 
-    if (!mtp.attempted) {
+    const acceptancePercent = getDraftAcceptancePercent(mtp);
+    if (acceptancePercent === undefined) {
       return t('chat.inferenceMetrics.mtpNotUsed');
     }
 
-    const acceptancePercent = typeof mtp.acceptanceRate === 'number'
-      ? Math.round(mtp.acceptanceRate * 100)
-      : 0;
     return t('chat.inferenceMetrics.mtpAccepted', {
       accepted: mtp.draftTokensAccepted,
       drafted: mtp.draftTokens,
       percent: acceptancePercent,
     });
   })();
-  const showInferenceTelemetry = !isUser && (
+  const showInferenceTelemetry = !isUser && !stoppedBeforeOutput && (
     mtpTelemetryLabel !== null
     || typeof inferenceMetrics?.timeToFirstTokenMs === 'number'
   );
-  const copyableContent = isUser
+  const copyableContent = isUser || isConstrainedOutput
     ? content
     : hasExplicitThoughtContent
       ? sanitizedExplicitAssistantContent
@@ -329,8 +348,16 @@ const ChatMessageBubbleComponent = ({
     ? t('chat.thinkingDescription')
     : t('chat.thoughtDescription');
   const assistantBodyContent = isUser ? content : finalContent;
-  const hasErrorMessage = !isUser && typeof errorMessage === 'string' && errorMessage.trim().length > 0;
-  const shouldShowStreamingPlaceholder = isAssistantStreaming && !shouldShowThoughtSection && !assistantBodyContent;
+  const savedError = resolveSavedAssistantErrorCode(errorCode, errorMessage);
+  const displayErrorMessage = savedError
+    ? getErrorMessage(new AppError(savedError), t)
+    : errorCode === 'structured_output_invalid' ? t('structuredOutput.validationFailed') : errorMessage;
+  const hasErrorMessage = !isUser && typeof displayErrorMessage === 'string' && displayErrorMessage.trim().length > 0;
+  const jsonStatus = isStreaming ? 'streaming'
+    : structuredOutput?.status === 'invalid' ? 'invalid'
+      : messageState === 'stopped' || messageState === 'error' || structuredOutput?.status === 'incomplete' ? 'incomplete'
+        : structuredOutput?.status === 'valid' ? 'valid' : 'unvalidated';
+  const shouldShowStreamingPlaceholder = awaitingAnswer && !shouldShowThoughtSection && !hasErrorMessage;
   // Thought containers keep a minimum width so the collapsible panel does not jitter while content streams in.
   const thoughtBubbleClassName = 'min-w-[220px] max-w-full px-3 py-2';
   const userAttachments = React.useMemo(
@@ -414,6 +441,26 @@ const ChatMessageBubbleComponent = ({
           className={`max-w-full min-w-0 flex-shrink ${bubbleAlignmentClassName} ${bubbleClassName}`}
           style={bubbleShapeStyle}
         >
+          {!isUser && toolRun && (toolRun.status !== 'completed' || toolRun.rounds.some(round => round.calls.length > 0)) ? (
+            <Box className="mb-2 gap-2">
+              <Pressable testID={`tool-run-toggle-${id}`} accessibilityRole="button"
+                accessibilityLabel={t('chat.tools.steps')} accessibilityState={{ expanded: toolsExpanded }}
+                className="min-h-11 justify-center" onPress={() => setToolsExpanded(!toolsExpanded)}>
+                <Text colorRole="primary" className="text-sm font-medium">{t('chat.tools.steps')} · {t(`chat.tools.status.${toolRun.status}`)}</Text>
+              </Pressable>
+              {toolsExpanded ? toolRun.rounds.map(round => {
+                return (
+                <Box key={round.index} className="gap-2">
+                  {round.calls.map(call => <Box key={call.id} testID={`tool-call-${call.id}`} className="rounded-lg border border-outline-200 p-2">
+                    <Text colorRole="primary" className="text-sm font-medium">{call.name} · {t(`chat.tools.status.${call.status}`)}</Text>
+                    <Text selectable colorRole="secondary" className="text-xs">{call.arguments}</Text>
+                    {call.result !== undefined ? <Text selectable colorRole="primary" className="mt-1 text-xs">{call.result}</Text> : null}
+                  </Box>)}
+                </Box>
+                );
+              }) : null}
+            </Box>
+          ) : null}
           {shouldShowThoughtSection ? (
             <Surface
               material={THOUGHT_CONTENT_MATERIAL}
@@ -464,7 +511,7 @@ const ChatMessageBubbleComponent = ({
                   style={{ borderColor: theme.colors.divider }}
                 >
                   {thoughtContent ? (
-                    isAssistantStreaming && (hasExplicitThoughtContent || assistantPresentation?.isThoughtStreaming) ? (
+                    shouldAnimateThought && (hasExplicitThoughtContent || assistantPresentation?.isThoughtStreaming) ? (
                       <Text colorRole="secondary" className="text-sm leading-6  ">
                         {thoughtContent}
                         <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} />
@@ -495,6 +542,8 @@ const ChatMessageBubbleComponent = ({
                       count: userAttachments.length,
                     };
                     if (!isImageMessageAttachment(attachment) && 'kind' in attachment) {
+                      const displayName = attachment.displayName ?? attachment.fileName;
+                      const label = t(getAttachmentLabelKey(attachment));
                       return (
                         <Box
                           key={attachment.id}
@@ -503,18 +552,20 @@ const ChatMessageBubbleComponent = ({
                           accessibilityRole="summary"
                           accessibilityLabel={t('chat.attachments.messageFileIndexedAccessibilityLabel', {
                             ...attachmentLabelOptions,
-                            kind: getAttachmentLabel(attachment),
-                            name: attachment.fileName,
+                            kind: label,
+                            name: displayName,
                           })}
-                          className="w-44 flex-row items-center gap-2 px-2.5 py-2"
+                          className={userAttachments.length === 1
+                            ? 'w-64 max-w-full flex-row items-center gap-2 px-2.5 py-2'
+                            : 'w-44 max-w-full flex-row items-center gap-2 px-2.5 py-2'}
                         >
                           <ScreenIconTile iconName={getAttachmentIconName(attachment)} tone="neutral" size="sm" iconSize="sm" className="h-8 w-8" />
                           <Box className="min-w-0 flex-1">
-                            <Text colorRole="onAccent" numberOfLines={1} className="text-xs font-semibold  ">
-                              {attachment.fileName}
+                            <Text colorRole="onAccent" numberOfLines={1} ellipsizeMode="middle" className="text-xs font-semibold">
+                              {displayName}
                             </Text>
-                            <Text colorRole="onAccent" numberOfLines={1} className="mt-0.5 text-xs leading-4  ">
-                              {getAttachmentLabel(attachment)}
+                            <Text colorRole="onAccent" numberOfLines={2} className="mt-0.5 text-xs leading-4">
+                              {label}
                             </Text>
                           </Box>
                         </Box>
@@ -559,8 +610,27 @@ const ChatMessageBubbleComponent = ({
               ) : null}
             </>
           ) : shouldShowStreamingPlaceholder ? (
-            <StreamingCursor compact reduceMotion={reduceAndroidQaStreamingMotion} />
-          ) : isStreaming && assistantBodyContent ? (
+            <ReplyActivity testID={`assistant-waiting-${id}`} label={t('chat.preparingReply')} startedAt={createdAt} />
+          ) : stoppedBeforeOutput ? null : isJsonOutput ? (
+            <Box className="gap-2" testID={`assistant-message-content-${id}`}>
+              <Text testID={`structured-output-status-${id}`} accessibilityRole="text"
+                colorRole={jsonStatus === 'invalid' ? 'danger' : jsonStatus === 'valid' ? 'success' : 'secondary'}
+                className="text-xs">
+                {t(`structuredOutput.${jsonStatus}`)}
+              </Text>
+              <Text testID={`structured-output-content-${id}`} selectable colorRole="primary" className="font-mono text-sm leading-5">
+                {content}
+              </Text>
+              {isAssistantStreaming ? <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} /> : null}
+            </Box>
+          ) : isConstrainedOutput ? (
+            <Box testID={`assistant-message-content-${id}`}>
+              <Text testID={`structured-output-content-${id}`} selectable colorRole="primary" className="font-mono text-sm leading-5">
+                {content}
+              </Text>
+              {isAssistantStreaming ? <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} /> : null}
+            </Box>
+          ) : isAssistantStreaming && !awaitingAnswer ? (
             <Text colorRole="primary"
               testID={`assistant-message-content-${id}`}
               className="text-base leading-relaxed  "
@@ -568,12 +638,15 @@ const ChatMessageBubbleComponent = ({
               {assistantBodyContent}
               <StreamingCursor reduceMotion={reduceAndroidQaStreamingMotion} />
             </Text>
-          ) : assistantBodyContent ? (
+          ) : !awaitingAnswer && assistantBodyContent ? (
             <Box testID={`assistant-message-content-${id}`}>
               <MarkdownRenderer content={assistantBodyContent} selectable />
             </Box>
           ) : null}
 
+          {stopped && !hasErrorMessage ? (
+            <StoppedReplyNotice current={isCurrentStop} hasOutput={!stoppedBeforeOutput || Boolean(toolRun)} />
+          ) : null}
           {hasErrorMessage ? (
             <Surface
               material={ERROR_CONTENT_MATERIAL}
@@ -581,8 +654,8 @@ const ChatMessageBubbleComponent = ({
               className="mt-2 flex-row items-start gap-2 px-2.5 py-2"
             >
               <MaterialSymbols colorRole="danger" name="error-outline" size="sm" className="mt-0.5  " />
-              <Text colorRole="danger" selectable className="min-w-0 flex-1 text-sm leading-5  ">
-                {errorMessage}
+              <Text colorRole="danger" selectable className="min-w-0 flex-shrink text-sm leading-5  ">
+                {displayErrorMessage}
               </Text>
             </Surface>
           ) : null}
@@ -592,7 +665,7 @@ const ChatMessageBubbleComponent = ({
       {shouldShowMetadataRow ? (
         <Box
           testID={`message-metadata-${id}`}
-          className={`mt-0.5 flex-row items-center gap-1.5 ${metadataRowClassName}`}
+          className={`max-w-full flex-row flex-wrap items-center gap-x-3 gap-y-1 py-1.5 ${metadataRowClassName}`}
         >
           {showPerformanceLabel ? (
             <ScreenBadge
@@ -600,10 +673,12 @@ const ChatMessageBubbleComponent = ({
               size="micro"
               textColorRole="secondary"
             >
-              {displayedTokensPerSecond?.toFixed(1)} t/s
+              {t('chat.modelControls.tokenSpeedShort', {
+                value: formatDisplayDecimal(displayedTokensPerSecond, 1, i18n?.language),
+              })}
             </ScreenBadge>
           ) : null}
-          {mtpTelemetryLabel ? (
+          {showInferenceTelemetry && mtpTelemetryLabel ? (
             <ScreenBadge
               testID={`mtp-telemetry-${id}`}
               size="micro"
@@ -612,7 +687,7 @@ const ChatMessageBubbleComponent = ({
               {mtpTelemetryLabel}
             </ScreenBadge>
           ) : null}
-          {typeof inferenceMetrics?.timeToFirstTokenMs === 'number' ? (
+          {showInferenceTelemetry && typeof inferenceMetrics?.timeToFirstTokenMs === 'number' ? (
             <ScreenBadge
               testID={`ttft-telemetry-${id}`}
               size="micro"
@@ -623,32 +698,40 @@ const ChatMessageBubbleComponent = ({
               })}
             </ScreenBadge>
           ) : null}
-          {hasCopyableContent ? (
-            <IconActionButton
-              testID={`copy-message-${id}`}
-              iconName={copied ? 'check' : 'content-copy'}
-              label={t('chat.messageActionCopyAccessibilityLabel')}
-              onPress={() => {
-                void handleCopy();
-              }}
-            />
-          ) : null}
-          {canRegenerate && onRegenerate ? (
-            <IconActionButton
-              testID={`regenerate-message-${id}`}
-              iconName="refresh"
-              label={t('chat.messageActionRegenerateAccessibilityLabel')}
-              onPress={() => onRegenerate(id)}
-            />
-          ) : null}
-          {canDelete && onDelete ? (
-            <IconActionButton
-              testID={`delete-message-${id}`}
-              iconName="delete-outline"
-              label={t('chat.messageActionDeleteAccessibilityLabel')}
-              onPress={() => onDelete(id)}
-              isDestructive
-            />
+          {shouldShowActionRow ? (
+            <Box testID={`message-actions-${id}`} className="max-w-full flex-row flex-wrap items-center gap-x-3 gap-y-1">
+              {hasCopyableContent ? (
+                <IconActionButton
+                  testID={`copy-message-${id}`}
+                  iconName={copied ? 'check' : 'content-copy'}
+                  label={t('chat.messageActionCopyAccessibilityLabel')}
+                  onPress={() => {
+                    void handleCopy();
+                  }}
+                />
+              ) : null}
+              {!isUser && assistantMessageState === 'complete' && canSpeak && onSpeak && hasCopyableContent ? (
+                <IconActionButton testID={`speak-message-${id}`} iconName="volume-up"
+                  label={t('tts.speakAnswer')} onPress={() => onSpeak(id)} />
+              ) : null}
+              {canRegenerate && onRegenerate ? (
+                <IconActionButton
+                  testID={`regenerate-message-${id}`}
+                  iconName="refresh"
+                  label={t('chat.messageActionRegenerateAccessibilityLabel')}
+                  onPress={() => onRegenerate(id)}
+                />
+              ) : null}
+              {canDelete && onDelete ? (
+                <IconActionButton
+                  testID={`delete-message-${id}`}
+                  iconName="delete-outline"
+                  label={t('chat.messageActionDeleteAccessibilityLabel')}
+                  onPress={() => onDelete(id)}
+                  isDestructive
+                />
+              ) : null}
+            </Box>
           ) : null}
         </Box>
       ) : null}

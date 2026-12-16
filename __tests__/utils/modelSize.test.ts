@@ -2,7 +2,9 @@ import {
   DECIMAL_GIGABYTE,
   UNKNOWN_PROJECTOR_MEMORY_FIT_FALLBACK_BYTES,
   UNKNOWN_SPECULATIVE_DRAFT_MEMORY_FIT_FALLBACK_BYTES,
+  formatDeviceBytes,
   formatModelFileSize,
+  formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
   getModelDisplayProjectorCandidates,
   getModelStoredMemoryFitSizeBytes,
@@ -14,9 +16,40 @@ import {
   getStoredProjectorArtifactsSizeBytes,
   normalizePositiveByteSize,
 } from '../../src/utils/modelSize';
+import { LifecycleStatus } from '../../src/types/models';
 import { buildProjectorArtifactId } from '../../src/utils/modelProjectors';
 
 describe('modelSize', () => {
+  it('formats measured memory and disk sizes with decimal units in the current language', () => {
+    expect(formatDeviceBytes(271_000_000, 'ru')).toBe('271 МБ');
+    expect(formatDeviceBytes(1_298_000_000, 'ru-RU')).toBe('1,3 ГБ');
+    expect(formatDeviceBytes(16_777_216_000, 'ru_RU')).toBe('16,8 ГБ');
+    expect(formatDeviceBytes(16_777_216_000, 'en')).toBe('16.8 GB');
+    expect(formatDeviceBytes(12_000_000_000, 'en', 'compact')).toBe('12 GB');
+    expect(formatDeviceBytes(456_000, 'ru', 'compact')).toBe('456 КБ');
+    expect(formatDeviceBytes(4_000_000, 'ru', 'compact')).toBe('4,0 МБ');
+    expect(formatDeviceBytes(512, 'ru')).toBe('512 Б');
+    expect(formatDeviceBytes(0, 'ru')).toBe('0 МБ');
+    expect(formatDeviceBytes(0)).toBe('0 MB');
+    expect(formatDeviceBytes(-1, 'ru')).toBe('—');
+    expect(formatDeviceBytes(NaN)).toBe('—');
+  });
+
+  it('keeps the picked file size separate from the size including companions', () => {
+    expect(formatModelSizeBreakdown(16_560_000_000, 17_930_000_000, 'Unknown')).toEqual({
+      fileLabel: '16.56 GB',
+      combinedLabel: '17.93 GB',
+    });
+    expect(formatModelSizeBreakdown(3_800_000_000, 3_800_000_000, 'Unknown')).toEqual({
+      fileLabel: '3.80 GB',
+      combinedLabel: null,
+    });
+    expect(formatModelSizeBreakdown(null, null, 'Unknown')).toEqual({
+      fileLabel: 'Unknown',
+      combinedLabel: null,
+    });
+  });
+
   it('includes the enabled Gemma MTP draft in display, stored, and memory-fit sizes', () => {
     const draftArtifactId = 'mtp-draft-gemma';
     const model = {
@@ -85,9 +118,49 @@ describe('modelSize', () => {
     expect(normalizePositiveByteSize(-1)).toBeNull();
   });
 
-  it('formats positive model file sizes as decimal GB with two decimals', () => {
+  it('keeps two decimal places to compare variants of at least one GB', () => {
     expect(formatModelFileSize(DECIMAL_GIGABYTE, 'Unknown')).toBe('1.00 GB');
     expect(formatModelFileSize(1.5 * DECIMAL_GIGABYTE, 'Unknown')).toBe('1.50 GB');
+  });
+
+  it('uses Russian units and a decimal comma for both sizes and never rounds a tiny file down to zero', () => {
+    expect(formatModelSizeBreakdown(130_000_000, 240_000_000, 'Unknown', 'ru-RU')).toEqual({
+      fileLabel: '130 МБ', combinedLabel: '240 МБ',
+    });
+    expect(formatModelFileSize(3_500_000, 'Unknown', 'ru')).toBe('3,5 МБ');
+    expect(formatModelFileSize(3_500_000, 'Unknown', 'en')).toBe('3.5 MB');
+    expect(formatModelFileSize(144_811_552, 'Unknown')).toBe('145 MB');
+    expect(formatModelFileSize(512, 'Unknown')).toBe('512 B');
+    expect(formatModelFileSize(null, 'Неизвестно', 'ru')).toBe('Неизвестно');
+  });
+
+  it('only adds complete local extras to the installed variant, once per file', () => {
+    const adapter = {
+      id: 'adapter', kind: 'lora_adapter' as const, installState: 'installed' as const, requiredFor: [],
+      remoteFileName: 'adapter.gguf', localPath: 'a.gguf', downloadUrl: 'https://example.com/adapter.gguf',
+      sizeBytes: 4_899_520,
+    };
+    const size = 144_811_552;
+    const variant = { variantId: 'q8', quantizationLabel: 'Q8_0', fileName: 'base.gguf', size };
+    const model = {
+      size, resolvedFileName: variant.fileName, localPath: 'base.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED,
+      activeVariantId: variant.variantId, variants: [variant, { ...variant, variantId: 'alt', fileName: 'other.gguf' }],
+      artifacts: [
+        adapter,
+        { ...adapter, id: 'second-label' },
+        { ...adapter, id: 'pending', localPath: 'partial.gguf', installState: 'paused' as const },
+        { ...adapter, id: 'alias', localPath: 'base.gguf' },
+        { ...adapter, id: 'missing', localPath: undefined },
+      ],
+    };
+    expect(getModelDisplayArtifactSizeBytes(model)).toBe(149_711_072);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, activeVariantId: 'base.gguf' })).toBe(149_711_072);
+    expect(getModelStoredMemoryFitSizeBytes(model)).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, activeVariantId: 'alt' })).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, activeVariantId: 'stale' })).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, lifecycleStatus: LifecycleStatus.AVAILABLE })).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes({ ...model, localPath: undefined })).toBe(size);
+    expect(getModelDisplayArtifactSizeBytes(model, 123_000_000)).toBe(123_000_000);
   });
 
   it('returns the unknown label for invalid values', () => {
@@ -135,6 +208,35 @@ describe('modelSize', () => {
         matchStatus: 'matched' as const,
       })),
     })).toBe(1_100 + UNKNOWN_PROJECTOR_MEMORY_FIT_FALLBACK_BYTES);
+  });
+
+  it('counts each local file once across the main model, adapters, codecs, and projector aliases', () => {
+    const projector = {
+      id: 'projector', ownerModelId: 'model', repoId: 'org/repo', fileName: 'image.gguf',
+      downloadUrl: 'https://example.com/image.gguf', size: 200, localPath: 'image.gguf',
+      lifecycleStatus: 'downloaded' as const, matchStatus: 'matched' as const,
+    };
+    const codec = {
+      id: 'codec', kind: 'tts_codec' as const, requiredFor: ['audio' as const],
+      remoteFileName: 'codec.gguf', downloadUrl: 'https://example.com/codec.gguf',
+      sizeBytes: 300, localPath: 'codec.gguf', installState: 'installed' as const,
+    };
+    const model = {
+      size: 1_000, localPath: 'chat.gguf', projectorCandidates: [projector],
+      artifacts: [
+        codec,
+        { ...codec, id: 'other-reference' },
+        { ...codec, id: 'projector-copy', kind: 'multimodal_projector' as const, localPath: 'image.gguf', sizeBytes: 200 },
+        { ...codec, id: 'main', kind: 'main_model' as const, localPath: 'chat.gguf', sizeBytes: 1_000 },
+        { ...codec, id: 'remote', localPath: 'remote.gguf', installState: 'remote' as const },
+        { ...codec, id: 'lora', kind: 'lora_adapter' as const, localPath: 'adapter.gguf', sizeBytes: 35 },
+      ],
+    };
+    const other = { size: 800, localPath: 'voice.gguf', artifacts: [codec] };
+    expect(getModelStoredArtifactsSizeBytes(model)).toBe(1_535);
+    expect(getModelStoredArtifactsSizeBytes(other)).toBe(1_100);
+    const shared = { countedFiles: new Set<string>() };
+    expect(getModelStoredArtifactsSizeBytes(other, shared) + getModelStoredArtifactsSizeBytes(model, shared)).toBe(2_335);
   });
 
   it('includes downloaded projector artifacts in stored model artifact totals', () => {

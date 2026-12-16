@@ -1,12 +1,14 @@
 import React from 'react';
-import { fireEvent, render } from '@testing-library/react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
+import en from '../../src/i18n/locales/en.json';
+import ru from '../../src/i18n/locales/ru.json';
 import { RecentConversationsList } from '../../src/components/ui/RecentConversationsList';
 import { useChatStore } from '../../src/store/chatStore';
 import { ChatThread, GenerationParamsSnapshot } from '../../src/types/chat';
 
 jest.mock('@shopify/flash-list', () => {
-  const mockReact = require('react');
-  const { View } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { View } = jest.requireActual('react-native');
 
   return {
     FlashList: ({ data, renderItem, keyExtractor, ItemSeparatorComponent }: any) =>
@@ -32,8 +34,8 @@ jest.mock('../../src/store/chatStore', () => ({
 }));
 
 jest.mock('../../src/components/ui/MaterialSymbols', () => {
-  const mockReact = require('react');
-  const { Text } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
 
   return {
     MaterialSymbols: ({ name }: any) => mockReact.createElement(Text, null, name),
@@ -41,8 +43,8 @@ jest.mock('../../src/components/ui/MaterialSymbols', () => {
 });
 
 jest.mock('@/components/ui/box', () => {
-  const mockReact = require('react');
-  const { View } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { View } = jest.requireActual('react-native');
 
   return {
     Box: ({ children, ...props }: any) => mockReact.createElement(View, props, children),
@@ -50,8 +52,8 @@ jest.mock('@/components/ui/box', () => {
 });
 
 jest.mock('@/components/ui/text', () => {
-  const mockReact = require('react');
-  const { Text } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { Text } = jest.requireActual('react-native');
 
   return {
     Text: ({ children, ...props }: any) => mockReact.createElement(Text, props, children),
@@ -60,8 +62,8 @@ jest.mock('@/components/ui/text', () => {
 });
 
 jest.mock('@/components/ui/pressable', () => {
-  const mockReact = require('react');
-  const { Pressable } = require('react-native');
+  const mockReact = jest.requireActual('react');
+  const { Pressable } = jest.requireActual('react-native');
 
   return {
     Pressable: ({ children, ...props }: any) => mockReact.createElement(Pressable, props, children),
@@ -119,6 +121,64 @@ describe('RecentConversationsList', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('refreshes the time label after changing language without replacing the conversation index', () => {
+    const translations = jest.requireMock('react-i18next');
+    const thread = createThread(1, Date.now() - 12 * 60_000);
+    const threads = { [thread.id]: thread };
+    mockUseChatStore.mockImplementation((selector: any) => selector({ threads }));
+    try {
+      translations.__setTranslationOverride('conversations.updated.minutes', en.conversations.updated.minutes, 'en');
+      translations.__setTranslationOverride('conversations.updated.minutes', ru.conversations.updated.minutes, 'ru');
+      const { getByText, queryByText, rerender } = render(<RecentConversationsList />);
+      expect(getByText('12 min ago')).toBeTruthy();
+      translations.__setMockLanguage('ru');
+      rerender(<RecentConversationsList />);
+      expect(getByText('12 мин назад')).toBeTruthy();
+      expect(queryByText('12 min ago')).toBeNull();
+    } finally {
+      translations.__resetTranslations();
+    }
+  });
+
+  it('refreshes each visible time at its own boundary and stops while the list is hidden', () => {
+    jest.useFakeTimers({ now: 1_000_000 });
+    const navigation = jest.requireMock('@react-navigation/native');
+    try {
+      const thread = createThread(1, Date.now());
+      const earlier = createThread(2, Date.now() - 59_000);
+      const threads = { [thread.id]: thread, [earlier.id]: earlier };
+      mockUseChatStore.mockImplementation((selector: any) => selector({ threads }));
+      const baseline = jest.getTimerCount();
+      const { getAllByText, getByText, rerender, unmount } = render(<RecentConversationsList />);
+      expect(getAllByText('conversations.updated.now')).toHaveLength(2);
+      act(() => { jest.advanceTimersByTime(1000); });
+      expect(getByText('conversations.updated.now')).toBeTruthy();
+      expect(getByText('conversations.updated.minutes')).toBeTruthy();
+      navigation.__setIsFocused(false);
+      rerender(<RecentConversationsList />);
+      expect(jest.getTimerCount()).toBe(baseline);
+      act(() => { jest.advanceTimersByTime(60_000); });
+      navigation.__setIsFocused(true);
+      rerender(<RecentConversationsList />);
+      expect(getAllByText('conversations.updated.minutes')).toHaveLength(2);
+      unmount();
+      expect(jest.getTimerCount()).toBe(baseline);
+    } finally {
+      navigation.__setIsFocused(true);
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps a long model name on one line without displacing the timestamp', () => {
+    const thread = { ...createThread(1, Date.now()), modelId: 'org/Qwen3-Long-model-with-configuration-Q4_K_M' };
+    const threads = { [thread.id]: thread };
+    mockUseChatStore.mockImplementation((selector: any) => selector({ threads }));
+    const { getByText } = render(<RecentConversationsList />);
+    expect(getByText('Qwen3-Long-model-with-configuration-Q4_K_M').props)
+      .toMatchObject({ numberOfLines: 1, ellipsizeMode: 'middle' });
+    expect(getByText('conversations.updated.now')).toBeTruthy();
   });
 
   it('renders only the recent slice and shows the manage button next to the section title', () => {

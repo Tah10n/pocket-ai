@@ -32,7 +32,13 @@ const {
   sanitizeAndroidQaText,
 } = require("./android-qa-sanitization");
 const { isCompletePngBuffer } = require("./png-validation");
+const { normalizeAndroidQaInstance, resolveAndroidQaApplicationId } = require("./android-qa-application-id");
 
+const supportedAndroidTargetAbis = Object.freeze([
+  "universal",
+  "arm64-v8a",
+  "x86_64",
+]);
 const cliOptions = require.main === module ? parseCliOptions(process.argv.slice(2)) : {};
 const projectRoot = path.resolve(__dirname, "..");
 const artifactsRoot = path.join(projectRoot, "artifacts", "android-scenarios");
@@ -46,6 +52,7 @@ const androidBuildEnvironment = createIsolatedAndroidBuildEnvironment(
   process.env,
   {
     NODE_ENV: androidBuildNodeEnv,
+    ...(cliOptions.qaInstance != null ? { POCKET_AI_ANDROID_QA_INSTANCE: cliOptions.qaInstance } : {}),
     ...(apkVariant === "release"
       ? {
           POCKET_AI_ALLOW_DEBUG_RELEASE_SIGNING:
@@ -75,11 +82,6 @@ const apkPath = path.join(
   apkVariant,
   `app-${apkVariant}.apk`
 );
-const supportedAndroidTargetAbis = Object.freeze([
-  "universal",
-  "arm64-v8a",
-  "x86_64",
-]);
 const cacheRoot = path.join(projectRoot, "node_modules", ".cache", "pocket-ai-android");
 const buildTargetAbi = parseTargetAbi(
   cliOptions.targetAbi ?? process.env.ANDROID_SMOKE_TARGET_ABI ?? "universal"
@@ -139,6 +141,7 @@ function startAndroidSmokeMain(runMain = main) {
 }
 
 async function main() {
+  require("../patches/phonemize-2.0.1").applyPhonemizePatch(projectRoot);
   const requestedSerial = cliOptions.serial || process.env.ANDROID_SERIAL || null;
   const requestedAvd = cliOptions.avd || process.env.ANDROID_AVD || null;
   const forceEmulator =
@@ -150,19 +153,33 @@ async function main() {
     );
   }
 
-  const tools = resolveAndroidTools();
   const appConfig = readExpoConfig();
   const appPackage = resolveAndroidQaApplicationId(
     appConfig.packageName,
-    cliOptions.isolatedQaInstall
+    cliOptions.isolatedQaInstall,
+    cliOptions.qaInstance ?? androidBuildEnvironment.POCKET_AI_ANDROID_QA_INSTANCE
   );
   const appScheme = appConfig.scheme || "app";
 
   if (!appPackage) {
     throw new Error("Could not resolve expo.android.package from app.json.");
   }
+  if (cliOptions.buildOnly && buildTargetAbi === "universal") {
+    throw new Error("--build-only requires an explicit target ABI.");
+  }
   assertSmokeBuildOverrideContract(null, { applicationId: appPackage });
+  const sdk = await require("./llama-hexagon-sdk").setupLlamaHexagonSdk(projectRoot, {
+    abi: buildTargetAbi, env: androidBuildEnvironment,
+  });
+  Object.assign(androidBuildEnvironment, sdk.env);
 
+  if (cliOptions.buildOnly) {
+    buildQaApkWithoutDevice(appPackage);
+    log("Built and verified the targeted APK without accessing an Android device.");
+    return;
+  }
+
+  const tools = resolveAndroidTools();
   log("Starting adb server...");
   runChecked(tools.adb, ["start-server"], { stdio: "ignore" });
 
@@ -199,12 +216,17 @@ async function main() {
 
   const wantsSkipBuild = cliOptions.skipBuild || process.env.ANDROID_SKIP_BUILD === "1";
   let didBuildAndroidApk = false;
-  const verifiedPrebuildInputState = ensureAndroidNativeProject();
+  const requireExistingBuild = process.env.ANDROID_SMOKE_REQUIRE_EXISTING_BUILD === "1";
+  const verifiedPrebuildInputState = ensureAndroidNativeProject({ requireExistingBuild });
   const buildInputState = collectNativeBuildInputState(
     verifiedPrebuildInputState.digest,
     appPackage
   );
   const buildReuse = resolveBuildReuseState(tools.adb, device.serial, buildInputState);
+  if (!buildReuse.canReuse && requireExistingBuild) {
+    writePreinstallAbiDiagnostic(buildReuse.reuseDecision || {}, "immutable-reuse");
+  }
+  assertImmutableBuildReuse(buildReuse, requireExistingBuild);
   if (buildReuse.canReuse) {
     const abiLabel = buildReuse.reuseDecision.matchedAbi
       ? ` for ABI ${buildReuse.reuseDecision.matchedAbi}`
@@ -231,6 +253,7 @@ async function main() {
     }
     const postBuildReuseDecision = resolveDebugApkReuseDecision(tools.adb, device.serial, apkPath);
     if (!postBuildReuseDecision.canReuse) {
+      writePreinstallAbiDiagnostic(postBuildReuseDecision, "post-build");
       throw new Error(
         `The freshly built ${apkVariant} APK does not satisfy the requested ABI contract `
           + `(${postBuildReuseDecision.reason || "unknown incompatibility"}). `
@@ -308,15 +331,17 @@ async function main() {
     // A physical device can relock while Gradle builds or the APK installs.
     // Refresh the wake state at the point where it matters for UI readiness.
     wakeAndUnlockDevice(tools.adb, device.serial);
-    if (metro) {
-      launchDevClient(tools.adb, device.serial, appPackage, appScheme, metro.port);
-    } else {
-      launchInstalledApp(tools.adb, device.serial, appPackage);
-    }
     try {
-      await waitForAppJsReady(tools.adb, device.serial, appPackage, {
-        lifecycle: metro?.lifecycle,
-      });
+      if (metro) {
+        launchDevClient(tools.adb, device.serial, appPackage, appScheme, metro.port);
+        await waitForAppJsReady(tools.adb, device.serial, appPackage, {
+          lifecycle: metro.lifecycle,
+        });
+      } else {
+        await launchEmbeddedAppAndWait(tools.adb, device.serial, appPackage, {
+          freshDocumentQa: installResult.freshDocumentQa,
+        });
+      }
     } catch (error) {
       if (screenshotPath) {
         captureBootstrapFailureDiagnostics(
@@ -332,7 +357,9 @@ async function main() {
     if (screenshotPath) {
       await delay(launchDelayMs);
       wakeAndUnlockDevice(tools.adb, device.serial);
-      saveScreenshot(tools.adb, device.serial, screenshotPath);
+      saveScreenshot(tools.adb, device.serial, screenshotPath, appPackage, {
+        requireHome: installResult.freshDocumentQa,
+      });
 
       const logcatPath = path.join(path.dirname(screenshotPath), "bootstrap-logcat.txt");
       saveLogcat(tools.adb, device.serial, logcatPath, { packageName: appPackage });
@@ -528,6 +555,7 @@ function collectNativeBuildInputState(verifiedPrebuildInputDigest = null, applic
     gradleArgs,
     buildContext: {
       androidQaEvidence: process.env.EXPO_PUBLIC_ANDROID_QA === "1",
+      androidQaControlsVisible: process.env.EXPO_PUBLIC_ANDROID_QA_SHOW_CONTROLS !== "0",
       effectiveBuild: collectAndroidEffectiveBuildContext(projectRoot, {
         variant: apkVariant,
         gradleArgs,
@@ -623,6 +651,7 @@ function writeBuildStamp(buildInputState, apkFingerprint, abiDecision) {
       sha256: apkFingerprint.sha256,
       packagedAbis: abiDecision.packagedAbis,
       matchedAbi: abiDecision.matchedAbi,
+      validationScope: abiDecision.validationScope || "device-and-artifact",
     },
   });
 }
@@ -661,30 +690,96 @@ function resolveDebugApkReuseDecision(adbPath, serial, apkFilePath, options = {}
   const resolveSupportedAbis = options.resolveDeviceSupportedAbis || resolveDeviceSupportedAbis;
   const readZipEntries = options.listZipEntries || listZipEntries;
   const writeLog = options.log || log;
+  let inspectionStage = "device-primary-abi";
+  let supportedAbis = [];
   try {
     const primaryAbi = resolvePrimaryAbi(adbPath, serial);
-    const supportedAbis = resolveSupportedAbis(adbPath, serial, primaryAbi);
-    return evaluateApkAbiCompatibility({
+    inspectionStage = "device-supported-abis";
+    supportedAbis = resolveSupportedAbis(adbPath, serial, primaryAbi);
+    inspectionStage = "apk-entries";
+    const zipEntries = readZipEntries(apkFilePath);
+    inspectionStage = "abi-contract";
+    return { ...evaluateApkAbiCompatibility({
       targetAbi: buildTargetAbi,
       deviceAbis: supportedAbis,
-      zipEntries: readZipEntries(apkFilePath),
+      zipEntries,
       requiredLibraries: ANDROID_REQUIRED_NATIVE_LIBRARIES_BY_ABI,
-    });
+    }), inspectionStage };
   } catch (error) {
     const diagnostic = describeAndroidQaError(error, "apk-inspection-failed");
-    writeLog(
-      `Failed to inspect the existing ${apkVariant} APK for ABI compatibility (${diagnostic}). `
-        + "Rebuilding instead."
-    );
+    writeLog(`Failed to inspect the existing ${apkVariant} APK for ABI compatibility (${diagnostic}).`);
     return {
-      canReuse: false,
-      matchedAbi: null,
-      packagedAbis: [],
-      supportedAbis: [],
-      missingEntries: [],
+      canReuse: false, matchedAbi: null, packagedAbis: [], supportedAbis,
+      missingEntries: [], inspectionStage,
       reason: `APK inspection failed: ${diagnostic}`,
     };
   }
+}
+
+function writePreinstallAbiDiagnostic(decision, phase, options = {}) {
+  const knownAbis = new Set(["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]);
+  const safeAbis = (values) => [...new Set((Array.isArray(values) ? values : []).filter((abi) => knownAbis.has(abi)))];
+  const stages = ["device-primary-abi", "device-supported-abis", "apk-entries", "abi-contract"];
+  const phases = ["post-build", "immutable-reuse", "pre-install"];
+  try {
+    (options.mkdirSync || fs.mkdirSync)(artifactsRoot, { recursive: true });
+    (options.writeFileSync || fs.writeFileSync)(path.join(artifactsRoot, "preinstall-abi-diagnostic.json"), JSON.stringify({
+      schemaVersion: 1, observedAt: new Date().toISOString(),
+      phase: phases.includes(phase) ? phase : "unknown",
+      inspectionStage: stages.includes(decision.inspectionStage) ? decision.inspectionStage : "unknown",
+      canReuse: decision.canReuse === true,
+      packagedAbis: safeAbis(decision.packagedAbis), supportedAbis: safeAbis(decision.supportedAbis),
+      missingEntryCount: Array.isArray(decision.missingEntries) ? decision.missingEntries.length : 0,
+    }, null, 2), "utf8");
+  } catch {
+    (options.log || log)("Could not save the pre-install ABI diagnostic; preserving the original failure.");
+  }
+}
+
+function assertImmutableBuildReuse(reuse, required) {
+  if (required && !reuse.canReuse) {
+    throw new Error(`The immutable prebuilt APK cannot be reused (${reuse.reason || "unknown incompatibility"}); refusing to build after emulator startup.`);
+  }
+}
+
+function buildQaApkWithoutDevice(applicationId, options = {}) {
+  const targetAbi = options.targetAbi || buildTargetAbi;
+  if (parseTargetAbi(targetAbi) === "universal") {
+    throw new Error("--build-only requires an explicit target ABI.");
+  }
+  const prebuild = (options.ensureAndroidNativeProject || ensureAndroidNativeProject)();
+  const collect = options.collectNativeBuildInputState || collectNativeBuildInputState;
+  const before = collect(prebuild.digest, applicationId);
+  (options.buildAndroidApk || buildAndroidApk)(applicationId);
+  const after = collect(prebuild.digest, applicationId);
+  if (before.digest !== after.digest) {
+    throw new Error("Android build inputs changed while Gradle was running; refusing to stamp an ambiguous APK.");
+  }
+  const packaging = evaluateTargetedApkPackaging({ targetAbi,
+    zipEntries: (options.listZipEntries || listZipEntries)(apkPath),
+    requiredLibraries: options.requiredLibraries || ANDROID_REQUIRED_NATIVE_LIBRARIES_BY_ABI,
+  });
+  if (!packaging.canReuse) throw new Error(`The built APK failed artifact verification: ${packaging.reason}.`);
+  (options.writeBuildStamp || writeBuildStamp)(after,
+    (options.createFileFingerprint || createFileFingerprint)(apkPath), packaging);
+  return packaging;
+}
+
+function evaluateTargetedApkPackaging({ targetAbi, zipEntries, requiredLibraries = ANDROID_REQUIRED_NATIVE_LIBRARIES_BY_ABI }) {
+  const abi = parseTargetAbi(targetAbi);
+  if (abi === "universal") throw new Error("Artifact-only verification requires an explicit target ABI.");
+  const entries = new Set((zipEntries || []).map((entry) => `${entry}`.replace(/\\/gu, "/")));
+  const packagedAbis = resolvePackagedAndroidAbis(entries);
+  const result = { canReuse: false, matchedAbi: null, packagedAbis, missingEntries: [], validationScope: "artifact-only" };
+  if (!areStringArraysEqual(packagedAbis, [abi])) {
+    return { ...result, reason: `the targeted APK must package exactly ${abi}` };
+  }
+  const missingEntries = resolveRequiredNativeLibrariesForAbi(abi, requiredLibraries)
+    .map((library) => `lib/${abi}/${library}`).filter((entry) => !entries.has(entry));
+  if (missingEntries.length > 0) {
+    return { ...result, missingEntries, reason: `the targeted APK is missing required native libraries for ${abi}` };
+  }
+  return { ...result, canReuse: true, matchedAbi: abi, reason: `the APK packages exactly requested ABI ${abi}` };
 }
 
 function resolvePackagedAndroidAbis(zipEntries) {
@@ -731,31 +826,8 @@ function evaluateApkAbiCompatibility({
         reason: `the device does not support requested ABI ${normalizedTargetAbi}`,
       };
     }
-    if (!areStringArraysEqual(packagedAbis, [normalizedTargetAbi])) {
-      return {
-        ...result,
-        reason: `the targeted APK must package exactly ${normalizedTargetAbi}`,
-      };
-    }
-    const missingEntries = resolveRequiredNativeLibrariesForAbi(
-      normalizedTargetAbi,
-      requiredLibraries
-    )
-      .map((library) => `lib/${normalizedTargetAbi}/${library}`)
-      .filter((entryName) => !normalizedZipEntries.has(entryName));
-    if (missingEntries.length > 0) {
-      return {
-        ...result,
-        missingEntries,
-        reason: `the targeted APK is missing required native libraries for ${normalizedTargetAbi}`,
-      };
-    }
-    return {
-      ...result,
-      canReuse: true,
-      matchedAbi: normalizedTargetAbi,
-      reason: `the APK packages exactly requested ABI ${normalizedTargetAbi}`,
-    };
+    const packaging = evaluateTargetedApkPackaging({ targetAbi: normalizedTargetAbi, zipEntries, requiredLibraries });
+    return { ...packaging, supportedAbis, validationScope: "device-and-artifact" };
   }
 
   if (!areStringArraysEqual(packagedAbis, [...ANDROID_UNIVERSAL_ABIS].sort())) {
@@ -2087,7 +2159,7 @@ function runAndroidGradleBuild(gradleArgs, options = {}) {
   });
 }
 
-function ensureAndroidNativeProject() {
+function ensureAndroidNativeProject({ requireExistingBuild = false } = {}) {
   const prebuildInputState = collectPrebuildInputState(projectRoot, {
     variant: apkVariant,
     nodeEnv: androidBuildNodeEnv,
@@ -2105,6 +2177,12 @@ function ensureAndroidNativeProject() {
 
   if (hasCurrentPrebuild) {
     return prebuildInputState;
+  }
+
+  // Expo prebuild --clean removes the APK as well as the generated project.
+  // Reject a stale stamp before mutating either on an install-only run.
+  if (requireExistingBuild) {
+    throw new Error("Immutable APK requires a matching native project and prebuild inputs. Refusing to regenerate android/.");
   }
 
   const reason = fs.existsSync(gradleWrapperPath)
@@ -2171,6 +2249,7 @@ function installDebugApk(adbPath, serial, appPackage, options = {}) {
   const apkFingerprint = createFileFingerprint(apkPath);
   const abiDecision = resolveDebugApkReuseDecision(adbPath, serial, apkPath);
   if (!abiDecision.canReuse) {
+    writePreinstallAbiDiagnostic(abiDecision, "pre-install");
     throw new Error(
       `The ${apkVariant} APK no longer satisfies the requested ABI contract before install `
         + `(${abiDecision.reason || "unknown incompatibility"}).`
@@ -2218,6 +2297,12 @@ function installDebugApk(adbPath, serial, appPackage, options = {}) {
     };
   }
 
+  const freshDocumentQa = isFreshDocumentQaInstall(adbPath, serial, appPackage, {
+    variant: apkVariant,
+    isolatedQaInstall: cliOptions.isolatedQaInstall,
+    installed: installedPackageInfo.installed,
+    env: androidBuildEnvironment,
+  });
   log(`Installing ${apkVariant} APK...`);
 
   const result = runAdbInstall(adbPath, serial, apkPath);
@@ -2244,6 +2329,7 @@ function installDebugApk(adbPath, serial, appPackage, options = {}) {
     );
     return {
       reused: false,
+      freshDocumentQa,
       installStampPath,
       installedPackageInfo: verifiedPackageInfo,
       abiDecision,
@@ -2629,6 +2715,43 @@ function reverseMetroPort(adbPath, serial, hostPort) {
   }
 }
 
+function isFreshDocumentQaInstall(adbPath, serial, appPackage, options) {
+  if (
+    options.variant !== "release"
+    || !options.isolatedQaInstall
+    || !appPackage.endsWith(".qa")
+    || options.installed !== false
+    || options.env.EXPO_PUBLIC_ANDROID_QA !== "1"
+    || options.env.EXPO_PUBLIC_ANDROID_QA_DOCUMENTS !== "1"
+  ) {
+    return false;
+  }
+  // The initial package path probe tolerates ADB errors. Confirm absence independently.
+  const capture = options.runCapture ?? runCapture;
+  return capture(adbPath, [
+    "-s", serial, "shell", "cmd", "package", "list", "packages", "-u", appPackage,
+  ], { includeStderr: true }).trim() === "";
+}
+
+class AndroidLaunchTimeoutError extends Error {}
+
+async function launchEmbeddedAppAndWait(adbPath, serial, appPackage, options = {}) {
+  try {
+    launchInstalledApp(adbPath, serial, appPackage, options);
+  } catch (error) {
+    if (!(error instanceof AndroidLaunchTimeoutError) || !options.freshDocumentQa) {
+      throw error;
+    }
+    // The first document QA launch provisions a pinned model before leaving the splash screen.
+    log("First document QA launch timed out. Checking Home before one strict cold relaunch.");
+    const homeOptions = { ...options, requireHome: true };
+    await waitForAppJsReady(adbPath, serial, appPackage, homeOptions);
+    launchInstalledApp(adbPath, serial, appPackage, options);
+    return waitForAppJsReady(adbPath, serial, appPackage, homeOptions);
+  }
+  return waitForAppJsReady(adbPath, serial, appPackage, options);
+}
+
 function launchInstalledApp(adbPath, serial, appPackage, options = {}) {
   const capture = options.runCapture ?? runCapture;
   log("Launching the installed Android app...");
@@ -2651,9 +2774,18 @@ function launchInstalledApp(adbPath, serial, appPackage, options = {}) {
       "-n",
       launcherActivity,
     ],
+    { includeStderr: true },
   );
-  if (!/^Status:\s+ok\s*$/imu.test(launchOutput) || /^Error:/imu.test(launchOutput)) {
-    throw new Error("Android launcher activity did not report a successful start.");
+  const lines = launchOutput.split(/\r?\n/u).map((line) => line.trim());
+  const statuses = lines.filter((line) => /^Status:/iu.test(line));
+  const failed = lines.some((line) => /^(?:Error|Exception|Failure)\b/iu.test(line));
+  const status = !failed && statuses.length === 1 ? statuses[0] : "";
+  if (!/^Status:\s+ok$/iu.test(status)) {
+    const message = "Android launcher activity did not report a successful start.";
+    if (/^Status:\s+timeout$/iu.test(status)) {
+      throw new AndroidLaunchTimeoutError(`${message} Status: timeout.`);
+    }
+    throw new Error(message);
   }
 }
 
@@ -2748,7 +2880,12 @@ const appJsReadyTextLabels = [
 
 const androidAnrCloseResourceId = "android:id/aerr_close";
 
-function isAppJsReadyUiHierarchy(xml, appPackage) {
+function isAppOnlyHierarchy(xml, appPackage) {
+  const nodes = xml?.match(/<node\b[^>]*>/gu);
+  return Boolean(nodes?.length && nodes.every((node) => node.includes(` package="${appPackage}"`)));
+}
+
+function isAppJsReadyUiHierarchy(xml, appPackage, { requireHome = false } = {}) {
   if (
     typeof xml !== "string"
     || !xml.includes("<hierarchy")
@@ -2757,40 +2894,45 @@ function isAppJsReadyUiHierarchy(xml, appPackage) {
     return false;
   }
 
+  if (requireHome) {
+    return isAppOnlyHierarchy(xml, appPackage) && (
+      xml.includes('resource-id="home-screen-content"')
+      || xml.includes(`resource-id="${appPackage}:id/home-screen-content"`)
+    );
+  }
   return appJsReadyResourceIds.some((resourceId) => (
     xml.includes(`resource-id="${resourceId}"`)
     || xml.includes(`resource-id="${appPackage}:id/${resourceId}"`)
   )) || appJsReadyTextLabels.some((label) => xml.includes(`text="${label}"`));
 }
 
-function readAndroidUiHierarchy(adbPath, serial, options = {}) {
+function captureAndroidUiHierarchy(adbPath, serial, options = {}) {
   const runSpawnSync = options.spawnSync ?? spawnSync;
-  const commandTimeoutMs = options.commandTimeoutMs ?? uiHierarchyCommandTimeoutMs;
-  let dumpResult = null;
+  const result = runSpawnSync(
+    adbPath,
+    ["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"],
+    {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: options.commandTimeoutMs ?? uiHierarchyCommandTimeoutMs,
+      maxBuffer: 10 * 1024 * 1024,
+    },
+  );
+  const output = typeof result?.stdout === "string" ? result.stdout : "";
+  const start = output.search(/<hierarchy\b/);
+  const end = output.lastIndexOf("</hierarchy>");
+  // uiautomator can return zero on failure and append a status line after successful XML.
+  const complete = result?.status === 0 && !result.error && start >= 0 && end > start
+    && ![output, result.stderr].some(text => /^\s*ERROR\s*:/im.test(text ?? ""));
+  return { result, xml: complete ? output.slice(start, end + "</hierarchy>".length) : null };
+}
+
+function readAndroidUiHierarchy(adbPath, serial, options = {}) {
   try {
-    dumpResult = runSpawnSync(
-      adbPath,
-      ["-s", serial, "exec-out", "uiautomator", "dump", "/dev/tty"],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: commandTimeoutMs,
-        maxBuffer: 10 * 1024 * 1024,
-      },
-    );
+    return captureAndroidUiHierarchy(adbPath, serial, options).xml;
   } catch {
     return null;
   }
-  if (
-    !dumpResult
-    || dumpResult.error
-    || dumpResult.status !== 0
-    || typeof dumpResult.stdout !== "string"
-    || !dumpResult.stdout.includes("<hierarchy")
-  ) {
-    return null;
-  }
-  return dumpResult.stdout;
 }
 
 function parseResolvedDefaultHomePackage(output) {
@@ -2930,12 +3072,16 @@ async function waitForAppJsReady(adbPath, serial, appPackage, options = {}) {
     }
 
     const hierarchy = readUiHierarchy(adbPath, serial, options);
-    if (isAppJsReadyUiHierarchy(hierarchy, appPackage)) {
+    if (options.requireHome && hierarchy?.includes('resource-id="android:id/aerr_')) {
+      throw new Error("An Android error dialog blocked Home during document QA startup.");
+    }
+    if (isAppJsReadyUiHierarchy(hierarchy, appPackage, options)) {
       log("Confirmed that the app JS surface is visible.");
       return;
     }
     if (
-      !launcherAnrDismissed
+      !options.requireHome
+      && !launcherAnrDismissed
       && dismissLauncherAnrDialog(adbPath, serial, appPackage, hierarchy, options)
     ) {
       launcherAnrDismissed = true;
@@ -2950,9 +3096,8 @@ async function waitForAppJsReady(adbPath, serial, appPackage, options = {}) {
     await wait(pollIntervalMs);
   } while (true);
 
-  throw new Error(
-    `Timed out while waiting for ${appPackage} to render its JS surface after launch.`
-  );
+  const surface = options.requireHome ? "Home" : "its JS surface";
+  throw new Error(`Timed out while waiting for ${appPackage} to render ${surface} after launch.`);
 }
 
 function hasExpoDevClientDependency() {
@@ -2963,8 +3108,89 @@ function hasExpoDevClientDependency() {
   );
 }
 
-function saveScreenshot(adbPath, serial, outputPath) {
-  captureAndroidScreenshot(adbPath, serial, outputPath);
+function liveWindowState(output) {
+  // A single dumpsys includes old windows in LAST ANR. Android 12–14 can
+  // also repeat DISPLAY CONTENTS there. POLICY STATE starts the live data.
+  const headers = [...output.matchAll(/^[ \t]*WINDOW MANAGER (LAST ANR|POLICY STATE|DISPLAY CONTENTS|WINDOWS)\b.*$/gmu)];
+  if (!headers.length) {
+    return /^\s*WINDOW MANAGER /mu.test(output) ? null : { status: output, windows: output };
+  }
+  const policy = headers.filter((entry) => entry[1] === "POLICY STATE");
+  const history = headers.filter((entry) => entry[1] === "LAST ANR");
+  if (policy.length > 1 || history.length > 1) return null;
+  if (history.length && (
+    history[0] !== headers[0]
+    || history[0][0].trim() !== "WINDOW MANAGER LAST ANR (dumpsys window lastanr)"
+    || !policy.length
+  )) return null;
+
+  if (!history.length && policy.length && policy[0] !== headers[0]) return null;
+  const start = policy[0]?.index ?? 0;
+  if (policy.length && policy[0][0].trim() !== "WINDOW MANAGER POLICY STATE (dumpsys window policy)") return null;
+  const sections = headers.filter((entry) => entry.index >= start && entry[1] !== "POLICY STATE");
+  if (sections.length !== 2
+    || sections[0][0].trim() !== "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)"
+    || sections[1][0].trim() !== "WINDOW MANAGER WINDOWS (dumpsys window windows)") return null;
+
+  return { status: output.slice(start), windows: output.slice(sections[1].index) };
+}
+
+function inspectFullscreenWindow(output, appPackage) {
+  const live = liveWindowState(output);
+  if (!appPackage || !live) return { issue: "window_sections" };
+
+  const lines = live.status.split(/\r?\n/u).map((line) => line.trim());
+  const focused = lines.filter((line) => line.startsWith("mCurrentFocus="));
+  const fullscreen = lines.filter((line) => /^(?:mObscuringWindow|mTopFullscreenOpaqueWindowState)=/u.test(line));
+  const token = (line) => /^(?:\w+=)?(Window\{[^}\r\n]+\})/u.exec(line)?.[1];
+  const owned = (id) => /^Window\{\S+ u\d+ ([^/\s}]+)\//u.exec(id)?.[1] === appPackage;
+  const active = token(focused[0]);
+  if (focused.length !== 1 || !active || !owned(active)) return { issue: "window_focus" };
+  if (!fullscreen.length || !fullscreen.every((line) => token(line) === active)) {
+    return { issue: "window_fullscreen" };
+  }
+
+  // UI Automator can expose only the active pane, while screencap reads the whole display.
+  let activeVisible = false;
+  for (const entry of live.windows.split(/^[ \t]*Window #\d+ /mu).slice(1)) {
+    const id = token(entry);
+    const visibility = entry.match(/\bisVisible=(?:true|false)\b/gu);
+    if (!id || visibility?.length !== 1) return { issue: "window_incomplete" };
+    if (visibility[0] === "isVisible=false") continue;
+    if (id === active) activeVisible = true;
+    if (owned(id)) continue;
+    const type = /\bty=(\w+)\b/u.exec(entry)?.[1];
+    if (!type) return { issue: "window_incomplete" };
+    if (/^(?:BASE_APPLICATION|APPLICATION\w*|\w*OVERLAY|INPUT_METHOD\w*|NOTIFICATION_SHADE|SYSTEM_ALERT|SYSTEM_DIALOG|SYSTEM_ERROR|TOAST|PHONE)$/u.test(type)) {
+      return { issue: "window_overlay" };
+    }
+  }
+  return activeVisible ? { active } : { issue: "window_not_visible" };
+}
+
+function hasFullscreenAppWindow(output, appPackage) {
+  return Boolean(inspectFullscreenWindow(output, appPackage).active);
+}
+
+function saveScreenshot(adbPath, serial, outputPath, appPackage, options = {}) {
+  const hierarchy = readAndroidUiHierarchy(adbPath, serial, options);
+  if (!isAppOnlyHierarchy(hierarchy, appPackage)
+    || (options.requireHome && !isAppJsReadyUiHierarchy(hierarchy, appPackage, options))) {
+    throw new Error("Cannot confirm the requested app surface for the bootstrap screenshot.");
+  }
+  let initialWindow;
+  const confirmWindow = (stage) => {
+    const windows = runCapture(adbPath, ["-s", serial, "shell", "dumpsys", "window"], options);
+    const current = inspectFullscreenWindow(windows, appPackage);
+    const issue = current.issue || (initialWindow && initialWindow !== current.active && "window_changed");
+    if (issue) {
+      // Both labels are fixed here. Never print dumpsys content or window titles.
+      (options.log || log)(`Bootstrap screenshot refused (${stage}, ${issue}).`);
+      throw new Error("Cannot confirm a fullscreen app window for the bootstrap screenshot.");
+    }
+    initialWindow = current.active;
+  };
+  captureAndroidScreenshot(adbPath, serial, outputPath, { ...options, confirmWindow });
 }
 
 function parseAndroidPackageUid(output, packageName) {
@@ -3043,7 +3269,7 @@ function captureBootstrapFailureDiagnostics(adbPath, serial, appPackage, outputD
   fs.mkdirSync(outputDirectory, { recursive: true });
   try {
     wakeAndUnlockDevice(adbPath, serial);
-    saveScreenshot(adbPath, serial, path.join(outputDirectory, "bootstrap-failed.png"));
+    saveScreenshot(adbPath, serial, path.join(outputDirectory, "bootstrap-failed.png"), appPackage);
   } catch {
     log("Bootstrap failure screenshot capture failed (code=bootstrap_screenshot_failed).");
   }
@@ -3062,6 +3288,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
   const runSpawnSync = options.spawnSync ?? spawnSync;
   const commandTimeoutMs = options.commandTimeoutMs ?? screenshotAdbCommandTimeoutMs;
 
+  options.confirmWindow?.("before-direct");
   const directCapture = runSpawnSync(
     adbPath,
     ["-s", serial, "exec-out", "screencap", "-p"],
@@ -3076,6 +3303,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
   }
 
   if (directCapture.status === 0 && isCompletePngBuffer(directCapture.stdout)) {
+    options.confirmWindow?.("after-direct");
     fs.writeFileSync(outputPath, directCapture.stdout);
     return;
   }
@@ -3083,6 +3311,7 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
   log("Direct screencap failed; retrying screenshot capture via a temporary device file.");
 
   const remotePath = `/data/local/tmp/pocket-ai-qa-${process.pid}-${Date.now()}.png`;
+  options.confirmWindow?.("before-fallback");
   const remoteCapture = runSpawnSync(
     adbPath,
     ["-s", serial, "shell", "screencap", "-p", remotePath],
@@ -3093,15 +3322,15 @@ function captureAndroidScreenshot(adbPath, serial, outputPath, options = {}) {
     }
   );
 
-  if (remoteCapture.error) {
-    throw remoteCapture.error;
-  }
-
   try {
+    if (remoteCapture.error) {
+      throw remoteCapture.error;
+    }
     if (remoteCapture.status !== 0) {
       throw new Error("Failed to capture an Android screenshot.");
     }
 
+    options.confirmWindow?.("after-fallback");
     const pullResult = runSpawnSync(
       adbPath,
       ["-s", serial, "pull", remotePath, outputPath],
@@ -3156,7 +3385,9 @@ function runCapture(command, args, options = {}) {
     );
   }
 
-  return result.stdout || "";
+  return options.includeStderr
+    ? `${result.stdout || ""}\n${result.stderr || ""}`
+    : result.stdout || "";
 }
 
 function runChecked(command, args, options = {}) {
@@ -3210,6 +3441,7 @@ function runAdbInstall(adbPath, serial, targetApkPath, options = {}) {
 function parseCliOptions(argv) {
   const options = {
     emulator: false,
+    buildOnly: false,
     skipBuild: false,
     screenshot: null,
     avd: null,
@@ -3223,10 +3455,16 @@ function parseCliOptions(argv) {
     autoTarget: false,
     transferMetroOwnership: null,
     isolatedQaInstall: false,
+    qaInstance: null,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+
+    if (arg === "--build-only") {
+      options.buildOnly = true;
+      continue;
+    }
 
     if (arg === "--emulator") {
       options.emulator = true;
@@ -3255,6 +3493,11 @@ function parseCliOptions(argv) {
 
     if (arg === "--isolated-qa-install") {
       options.isolatedQaInstall = true;
+      continue;
+    }
+
+    if (arg === "--qa-instance") {
+      options.qaInstance = normalizeAndroidQaInstance(readCliValue(argv, ++index, "--qa-instance"));
       continue;
     }
 
@@ -3312,6 +3555,14 @@ function parseCliOptions(argv) {
     throw new Error(`Unknown option: ${arg}`);
   }
 
+  if (options.buildOnly && (options.emulator || options.autoTarget || options.serial || options.avd
+      || options.skipBuild || options.screenshot || options.port || options.keepMetroForeground
+      || options.clearMetroCache || options.transferMetroOwnership || options.launchDelayMs)) {
+    throw new Error("--build-only cannot be combined with device, launch, Metro, or skip-build options.");
+  }
+  if (options.qaInstance !== null && !options.isolatedQaInstall) {
+    throw new Error("--qa-instance requires --isolated-qa-install.");
+  }
   if (options.keepMetroForeground && options.transferMetroOwnership) {
     throw new Error("--keep-metro-foreground cannot be combined with --transfer-metro-ownership.");
   }
@@ -3335,6 +3586,7 @@ function readCliValue(argv, index, flagName) {
 
 function printHelp() {
   console.log("Usage: node ./scripts/android-smoke.js [options]");
+  console.log("  --build-only               Build and verify a targeted APK without accessing devices.");
   console.log("");
   console.log("Options:");
   console.log("  --emulator                 Use an Android emulator instead of a connected phone");
@@ -3346,6 +3598,7 @@ function printHelp() {
   console.log("  --keep-metro-foreground    Keep an owned Metro attached until Ctrl+C");
   console.log("  --clear-metro-cache        Start a fresh Metro and reset its disk cache");
   console.log("  --isolated-qa-install      Install the repository-owned side-by-side .qa package");
+  console.log("  --qa-instance <name>       Select a single lowercase named QA instance (requires isolated QA)");
   console.log("  --transfer-metro-ownership <path> Internal: hand an owned Metro PID to a parent runner");
   console.log("  --apk-variant <variant>    Install debug or release APK (default: debug)");
   console.log("  --target-abi <abi>         Build and verify universal, arm64-v8a, or x86_64");
@@ -3381,14 +3634,6 @@ function parseTargetAbi(value) {
   return normalized;
 }
 
-function resolveAndroidQaApplicationId(defaultApplicationId, isolatedQaInstall = false) {
-  const normalizedDefault = `${defaultApplicationId || ""}`.trim();
-  if (!normalizedDefault) {
-    return null;
-  }
-  return isolatedQaInstall ? `${normalizedDefault}.qa` : normalizedDefault;
-}
-
 function buildGradleAssembleArgs(assembleTask, targetAbi = "universal", options = {}) {
   const normalizedAssembleTask = `${assembleTask || ""}`.trim();
   if (!normalizedAssembleTask) {
@@ -3400,11 +3645,14 @@ function buildGradleAssembleArgs(assembleTask, targetAbi = "universal", options 
     : [normalizedAssembleTask, `-PreactNativeArchitectures=${normalizedTargetAbi}`];
   const defaultApplicationId = readExpoConfig().packageName;
   const requestedApplicationId = `${options.applicationId || defaultApplicationId || ""}`.trim();
-  const isolatedQaApplicationId = `${defaultApplicationId}.qa`;
+  const qaInstance = normalizeAndroidQaInstance(options.qaInstance
+    ?? (options.env || androidBuildEnvironment).POCKET_AI_ANDROID_QA_INSTANCE);
+  const isolatedQaApplicationId = resolveAndroidQaApplicationId(defaultApplicationId, true, qaInstance);
   if (
     !requestedApplicationId
     || !defaultApplicationId
     || ![defaultApplicationId, isolatedQaApplicationId].includes(requestedApplicationId)
+    || (qaInstance !== null && requestedApplicationId !== isolatedQaApplicationId)
   ) {
     throw new Error("Android QA applicationId must be the repository package or its isolated .qa package.");
   }
@@ -3423,7 +3671,7 @@ function assertSmokeBuildOverrideContract(gradleArgs = null, options = {}) {
   const resolvedGradleArgs = gradleArgs || buildGradleAssembleArgs(
     `app:assemble${resolvedVariant[0].toUpperCase()}${resolvedVariant.slice(1)}`,
     resolvedAbi,
-    { applicationId: options.applicationId }
+    { applicationId: options.applicationId, qaInstance: options.qaInstance, env: options.env }
   );
   assertAndroidBuildOverrideContract(options.projectRoot || projectRoot, {
     ...options,
@@ -3469,6 +3717,10 @@ function wakeAndUnlockDevice(adbPath, serial, options = {}) {
 }
 
 module.exports = {
+  buildQaApkWithoutDevice,
+  evaluateTargetedApkPackaging,
+  assertImmutableBuildReuse,
+  writePreinstallAbiDiagnostic,
   assertSmokeBuildOverrideContract,
   areStringArraysEqual,
   buildGradleAssembleArgs,
@@ -3487,7 +3739,12 @@ module.exports = {
   ensureMetroServer,
   dismissExternalLauncherAnrDialog,
   isInsufficientStorageInstallFailure,
+  isAppOnlyHierarchy,
+  hasFullscreenAppWindow,
+  saveScreenshot,
   isAppJsReadyUiHierarchy,
+  isFreshDocumentQaInstall,
+  launchEmbeddedAppAndWait,
   launchInstalledApp,
   parseDumpsysPackageOutput,
   parseApplicationAtFaultPackage,
@@ -3501,6 +3758,7 @@ module.exports = {
   parseTargetAbi,
   parsePackagePathOutput,
   readProcessIdentity,
+  captureAndroidUiHierarchy,
   readAndroidUiHierarchy,
   readWindowsProcessTreeIdentities,
   resolveLauncherActivity,

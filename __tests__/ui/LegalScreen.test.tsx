@@ -69,7 +69,7 @@ describe('LegalScreen', () => {
   });
 
   it('renders all disclosure sections', () => {
-    const { getByText, getByTestId } = render(
+    const { getByText, getByTestId, queryByText } = render(
       <SafeAreaProvider
         initialMetrics={{
           frame: { x: 0, y: 0, width: 390, height: 844 },
@@ -82,6 +82,8 @@ describe('LegalScreen', () => {
 
     expect(getByText('legal.title')).toBeTruthy();
     expect(getByText('legal.introTitle')).toBeTruthy();
+    expect(getByText('legal.introDescription')).toBeTruthy();
+    expect(queryByText('legal.eyebrow')).toBeNull();
     expect(getByTestId('legal-section-on-device')).toBeTruthy();
     expect(getByTestId('legal-section-network')).toBeTruthy();
     expect(getByTestId('legal-section-storage')).toBeTruthy();

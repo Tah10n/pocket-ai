@@ -26,7 +26,7 @@ pub(crate) const ABI_SCHEMA_VERSION: u32 = 1;
 pub(crate) const ANYDOC_VERSION: &str = "0.1.7";
 pub(crate) const ANYDOC_COMMIT: &str = "4a45addbd607e8b59f0c263bca26aab228e10370";
 pub(crate) const PDF_INSPECTOR_COMMIT: &str = "1c32e4bd691bde83778ffef235019c8feac0c0c5";
-pub(crate) const PATCH_REVISION: &str = "pocket-mobile-3";
+pub(crate) const PATCH_REVISION: &str = "pocket-mobile-4";
 
 #[cfg(test)]
 mod provenance_tests {
@@ -69,6 +69,17 @@ mod provenance_tests {
                 "Cargo.lock does not match UPSTREAM.json for {component}"
             );
         }
+    }
+
+    #[test]
+    fn document_readers_share_one_zip_dependency() {
+        // The root manifest enforces the patched minimum. A second copy in a
+        // vendored reader could silently retain the previous major version.
+        let count = include_str!("../Cargo.lock")
+            .lines()
+            .filter(|line| line.trim() == "name = \"zip\"")
+            .count();
+        assert_eq!(count, 1);
     }
 
     fn locked_package_has_version(lock: &str, name: &str, version: &str) -> bool {

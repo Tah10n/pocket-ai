@@ -1,5 +1,5 @@
 import type { LlmChatMessage, LlmContentPart } from '../types/chat';
-import { getChatImageAttachmentMediaPaths } from './chatImageAttachments';
+import { getChatVisionAttachmentMediaPaths, isPreparedVideoAttachment } from './chatVideoAttachments';
 
 type SignatureHashState = {
   primary: number;
@@ -44,7 +44,7 @@ function getInferenceMessageMediaPaths(message: LlmChatMessage): string[] {
     ...(message.contentParts
       ?.filter((part) => part.type === 'image_url')
       .map((part) => part.image_url.url) ?? []),
-    ...getChatImageAttachmentMediaPaths(message.attachments),
+    ...getChatVisionAttachmentMediaPaths(message.attachments),
   ]
     .map((path) => path.trim())
     .filter((path) => path.length > 0)));
@@ -66,11 +66,16 @@ export function buildLlmInferenceMessagesSignature(messages: readonly LlmChatMes
   for (const message of messages) {
     appendSignatureSegment(state, message.role);
     appendSignatureSegment(state, message.content);
+    appendSignatureSegment(state, JSON.stringify(message.tool_calls ?? []));
+    appendSignatureSegment(state, message.tool_call_id ?? '');
 
     const mediaPaths = getInferenceMessageMediaPaths(message);
     appendSignatureSegment(state, String(mediaPaths.length));
     for (const mediaPath of mediaPaths) {
       appendSignatureSegment(state, mediaPath);
+    }
+    for (const attachment of message.attachments ?? []) {
+      if (isPreparedVideoAttachment(attachment)) appendSignatureSegment(state, attachment.video.sha256);
     }
 
     const contentParts = message.contentParts ?? [];

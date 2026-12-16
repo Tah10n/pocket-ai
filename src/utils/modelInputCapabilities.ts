@@ -963,7 +963,9 @@ export function resolveEffectiveInputCapabilities({
   const image = text && model ? hasReadyRuntimeSupport(model, 'vision') : false;
   const audio = text && model ? hasReadyRuntimeSupport(model, 'audio') : false;
   const document = text && processorRegistry?.document === true;
-  const videoFrames = false;
+  // The platform prepares a silent clip. llama.rn gives the frames to the
+  // vision projector; a native video modality is not inferred from tags.
+  const videoFrames = image && processorRegistry?.videoFrames === true;
   const videoAudio = false;
   const reasons: EffectiveInputCapabilities['reasons'] = {};
 
@@ -977,7 +979,7 @@ export function resolveEffectiveInputCapabilities({
     reasons.document = !text ? 'model_not_ready' : 'document_processor_unavailable';
   }
   if (!videoFrames) {
-    reasons.videoFrames = 'video_processing_disabled';
+    reasons.videoFrames = reasons.image ?? 'video_processing_disabled';
   }
   if (!videoAudio) {
     reasons.videoAudio = 'video_processing_disabled';

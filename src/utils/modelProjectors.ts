@@ -1,4 +1,5 @@
 import type { ModelArtifactRole, ProjectorArtifact } from '../types/multimodal';
+import { LifecycleStatus, type ModelMetadata } from '../types/models';
 import { normalizeHuggingFaceFilePath } from './huggingFaceUrls';
 
 const PROJECTOR_FILE_NAME_PATTERN =
@@ -8,6 +9,15 @@ const QUANTIZATION_TOKEN_PATTERN =
   /^(q\d(?:_[a-z0-9]+)*|iq\d(?:_[a-z0-9]+)*|f16|fp16|bf16|q8(?:_[a-z0-9]+)?)$/iu;
 const SIMPLE_PROJECTOR_IDENTITY_PATTERN = /^[a-z0-9._-]+$/u;
 const RESERVED_EXACT_IDENTITY_SUFFIX_PATTERN = /-exact-path-[0-9a-f]+(?:_[0-9a-f]+)*$/u;
+
+/** A standalone choice only starts a transfer when the base model is already installed. */
+export function shouldDownloadProjectorOnSelection(
+  model: Pick<ModelMetadata, 'lifecycleStatus'>,
+  file: Pick<ProjectorArtifact, 'lifecycleStatus'> | undefined,
+): boolean {
+  return (model.lifecycleStatus === LifecycleStatus.DOWNLOADED || model.lifecycleStatus === LifecycleStatus.ACTIVE)
+    && (file?.lifecycleStatus === 'available' || file?.lifecycleStatus === 'failed' || file?.lifecycleStatus === 'paused');
+}
 
 function getBaseFileName(fileName: string): string {
   const normalizedPath = fileName.trim();
@@ -93,6 +103,37 @@ export function isProjectorFileName(fileName: string): boolean {
   return normalized !== null
     && GGUF_EXTENSION_PATTERN.test(normalized)
     && PROJECTOR_FILE_NAME_PATTERN.test(normalized);
+}
+
+// llama-imatrix writes a GGUF too. Quantized model files often mention
+// the calibration method, including after the quantization label.
+function isCalibrationMatrix(stem: string): boolean {
+  if (!/^imatrix(?:$|[._ -])|[._ -]imatrix$/u.test(stem)) return false;
+  return !/(?:^|[._ -])(?:i?q\d|[a-z]*fp\d|bf16|f16|f32|tq\d|[1-8]bit)/u.test(stem);
+}
+
+/** Filename evidence identifies a possible companion, not native compatibility.
+ * Keep merged model names eligible: a LoRA-trained full model is still a model.
+ */
+export function isManagedCompanionFileName(fileName: string, options?: { allowDraft?: boolean }): boolean {
+  const normalized = normalizeFileName(fileName);
+  if (!GGUF_EXTENSION_PATTERN.test(normalized)) return false;
+  const base = normalized.replace(GGUF_EXTENSION_PATTERN, '');
+  if (isCalibrationMatrix(base)
+    || /^(?:ggml[._ -])?vocab(?:[._ -]|$)|[._ -]vocab$/u.test(base)
+    || /(?:^|[._ -])patch[._ -]all[._ -]\d+$/u.test(base)
+    || /(?:^|[._ -])dflash\d*(?:[._ -]|$)/u.test(base)) return true;
+  const stem = base
+    .replace(/[._-](?:q\d(?:_[a-z0-9]+)*|iq\d(?:_[a-z0-9]+)*|f16|fp16|bf16|f32|fp32)$/iu, '')
+    // An adapter's rank may sit between its role and its precision (LoRA-r2-F16).
+    .replace(/((?:^|[._ -])(?:lora|adapter(?:[._ -]model)?))[._ -]r(?:ank)?[._ -]?\d+$/u, '$1');
+  // Only a terminal, delimited token is evidence. Many full models use a
+  // LoRA training name, including explicitly merged weights in either order.
+  if (/(?:^|[._ -])(?:merged|full)[._ -]lora$/u.test(stem)) return false;
+  return /(?:^|[._ -])(?:lora|adapter(?:[._ -]model)?|codec|vocoder)$/u.test(stem)
+    || /(?:^|[._ -])(?:vision[._ -]encoder|control[._ -]vector|refusal[._ -]direction)$/u.test(stem)
+    || (!options?.allowDraft && /(?:^|[._ -])draft$/u.test(stem))
+    || /^(?:wavtokenizer|encodec)(?:[-_.]|$)/u.test(stem);
 }
 
 export function resolveModelArtifactRole(fileName: string): ModelArtifactRole {

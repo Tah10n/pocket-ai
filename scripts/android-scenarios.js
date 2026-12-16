@@ -1,10 +1,23 @@
 #!/usr/bin/env node
+const { sanitizeLocalToolsHistory, validateColdLocalToolsHistory, sanitizeLocalToolsEvidence, waitForLocalToolsEvidence,
+  sanitizeLocalToolsRecoveryEvidence, waitForLocalToolsRecoveryEvidence } = require("./lib/local-tools-evidence");
+const { sanitizeDocumentRetrievalEvidence, waitForDocumentRetrievalEvidence } = require("./lib/document-retrieval-evidence");
+const { sanitizeDocumentIndexPublicationEvidence, waitForDocumentIndexPublicationEvidence } = require("./lib/document-index-publication-evidence");
+const { sanitizeTtsEvidence, validateTtsEvidence, validateTtsPlaybackEvidence } = require("./lib/tts-evidence");
+const { validateStage7CopiedClips, sanitizeAudioStage7Evidence, validateAudioStage7Evidence, validateStage7MicInjectionReceipt } = require('./lib/audio-stage7-evidence');
+const { createTtsPublicSnapshotReader, getTtsControlIds, getTtsControlTap, runTtsPublicControls } = require("./lib/tts-public-controls");
+const { resolveExternalTtsDirectory, exportLocalTtsClip, assertTtsPrivateFileAccess } = require("./lib/tts-local-export");
+const { normalizeAndroidQaInstance } = require("./android-qa-application-id");
 
+const { randomBytes } = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { sanitizeModelResourcesEvidence, waitForModelResourcesEvidence } = require("./lib/model-resources-evidence");
+const { sanitizeStage3Evidence, waitForStage3Evidence } = require("./lib/stage3-evidence");
 const { spawnSync } = require("child_process");
 const {
   buildGradleAssembleArgs,
+  captureAndroidUiHierarchy,
   captureOwnedProcessOwnership,
   dismissExternalLauncherAnrDialog,
   ensureMetroServer,
@@ -56,6 +69,7 @@ const CATALOG_SCENARIOS = [
 const STATE_MUTATING_CATALOG_SCENARIOS = [
   "variant-picker-smoke",
   "hf-catalog-hardening",
+  "model-files-keyboard",
   "memory-fit-badges",
   "memory-fit-download-warning",
 ];
@@ -105,6 +119,11 @@ const SCENARIO_PACK_SCENARIOS = {
   "attachments-prepared-send": PREPARED_ATTACHMENT_SEND_SCENARIOS,
   "branch-regeneration": BRANCH_REGENERATION_SCENARIOS,
   documents: DOCUMENT_SCENARIOS,
+  inference: ["runtime-inference-lifecycle", "runtime-model-resources", "runtime-stage3", "runtime-local-tools"],
+  retrieval: ["runtime-inference-lifecycle", "runtime-model-resources", "runtime-stage3", "runtime-local-tools", "runtime-document-retrieval"],
+  "retrieval-publication": ["runtime-inference-lifecycle", "runtime-model-resources", "runtime-stage3", "runtime-local-tools", "runtime-document-index-publication"],
+  tts: ["runtime-inference-lifecycle", "runtime-model-resources", "runtime-stage3", "runtime-local-tools", "runtime-document-index-publication", "runtime-local-tts-tokens", "runtime-local-tts-continuous"],
+  "audio-voices": ['runtime-stage7-recording', 'runtime-stage7-audio-input', 'runtime-stage7-voices'],
   "document-benchmark": DOCUMENT_BENCHMARK_SCENARIOS,
   "dependency-ui": [
     ...CORE_SCENARIOS,
@@ -139,11 +158,11 @@ const projectRoot = path.resolve(__dirname, "..");
 const appConfigPath = path.join(projectRoot, "app.json");
 const artifactsRoot = path.join(projectRoot, "artifacts", "android-scenarios");
 const androidRoot = path.join(projectRoot, "android");
-const dumpPathOnDevice = "/sdcard/window_dump.xml";
 const expoConfig = readExpoConfig();
 const appPackageName = resolveAndroidQaApplicationId(
   expoConfig.packageName,
-  cliOptions.isolatedQaInstall
+  cliOptions.isolatedQaInstall,
+  cliOptions.qaInstance ?? (require.main === module ? process.env.POCKET_AI_ANDROID_QA_INSTANCE : null)
 );
 const appSchemeName = expoConfig.scheme;
 const homeLauncherLabel = "Pocket AI";
@@ -189,11 +208,14 @@ const CLOSE_APP_LABELS = ["Close app", "Закрыть приложение"];
 const WAIT_LABELS = ["Wait", "Подождать"];
 const APP_NOT_RESPONDING_LABEL_FRAGMENTS = ["isn't responding", "не отвечает"];
 const NEW_CHAT_LABELS = ["New Chat", "Новый чат"];
+const ANDROID_UI_LOCALES = [
+  require("../src/i18n/locales/en.json"),
+  require("../src/i18n/locales/ru.json"),
+];
 const CHAT_EMPTY_LABELS = [
   "No messages yet",
   "Сообщений пока нет",
-  "Load a model to continue chatting",
-  "Загрузите модель, чтобы продолжить чат",
+  ...ANDROID_UI_LOCALES.map(({ chat }) => chat.loadModelWarning),
 ];
 const CHAT_ROUTE_LABELS = [
   ...CHAT_EMPTY_LABELS,
@@ -201,8 +223,7 @@ const CHAT_ROUTE_LABELS = [
   "Начать новый чат",
   "Open model controls",
   "Открыть параметры модели",
-  "Open the preset picker for this chat",
-  "Открыть выбор пресета для этого чата",
+  ...ANDROID_UI_LOCALES.map((locale) => locale.chat.headerPresetAccessibilityLabel),
   "Ask local AI...",
   "Спросите локальный ИИ...",
   "Chat message input",
@@ -244,34 +265,21 @@ const DOCUMENT_RACE_SETTLEMENT_MARGIN_MS = 5_000;
 const DOCUMENT_RACE_POST_CANCEL_HORIZON_MS =
   DOCUMENT_NATIVE_CONVERSION_DEADLINE_MS + DOCUMENT_RACE_SETTLEMENT_MARGIN_MS;
 const DOCUMENT_RACE_SENTINEL_POLL_INTERVAL_MS = 1_000;
-const DOCUMENT_QA_REMOTE_DIRECTORY = "/sdcard/Download/PocketAI-Document-QA";
-const DOCUMENT_QA_REMOTE_DIRECTORY_NAME = "PocketAI-Document-QA";
 const DOCUMENT_PICKER_SEARCH_RESOURCE_IDS = ["option_menu_search", "action_search"];
 const DOCUMENT_PICKER_SEARCH_LABELS = ["Search", "Поиск"];
 const DOCUMENT_PICKER_CONFIRM_LABELS = ["Open", "Открыть", "Select", "Выбрать"];
 const DOCUMENT_PICKER_SHOW_ROOTS_LABELS = ["Show roots", "Показать корни"];
 const DOCUMENT_PICKER_DOWNLOAD_LABELS = ["Download", "Downloads", "Загрузки"];
-const DOCUMENT_ERROR_LABELS_BY_CODE = {
-  corrupt_document: [
-    "This document is damaged or does not match its file type.",
-    "Документ повреждён или не соответствует своему типу файла.",
-  ],
-  encrypted_document: [
-    "Password-protected documents cannot be processed.",
-    "Документы, защищённые паролем, нельзя обработать.",
-  ],
-  resource_limit: [
-    "The document is too complex to process safely on this device.",
-    "Документ слишком сложный для безопасной обработки на этом устройстве.",
-  ],
+const DOCUMENT_ERROR_KEYS = {
+  corrupt_document: "chatAttachmentDocumentCorrupt",
+  encrypted_document: "chatAttachmentDocumentEncrypted",
+  resource_limit: "chatAttachmentDocumentResourceLimit",
 };
 const MODELS_FILTER_TOGGLE_RESOURCE_ID = "models-filter-toggle";
 const MODELS_FILTER_PANEL_RESOURCE_ID = "models-filter-panel";
 const MODELS_FILTER_CLEAR_RESOURCE_ID = "models-filter-clear";
 const MODELS_SORT_TOGGLE_RESOURCE_ID = "models-sort-toggle";
 const MODELS_SORT_PANEL_RESOURCE_ID = "models-sort-panel";
-const MODELS_FILTER_SIZE_LARGE_RESOURCE_ID = "filter-option-size-large";
-const MODELS_FILTER_NO_TOKEN_REQUIRED_RESOURCE_ID = "filter-option-no-token-required";
 const MODEL_WARMUP_BANNER_RESOURCE_ID = "model-warmup-banner-container";
 const MODEL_WARMUP_LABEL_FRAGMENTS = [
   "Initializing",
@@ -302,38 +310,25 @@ const REMOVE_ATTACHMENT_LABELS = [
   "Remove attached image 1 of 1",
   "Удалить прикрепленное изображение 1 из 1",
 ];
-const IMAGE_ATTACHMENT_TEXT_ONLY_FALLBACK_LABELS = [
-  "This model supports text chat only.",
-  "Download the vision projector before attaching images.",
-  "Choose the matching vision projector before attaching images.",
-  "The vision projector is still downloading.",
-  "Vision support is initializing.",
-  "Vision support could not start. Text chat is still available.",
-  "Choose and load a vision-capable model before attaching images.",
-  "Image attachments are disabled while editing an earlier message.",
-  "Vision chat is not supported by this runtime.",
-  "Эта модель поддерживает только текстовый чат.",
-  "Скачайте vision-проектор, прежде чем прикреплять изображения.",
-  "Выберите подходящий vision-проектор, прежде чем прикреплять изображения.",
-  "Vision-проектор еще скачивается.",
-  "Поддержка изображений инициализируется.",
-  "Не удалось запустить поддержку изображений. Текстовый чат по-прежнему доступен.",
-  "Выберите и загрузите модель с поддержкой изображений, прежде чем прикреплять изображения.",
-  "Вложения с изображениями отключены при редактировании предыдущего сообщения.",
-  "Чат с изображениями не поддерживается этим runtime.",
-];
-const LOADED_TEXT_ATTACHMENT_FALLBACK_LABELS = [
-  "This model supports text chat only.",
-  "Download the vision projector before attaching images.",
-  "Choose the matching vision projector before attaching images.",
-  "Vision support could not start. Text chat is still available.",
-  "Vision chat is not supported by this runtime.",
-  "Эта модель поддерживает только текстовый чат.",
-  "Скачайте vision-проектор, прежде чем прикреплять изображения.",
-  "Выберите подходящий vision-проектор, прежде чем прикреплять изображения.",
-  "Не удалось запустить поддержку изображений. Текстовый чат по-прежнему доступен.",
-  "Чат с изображениями не поддерживается этим runtime.",
-];
+const VISION_READINESS_MESSAGES = ANDROID_UI_LOCALES.map((locale) => locale.chat.visionReadiness);
+const IMAGE_ATTACHMENT_TEXT_ONLY_FALLBACK_LABELS = VISION_READINESS_MESSAGES.flatMap((labels) => [
+  labels.textOnly,
+  labels.missingProjector,
+  labels.ambiguousProjector,
+  labels.projectorDownloading,
+  labels.initializing,
+  labels.failed,
+  labels.noModel,
+  labels.editingMessage,
+  labels.unsupported,
+]);
+const LOADED_TEXT_ATTACHMENT_FALLBACK_LABELS = VISION_READINESS_MESSAGES.flatMap((labels) => [
+  labels.textOnly,
+  labels.missingProjector,
+  labels.ambiguousProjector,
+  labels.failed,
+  labels.unsupported,
+]);
 const PREPARED_ASSISTANT_RESPONSE_ERROR_LABELS = [
   "Action failed",
   "Something went wrong",
@@ -427,28 +422,22 @@ const ASSISTANT_MESSAGE_COMPLETE_RESOURCE_ID_FRAGMENT = "assistant-message-state
 const NO_MODEL_STATE_LABELS = [
   "NO MODEL LOADED",
   "МОДЕЛЬ НЕ ЗАГРУЖЕНА",
-  "Load a model to continue chatting",
-  "Загрузите модель, чтобы продолжить чат",
+  ...ANDROID_UI_LOCALES.map(({ chat }) => chat.loadModelWarning),
   "Choose a local model",
   "Выберите локальную модель",
-  "Load Model",
-  "Загрузить модель",
+  ...ANDROID_UI_LOCALES.map(({ chat }) => chat.loadModel),
   "Download Model",
   "Скачать модель",
   "Browse Models",
   "Открыть каталог",
 ];
 const MODELS_TAB_LABELS = ["Models", "Модели"];
-const MODEL_CATALOG_LABELS = ["Model Catalog", "Каталог моделей"];
+const MODEL_CATALOG_LABELS = ["Chat models", "Модели для чата", "Model Catalog", "Каталог моделей"];
 const ALL_MODELS_LABELS = ["All Models", "Все модели"];
 const DOWNLOADED_TAB_LABELS = ["Downloaded", "Загруженные"];
-const MODELS_FILTER_TOGGLE_LABELS = ["Filters", "Фильтры"];
-const MODELS_FILTER_SIZE_LARGE_LABELS = ["> 5 GB", "> 5 ГБ"];
-const MODELS_FILTER_NO_TOKEN_REQUIRED_LABELS = ["No token required", "Без токена"];
-const MODELS_FILTER_CLEAR_LABELS = ["Clear", "Очистить"];
 const CLEAR_FILTERS_LABELS = ["Clear filters", "Очистить фильтры"];
-const MOST_DOWNLOADED_LABELS = ["Most downloaded", "Самые скачиваемые"];
-const MOST_POPULAR_LABELS = ["Most popular", "Самые популярные"];
+const MOST_DOWNLOADED_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.models.sortMostDownloaded);
+const MOST_POPULAR_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.models.sortMostPopular);
 const SETTINGS_TAB_LABELS = ["Settings", "Настройки"];
 const SETTINGS_TITLE_LABELS = ["Settings", "Настройки"];
 const THEME_STYLE_LABELS = ["Visual Style", "Визуальный стиль"];
@@ -467,7 +456,7 @@ const THEME_STYLE_SHEET_RESOURCE_ID = "settings-theme-style-sheet";
 const THEME_MODE_CONTROL_RESOURCE_ID = "settings-theme-mode-control";
 const LANGUAGE_ROW_LABELS = ["Language", "Язык"];
 const STORAGE_MANAGER_LABELS = ["Storage Manager", "Управление хранилищем"];
-const CLEAR_ACTIVE_CACHE_LABELS = ["Clear Active Cache", "Очистить активный кэш"];
+const CLEAR_ACTIVE_CACHE_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.storageManager.clearCacheTitle);
 const STORAGE_CLEAR_CACHE_RESOURCE_ID = "storage-manager-clear-cache";
 const STORAGE_CLEAR_CHAT_RESOURCE_ID = "storage-manager-clear-chat";
 const ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID = "android:id/button1";
@@ -477,7 +466,7 @@ const PERFORMANCE_COPY_TRACE_LABELS = ["Copy trace", "Копировать тр�
 const PERFORMANCE_DUMP_TO_LOGCAT_LABELS = ["Dump to logcat", "Выгрузить в logcat"];
 const PERFORMANCE_ENABLE_INSTRUMENTATION_LABELS = ["Enable instrumentation", "Включить инструментацию"];
 const HF_TOKEN_LABELS = ["Hugging Face Token", "Токен Hugging Face"];
-const ACCESS_TOKEN_LABELS = ["Access token", "Токен доступа"];
+const ACCESS_TOKEN_LABELS = ANDROID_UI_LOCALES.map((locale) => locale.settings.huggingFaceTokenInputLabel);
 const TOKEN_PURPOSE_LABELS = ["What this token does", "Что делает этот токен"];
 const GET_TOKEN_LABELS = ["Get token", "Получить токен"];
 const ACTIVE_MODEL_CTA_LABELS = [
@@ -517,31 +506,19 @@ const MODEL_CATALOG_EMPTY_OR_ERROR_LABELS = [
   "The model could not be loaded",
   "Не удалось загрузить модель",
 ];
-const RAM_FIT_BADGE_LABELS = [
-  "Fits in RAM",
-  "Won't fit RAM",
-  "Likely OOM",
-  "Near RAM limit",
-  "RAM fit unknown",
-  "RAM Warning",
-  "Помещается в RAM",
-  "Не влезет в RAM",
-  "Вероятен OOM",
-  "На пределе RAM",
-  "Неизвестно по RAM",
-  "Риск по RAM",
-];
 const RAM_FIT_RISK_BADGE_LABELS = [
-  "Won't fit RAM",
+  ...ANDROID_UI_LOCALES.flatMap(({ models }) => [
+    models.ramLikelyOom,
+    models.ramBorderline,
+    models.ramFitUnknown,
+    models.ramWarning,
+  ]),
   "Likely OOM",
-  "Near RAM limit",
-  "RAM fit unknown",
-  "RAM Warning",
-  "Не влезет в RAM",
   "Вероятен OOM",
-  "На пределе RAM",
-  "Неизвестно по RAM",
-  "Риск по RAM",
+];
+const RAM_FIT_BADGE_LABELS = [
+  ...ANDROID_UI_LOCALES.map(({ models }) => models.ramFitYes),
+  ...RAM_FIT_RISK_BADGE_LABELS,
 ];
 const DOWNLOAD_CTA_LABELS = [
   "Download",
@@ -680,6 +657,8 @@ const DOCUMENT_QA_HOST_CHECKPOINTS = new Set([
   "prompt-injected",
   "keyboard-dismissed",
   "send-tapped",
+  "turn-confirmed",
+  "stop-check",
   "stop-tapped",
   "cancel-settled",
   "thread-switch-tapped",
@@ -1012,6 +991,7 @@ async function main() {
             scenario,
             context,
             logcatCollector,
+            error,
           });
           results.push({
             id: scenario.id,
@@ -1094,36 +1074,13 @@ async function main() {
       }
 
       try {
-        const screenshotPath = context.captureScreenshot("run-failed.png");
-        const uiDumpPath = path.join(artifactsRoot, "run-failed.xml");
-        fs.writeFileSync(uiDumpPath, dumpUiHierarchy(adbPath, serial));
-
-        const logcatPath = path.join(artifactsRoot, "run-failed-logcat.txt");
-        const packageUid = resolveAndroidPackageUid(adbPath, serial, appPackageName);
-        const logcat = runCapture(adbPath, [
-          "-s",
-          serial,
-          "logcat",
-          "-b",
-          "all",
-          `--uid=${packageUid}`,
-          "-d",
-          "-t",
-          "400",
-          "-v",
-          "threadtime",
-        ], {
-          allowFailure: true,
-        });
-        fs.writeFileSync(logcatPath, sanitizeQaLogcat(logcat));
+        const evidence = captureRunnerFailureEvidence({ adbPath, serial, context, selectedScenarios });
 
         results.push({
           id: "runner-failure",
           status: "failed",
           durationMs: 0,
-          screenshotPath,
-          uiDumpPath,
-          logcatPath,
+          ...evidence,
           error: error instanceof Error ? error.message : String(error),
         });
         writeReport(results);
@@ -1178,16 +1135,60 @@ async function main() {
   }
 }
 
+function isRuntimeScenario(scenario) {
+  return scenario.id.startsWith("runtime-");
+}
+
+function captureRunnerFailureEvidence({ adbPath, serial, context, selectedScenarios }) {
+  // Report I/O and cleanup can also fail after a runtime check has closed the
+  // app. No fallback path may dump the next foreground window or its XML.
+  if (selectedScenarios.some(isRuntimeScenario)) {
+    return { screenshotPath: null };
+  }
+  const screenshotPath = context.captureScreenshot("run-failed.png");
+  const uiDumpPath = path.join(artifactsRoot, "run-failed.xml");
+  fs.writeFileSync(uiDumpPath, dumpUiHierarchy(adbPath, serial));
+
+  const logcatPath = path.join(artifactsRoot, "run-failed-logcat.txt");
+  const packageUid = resolveAndroidPackageUid(adbPath, serial, appPackageName);
+  const logcat = runCapture(adbPath, [
+    "-s",
+    serial,
+    "logcat",
+    "-b",
+    "all",
+    `--uid=${packageUid}`,
+    "-d",
+    "-t",
+    "400",
+    "-v",
+    "threadtime",
+  ], {
+    allowFailure: true,
+  });
+  fs.writeFileSync(logcatPath, sanitizeQaLogcat(logcat));
+  return { screenshotPath, uiDumpPath, logcatPath };
+}
+
 function captureFailedScenarioEvidence({
   adbPath,
   serial,
   scenario,
   context,
   logcatCollector = null,
+  error = null,
 }) {
+  if (scenario.id === "native-glass-theme-matrix" && error?.themeFailureEvidence) {
+    return error.themeFailureEvidence;
+  }
   try {
     if (scenario.evidencePolicy === DOCUMENT_EVIDENCE_POLICY) {
       return { evidencePolicy: DOCUMENT_EVIDENCE_POLICY };
+    }
+    // The runtime checks force-stop their package on error. The next window
+    // can be the user's launcher. Keep the sanitized step report only.
+    if (isRuntimeScenario(scenario)) {
+      return { screenshotPath: null };
     }
     if (!scenario.captureFullEvidence) {
       return { screenshotPath: context.captureScreenshot(`${scenario.id}-failed.png`) };
@@ -1453,6 +1454,53 @@ function createScenarioContext(adbPath, serial) {
   };
 }
 
+function settingsViewport(snapshot) {
+  const route = resolveSelectedBottomTabDestination(snapshot, "bottom-tab-settings", "settings-screen-content");
+  const header = findResourceIdInSnapshot(snapshot, "settings-header", { visibleOnly: true });
+  const viewport = snapshot.viewportBounds;
+  if (!route || !header || !viewport
+    || findResourceIdInSnapshot(snapshot, THEME_STYLE_SHEET_RESOURCE_ID, { visibleOnly: true })) {
+    return null;
+  }
+  const content = route.destination.bounds;
+  const scroll = findResourceIdInSnapshot(snapshot, "settings-scroll", { visibleOnly: true })?.bounds ?? content;
+  return {
+    top: Math.max(content.top, scroll.top, viewport.top, header.bounds.bottom),
+    bottom: Math.min(content.bottom, scroll.bottom, route.tab.bounds.top,
+      viewport.bottom - resolveTapSafeBottomInsetPx(viewport)),
+    left: Math.max(content.left, scroll.left, viewport.left),
+    right: Math.min(content.right, scroll.right, viewport.right),
+  };
+}
+
+function resolveSettingsSwipe(snapshot, direction, maxDistancePx) {
+  const area = settingsViewport(snapshot);
+  if (!area) throw new Error("Settings swipe requires its selected tab, destination and header bounds.");
+  const { top, bottom, left, right } = area;
+  if (bottom - top < 320 || right - left < 80) {
+    throw new Error("Settings viewport cannot provide a safe swipe distance.");
+  }
+  const inset = Math.min(120, Math.floor((bottom - top) * 0.2));
+  const upper = top + inset;
+  const lower = bottom - inset;
+  const distance = Math.min(lower - upper, maxDistancePx);
+  // On a busy emulator a short input swipe can register as a tap. Keep both
+  // endpoints clear of actions, including the search and speech cards.
+  const actions = snapshot.nodes.filter((n) => n.clickable && n.enabled && hasPositiveBounds(n.bounds));
+  const margin = Math.max(4, Math.round((right - left) / 120));
+  const safe = (x, y) => !actions.some(({ bounds }) => x >= bounds.left - margin && x <= bounds.right + margin
+    && y >= bounds.top - margin && y <= bounds.bottom + margin);
+  for (let offset = 0; offset <= lower - upper - distance; offset += margin) {
+    const startY = direction === "up" ? lower - offset : upper + offset;
+    const endY = direction === "up" ? startY - distance : startY + distance;
+    for (const ratio of [0.5, 0.02, 0.98, 0.25, 0.75]) {
+      const x = Math.round(left + (right - left) * ratio);
+      if (safe(x, startY) && safe(x, endY)) return { startX: x, endX: x, startY, endY };
+    }
+  }
+  throw new Error("No safe Settings swipe outside clickable controls.");
+}
+
 function resolveScenarioVerticalSwipeGesture(snapshot, direction, options = {}) {
   if (direction !== "up" && direction !== "down") {
     throw new Error(`Unsupported scenario swipe direction "${direction}".`);
@@ -1466,6 +1514,12 @@ function resolveScenarioVerticalSwipeGesture(snapshot, direction, options = {}) 
   };
   if (!snapshot) {
     return fallback;
+  }
+
+  const settingsHeader = findResourceIdInSnapshot(snapshot, "settings-header", { visibleOnly: true });
+  const settingsContent = findResourceIdInSnapshot(snapshot, "settings-screen-content", { visibleOnly: true });
+  if (settingsHeader || settingsContent) {
+    return resolveSettingsSwipe(snapshot, direction, options.maxDistancePx ?? 480);
   }
 
   const viewport = findResourceIdInSnapshot(snapshot, CHAT_LIST_VIEWPORT_RESOURCE_ID, {
@@ -2683,77 +2737,110 @@ async function waitForQaForegroundServiceStartOutcome(adbPath, serial) {
   return outcome;
 }
 
-function findSelectedResourceKey(snapshot, resourcesByKey, label) {
-  for (const [key, resourceId] of Object.entries(resourcesByKey)) {
-    const node = findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly: true });
-    if (node?.selected) {
-      return key;
-    }
-  }
-  throw new Error(`Could not resolve the selected ${label}.`);
+function findThemeAction(snapshot, resourceId, parentId, area) {
+  if (!area) return null;
+  const parent = findResourceIdInSnapshot(snapshot, parentId, { visibleOnly: true });
+  const node = findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly: true });
+  if (!parent || !node?.enabled || !node.clickable) return null;
+  // UIAutomator clips the reported bounds. A sliver can have a center outside
+  // the actual button even though the parent is visible.
+  const b = node.bounds;
+  const minSize = Math.ceil(Math.min(snapshot.viewportBounds.width, snapshot.viewportBounds.height) / 24);
+  return b.width >= minSize && b.height >= minSize && containsBounds(parent.bounds, b)
+    && b.top >= area.top && b.bottom <= area.bottom && b.left >= area.left && b.right <= area.right
+    ? node : null;
 }
 
-async function readSelectedThemeMode(ctx) {
-  await goToSettings(ctx);
-  await scrollToResourceId(ctx, THEME_MODE_CONTROL_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-  });
-  return findSelectedResourceKey(
-    createUiSnapshot(resolveAdbPath(), ctx.serial),
-    THEME_MODE_RESOURCE_IDS,
-    "theme mode"
+function findThemeOption(snapshot, ids, parentId, area, requested) {
+  for (const [key, id] of Object.entries(ids)) {
+    if (requested && requested !== key) continue;
+    const node = findThemeAction(snapshot, id, parentId, area);
+    if (node && (requested || node.selected)) return { key, node };
+  }
+  return null;
+}
+
+function findReadyThemeModeOption(snapshot, mode) {
+  return findThemeOption(snapshot, THEME_MODE_RESOURCE_IDS, THEME_MODE_CONTROL_RESOURCE_ID,
+    settingsViewport(snapshot), mode);
+}
+
+function findThemeStyleControl(snapshot) {
+  return findThemeAction(snapshot, THEME_STYLE_CONTROL_RESOURCE_ID, THEME_STYLE_CONTAINER_RESOURCE_ID,
+    settingsViewport(snapshot));
+}
+
+async function revealThemeControl(ctx, parentId, findControl, options) {
+  const adbPath = options.adbPath ?? resolveAdbPath();
+  // Reopening the Settings tab scrolls to the top. Keep the current position
+  // when the previous theme step already left this screen visible.
+  const snapshot = (options.createSnapshot ?? createUiSnapshot)(adbPath, ctx.serial);
+  const onSettings = Boolean(settingsViewport(snapshot));
+  if (!onSettings) await (options.goToSettings ?? goToSettings)(ctx);
+  // At a retained position the mode can be just above the style picker.
+  const belowTarget = onSettings && (
+    (parentId === THEME_MODE_CONTROL_RESOURCE_ID
+      && findResourceIdInSnapshot(snapshot, THEME_STYLE_CONTAINER_RESOURCE_ID, { visibleOnly: true }))
+    || findAnyNodeInSnapshot(snapshot, LANGUAGE_ROW_LABELS, { visibleOnly: true })
   );
+  let control;
+  await scrollToResourceId(ctx, parentId, {
+    adbPath,
+    createSnapshot: options.createSnapshot,
+    initialSnapshot: onSettings ? snapshot : null,
+    initialDirection: belowTarget ? "down" : "up",
+    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
+    isReady: (current) => {
+      control = findControl(current);
+      return Boolean(control);
+    },
+  });
+  return control;
 }
 
-async function selectThemeMode(ctx, mode) {
-  const resourceId = THEME_MODE_RESOURCE_IDS[mode];
-  if (!resourceId) {
-    throw new Error(`Unsupported theme mode ${mode}.`);
-  }
-  await goToSettings(ctx);
-  await scrollToResourceId(ctx, THEME_MODE_CONTROL_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-  });
-  await tapVisibleResource(ctx, resourceId, { timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS });
+async function readSelectedThemeMode(ctx, options = {}) {
+  const selected = await revealThemeControl(ctx, THEME_MODE_CONTROL_RESOURCE_ID, findReadyThemeModeOption, options);
+  return selected.key;
+}
+
+async function waitForThemeTarget(ctx, findTarget, message, options) {
   const { match, snapshot } = await waitForSnapshotMatch(
-    resolveAdbPath(),
-    ctx.serial,
-    { timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS, pollIntervalMs: 250 },
-    (snapshot) => {
-      const candidate = findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly: true });
-      return candidate?.selected ? candidate : null;
-    }
+    options.adbPath ?? resolveAdbPath(), ctx.serial,
+    { timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS, pollIntervalMs: 250, createSnapshot: options.createSnapshot },
+    findTarget
   );
   if (!match) {
-    throw new Error(withUiSnapshotSummary(snapshot, `Theme mode ${mode} did not become selected.`));
+    const error = new Error(withUiSnapshotSummary(snapshot, message));
+    error.uiSnapshot = snapshot;
+    throw error;
   }
+  return match;
+}
+
+async function selectThemeMode(ctx, mode, options = {}) {
+  if (!THEME_MODE_RESOURCE_IDS[mode]) throw new Error(`Unsupported theme mode ${mode}.`);
+  const option = await revealThemeControl(ctx, THEME_MODE_CONTROL_RESOURCE_ID,
+    (snapshot) => findReadyThemeModeOption(snapshot, mode), options);
+  (options.tapBounds ?? tapBounds)(options.adbPath ?? resolveAdbPath(), ctx.serial, option.node.bounds);
+  await waitForThemeTarget(ctx, (snapshot) => findReadyThemeModeOption(snapshot, mode)?.node.selected,
+    `Theme mode ${mode} did not become selected.`, options);
 }
 
 async function openThemeStyleSheet(ctx, options = {}) {
-  const navigateToSettings = options.goToSettings ?? goToSettings;
-  const scrollToResource = options.scrollToResourceId ?? scrollToResourceId;
-  const tapResource = options.tapVisibleResource ?? tapVisibleResource;
-  const waitForResource = options.waitForResourceId ?? waitForResourceId;
-  const adbPath = options.adbPath ?? resolveAdbPath();
-
-  await navigateToSettings(ctx);
-  await scrollToResource(ctx, THEME_STYLE_CONTAINER_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-  });
-  await scrollToResource(ctx, THEME_STYLE_CONTROL_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-  });
-  await tapResource(ctx, THEME_STYLE_CONTROL_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-  });
-  await waitForResource(adbPath, ctx.serial, THEME_STYLE_SHEET_RESOURCE_ID, {
-    timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
-    visibleOnly: true,
-  });
+  const control = await revealThemeControl(ctx, THEME_STYLE_CONTAINER_RESOURCE_ID, findThemeStyleControl, options);
+  (options.tapBounds ?? tapBounds)(options.adbPath ?? resolveAdbPath(), ctx.serial, control.bounds);
+  return waitForThemeTarget(ctx,
+    (snapshot) => findThemeOption(snapshot, THEME_STYLE_RESOURCE_IDS, THEME_STYLE_SHEET_RESOURCE_ID,
+      snapshot.viewportBounds, options.themeStyle),
+    `Could not resolve the ${options.themeStyle ?? "selected"} theme style in the picker.`, options);
 }
 
 function findResourceIdClearOfOverlays(snapshot, resourceId) {
   const node = findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly: true });
+  return settingsNodeClearOfOverlays(snapshot, node);
+}
+
+function settingsNodeClearOfOverlays(snapshot, node) {
   if (!node || !isBoundsClearOfBottomOverlay(node.bounds, snapshot.viewportBounds)) {
     return null;
   }
@@ -2768,52 +2855,77 @@ function findResourceIdClearOfOverlays(snapshot, resourceId) {
 }
 
 async function scrollToResourceId(ctx, resourceId, options = {}) {
+  return scrollToSettingsItem(ctx, `resource id "${resourceId}"`,
+    (snapshot, visibleOnly) => findResourceIdInSnapshot(snapshot, resourceId, { visibleOnly }), options);
+}
+
+async function scrollToSettingsLabel(ctx, labels, options = {}) {
+  const node = await scrollToSettingsItem(ctx, `settings row "${labels.join(' / ')}"`,
+    (snapshot, visibleOnly) => findAnyNodeInSnapshot(snapshot, labels, { visibleOnly })?.node, options);
+  return { node, label: labels.find((label) => matchesLabel(node, label)) };
+}
+
+async function scrollToSettingsItem(ctx, description, findTarget, options) {
   const timeoutMs = options.timeoutMs ?? 20_000;
-  const maxSwipesDown = options.maxSwipesDown ?? 3;
-  const maxSwipesUp = options.maxSwipesUp ?? 10;
+  // Retain the thirteen-gesture total budget, but do not reverse after only three
+  // progressing gestures when Settings restored a scroll position below the target.
+  const limits = { down: options.maxSwipesDown ?? 10, up: options.maxSwipesUp ?? 10 };
+  const maxSwipes = options.maxSwipes ?? 13;
   const adbPath = options.adbPath ?? resolveAdbPath();
   const createSnapshot = options.createSnapshot ?? createUiSnapshot;
   const startedAt = Date.now();
-  const findNow = () => findResourceIdClearOfOverlays(
-    createSnapshot(adbPath, ctx.serial),
-    resourceId
-  );
+  const counts = { down: 0, up: 0 };
+  const exhausted = new Set();
+  let direction = options.initialDirection === "up" ? "up" : "down";
+  let unchanged = 0;
+  let snapshot = options.initialSnapshot ?? createSnapshot(adbPath, ctx.serial);
+  // Live memory and disk meters change width even at the top of the list.
+  // Only movement along the scroll axis is evidence of vertical progress.
+  const fingerprint = (value) => JSON.stringify(value.nodes
+    .filter((node) => !/^settings-(memory|storage)-.*-fill$/.test(node.resourceId))
+    .map((node) => [node.resourceId, node.className, node.bounds?.top, node.bounds?.bottom]));
 
-  let node = findNow();
-  if (node) {
-    return node;
-  }
-
-  for (let attempt = 0; attempt < maxSwipesDown && Date.now() - startedAt < timeoutMs; attempt += 1) {
-    await ctx.swipeDown();
-    node = findNow();
-    if (node) {
-      return node;
+  for (let attempt = 0; attempt <= maxSwipes; attempt += 1) {
+    const area = settingsViewport(snapshot);
+    if (!area) {
+      const error = new Error(withUiSnapshotSummary(snapshot, "Settings navigation was lost before scrolling."));
+      error.uiSnapshot = snapshot;
+      throw error;
+    }
+    const node = settingsNodeClearOfOverlays(snapshot, findTarget(snapshot, true));
+    const ready = node && (!options.isReady || options.isReady(snapshot));
+    if (ready) return node;
+    if (attempt === maxSwipes || Date.now() - startedAt >= timeoutMs) break;
+    const target = findTarget(snapshot, false);
+    if (hasPositiveBounds(target?.bounds)) {
+      // A clipped parent may be exposed without its selectable children. Reveal
+      // it from the nearest edge instead of accepting the parent's tiny sliver.
+      const boundary = node && options.isReady ? (area.top + area.bottom) / 2 : area.top;
+      direction = target.bounds.centerY <= boundary ? "down" : "up";
+    }
+    if (counts[direction] >= limits[direction]) exhausted.add(direction);
+    if (exhausted.has(direction)) direction = direction === "down" ? "up" : "down";
+    if (counts[direction] >= limits[direction] || exhausted.has(direction)) break;
+    const before = fingerprint(snapshot);
+    await ctx[direction === "down" ? "swipeDown" : "swipeUp"]({ snapshot, maxDistancePx: 480 });
+    counts[direction] += 1;
+    snapshot = createSnapshot(adbPath, ctx.serial);
+    unchanged = fingerprint(snapshot) === before ? unchanged + 1 : 0;
+    if (unchanged >= 2) {
+      exhausted.add(direction);
+      direction = direction === "down" ? "up" : "down";
+      unchanged = 0;
     }
   }
-
-  for (let attempt = 0; attempt < maxSwipesUp && Date.now() - startedAt < timeoutMs; attempt += 1) {
-    await ctx.swipeUp();
-    node = findNow();
-    if (node) {
-      return node;
-    }
-  }
-
-  throw new Error(withUiSummary(
-    adbPath,
-    ctx.serial,
-    `Timed out waiting for resource id "${resourceId}" outside the header and bottom overlays.`
-  ));
+  const error = new Error(withUiSnapshotSummary(snapshot,
+    `Timed out waiting for ${description} outside the header and bottom overlays. `
+      + `Bounded swipes: down=${counts.down}, up=${counts.up}.`));
+  error.uiSnapshot = snapshot;
+  throw error;
 }
 
 async function readSelectedThemeStyle(ctx) {
-  await openThemeStyleSheet(ctx);
-  const selected = findSelectedResourceKey(
-    createUiSnapshot(resolveAdbPath(), ctx.serial),
-    THEME_STYLE_RESOURCE_IDS,
-    "theme style"
-  );
+  const { key: selected } = await openThemeStyleSheet(ctx);
   await ctx.pressBack();
   await waitForNoResourceId(resolveAdbPath(), ctx.serial, THEME_STYLE_SHEET_RESOURCE_ID, {
     timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
@@ -2826,8 +2938,8 @@ async function selectThemeStyle(ctx, themeStyle) {
   if (!resourceId) {
     throw new Error(`Unsupported theme style ${themeStyle}.`);
   }
-  await openThemeStyleSheet(ctx);
-  await tapVisibleResource(ctx, resourceId, { timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS });
+  const option = await openThemeStyleSheet(ctx, { themeStyle });
+  tapBounds(resolveAdbPath(), ctx.serial, option.node.bounds);
   await waitForNoResourceId(resolveAdbPath(), ctx.serial, THEME_STYLE_SHEET_RESOURCE_ID, {
     timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
   });
@@ -2961,6 +3073,8 @@ async function captureCoreSurfaceScreenshots(
   );
   if (options.settingsFocusResourceId) {
     await scrollToResource(ctx, options.settingsFocusResourceId, {
+      initialDirection: "up",
+      isReady: options.settingsFocusResourceId === THEME_STYLE_CONTAINER_RESOURCE_ID ? findThemeStyleControl : undefined,
       timeoutMs: SETTINGS_ROUTE_TIMEOUT_MS,
     });
   } else {
@@ -2983,26 +3097,307 @@ async function captureCoreSurfaceScreenshots(
   return { screenshotPath };
 }
 
-async function restoreThemePreferences(ctx, { mode, themeStyle }) {
+function recordThemeFailure(ctx, capture, phase, error) {
+  try {
+    return capture(ctx, phase, error?.uiSnapshot);
+  } catch (captureError) {
+    return { failurePhase: phase, evidenceCaptureError: String(captureError) };
+  }
+}
+
+async function restoreThemePreferences(ctx, { mode, themeStyle }, options = {}) {
   const failures = [];
+  const messages = [];
+  let evidence;
+  const steps = [
+    ["restore-style", () => (options.selectThemeStyle ?? selectThemeStyle)(ctx, themeStyle)],
+    ["restore-mode", () => (options.selectThemeMode ?? selectThemeMode)(ctx, mode)],
+    ["restore-home", () => (options.goToHome ?? goToHome)(ctx)],
+  ];
+  for (const [phase, restore] of steps) {
+    try {
+      await restore();
+    } catch (error) {
+      if (failures.length === 0) {
+        evidence = recordThemeFailure(ctx, options.captureThemeFailureEvidence ?? captureThemeFailureEvidence,
+          phase, error);
+      }
+      failures.push(error);
+      messages.push(`${phase}: ${error?.message ?? String(error)}`);
+    }
+  }
+  if (failures.length) {
+    const error = new AggregateError(failures,
+      `Failed to restore Android theme preferences after native QA. ${messages.join("; ")}`,
+      { cause: failures[0] });
+    error.themeFailureEvidence = evidence;
+    throw error;
+  }
+}
+
+function captureThemeFailureEvidence(ctx, phase, failureSnapshot = null, options = {}) {
+  const evidence = { failurePhase: phase };
+  const suffix = phase.startsWith("restore-") ? "during-restore" : "before-restore";
+  const failures = [];
+  const root = options.outputRoot ?? artifactsRoot;
+  const createSnapshot = options.createSnapshot ?? createUiSnapshot;
   try {
-    await selectThemeStyle(ctx, themeStyle);
-  } catch (error) {
-    failures.push(error);
-  }
+    const snapshot = failureSnapshot ?? createSnapshot(resolveAdbPath(), ctx.serial);
+    const uiDumpPath = path.join(root, `native-glass-theme-matrix-${suffix}.xml`);
+    (options.mkdirSync ?? fs.mkdirSync)(root, { recursive: true });
+    (options.writeFileSync ?? fs.writeFileSync)(uiDumpPath, snapshot.xml);
+    evidence.uiDumpPath = uiDumpPath;
+    evidence.failureBounds = {
+      viewport: snapshot.viewportBounds,
+      header: findResourceIdInSnapshot(snapshot, "settings-header")?.bounds ?? null,
+      target: findResourceIdInSnapshot(snapshot, THEME_STYLE_CONTAINER_RESOURCE_ID)?.bounds ?? null,
+      selectedSettings: Boolean(resolveSelectedBottomTabDestination(snapshot,
+        "bottom-tab-settings", "settings-screen-content")),
+    };
+  } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
   try {
-    await selectThemeMode(ctx, mode);
-  } catch (error) {
-    failures.push(error);
-  }
+    evidence.screenshotPath = ctx.captureScreenshot(`native-glass-theme-matrix-${suffix}.png`);
+  } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
+  if (failures.length) evidence.evidenceCaptureError = failures.join("; ");
+  return evidence;
+}
+
+async function runNativeGlassThemeMatrix(ctx, options = {}) {
+  const readMode = options.readSelectedThemeMode ?? readSelectedThemeMode;
+  const readStyle = options.readSelectedThemeStyle ?? readSelectedThemeStyle;
+  const selectStyle = options.selectThemeStyle ?? selectThemeStyle;
+  const selectMode = options.selectThemeMode ?? selectThemeMode;
+  const capture = options.captureCoreSurfaceScreenshots ?? captureCoreSurfaceScreenshots;
+  const captureFailure = options.captureThemeFailureEvidence ?? captureThemeFailureEvidence;
+  const restore = options.restoreThemePreferences ?? restoreThemePreferences;
+  let originalPreferences = null;
+  let result;
+  let primaryError = null;
+  let evidence;
+  let phase = "read-theme-mode";
   try {
-    await goToHome(ctx);
+    const mode = await readMode(ctx);
+    phase = "read-theme-style";
+    originalPreferences = { mode, themeStyle: await readStyle(ctx) };
+    phase = "select-glass";
+    await selectStyle(ctx, "glass");
+    for (const mode of ["light", "dark"]) {
+      phase = `select-${mode}`;
+      await selectMode(ctx, mode);
+      phase = `capture-${mode}`;
+      result = await capture(ctx, `native-glass-${mode}`, THEME_STYLE_LABELS, {
+        hideChatQaEvidence: true,
+        settingsFocusResourceId: THEME_STYLE_CONTAINER_RESOURCE_ID,
+      });
+    }
   } catch (error) {
-    failures.push(error);
+    primaryError = error instanceof Error ? error : new Error(String(error));
+    evidence = recordThemeFailure(ctx, captureFailure, phase, primaryError);
   }
-  if (failures.length > 0) {
-    throw new AggregateError(failures, "Failed to restore Android theme preferences after native QA.");
+  let restoreError = null;
+  if (originalPreferences) {
+    try { await restore(ctx, originalPreferences, options); } catch (error) { restoreError = error; }
   }
+  if (primaryError) {
+    const error = restoreError
+      ? new AggregateError([primaryError, restoreError],
+          `${primaryError.message} Theme restoration also failed: ${restoreError.message ?? String(restoreError)}`,
+          { cause: primaryError })
+      : primaryError;
+    error.themeFailureEvidence = restoreError?.themeFailureEvidence
+      ? { ...evidence, restoreEvidence: restoreError.themeFailureEvidence }
+      : evidence;
+    throw error;
+  }
+  if (restoreError) throw restoreError;
+  return result;
+}
+
+function readKeyboardFrame(displayDump, densityOutput, packageName) {
+  // A dialog and its activity can have different root sizes. Read the real
+  // display edge, independently of the app's own inset bookkeeping.
+  const primary = displayDump.split(/^\s*Display: mDisplayId=[1-9]\d*\b/mu, 1)[0];
+  const focus = primary.match(/mCurrentFocus=Window\{[^\r\n]*?\bu\d+\s+([\w.]+)\//u);
+  if (!packageName || focus?.[1] !== packageName) {
+    throw new Error("The isolated app must own the focused window for the keyboard check.");
+  }
+  const screenDensity = [...densityOutput.matchAll(/(?:Physical|Override) density:\s*(\d+)/gu)];
+  const density = Number(screenDensity.at(-1)?.[1]) / 160;
+  const source = primary.match(/\bm?type=(?:itype_)?ime\b[^\r\n]*?\bm?frame=\[\s*(-?\d+),\s*(-?\d+)\]\[\s*(\d+),\s*(\d+)\][^\r\n]*?\bm?visible=(true|false)\b/iu);
+  if (!source || !(density > 0)) {
+    throw new ScenarioPreconditionFailureError("Android did not report the IME frame and display density.");
+  }
+  const [, left, top, right, bottom, visible] = source;
+  const screen = primary.match(/\bcur=(\d+)x(\d+)\b/u)
+    ?? primary.match(/mDisplayFrame=Rect\(0,\s*0\s*-\s*(\d+),\s*(\d+)\)/u)
+    ?? primary.match(/DisplayFrames[^\r\n]*?\bw=(\d+)\s+h=(\d+)/u);
+  const docked = Boolean(screen) && Number(left) === 0 && Number(top) > 0
+    && Number(right) === Number(screen?.[1]) && Number(bottom) === Number(screen?.[2])
+    && Number(bottom) > Number(top);
+  return { density, top: Number(top), visible: visible.toLowerCase() === "true", docked };
+}
+
+function measureKeyboardGap(snapshot, frame, kind) {
+  if (!frame.visible || !frame.docked) {
+    throw new ScenarioPreconditionFailureError("Enable a docked software keyboard on the primary display.");
+  }
+  const bounds = id => findResourceIdInSnapshot(snapshot, id, { visibleOnly: true })?.bounds;
+  const chat = kind === "chat";
+  const input = bounds(chat ? CHAT_MESSAGE_INPUT_RESOURCE_ID : "tts-text-input");
+  const action = chat ? bounds("chat-input-bar-row")
+    : bounds("tts-synthesize") ?? bounds("tts-finish-editing") ?? bounds("tts-use-recommended-voice") ?? bounds("tts-choose-model");
+  if (!input || !action || input.bottom - input.top < 24 * frame.density
+    || action.bottom - action.top < 32 * frame.density
+    || Math.max(input.bottom, action.bottom) > frame.top) {
+    throw new Error(kind + " input or action is missing, clipped or covered by the keyboard.");
+  }
+  const gapPx = frame.top - action.bottom;
+  const maxGapDp = chat ? 14 : 18;
+  if (gapPx > maxGapDp * frame.density) {
+    throw new Error(kind + " keyboard gap exceeds " + maxGapDp + " dp (" + gapPx + " px).");
+  }
+  // A docked action alone can conceal a far-away text field. Allow room
+  // for the primary action and larger text in the speech editor.
+  const inputGapPx = frame.top - input.bottom;
+  const maxInputGapDp = chat ? 24 : 144;
+  if (inputGapPx > maxInputGapDp * frame.density) {
+    throw new Error(kind + " text field gap exceeds " + maxInputGapDp + " dp (" + inputGapPx + " px).");
+  }
+  return { topPx: frame.top, gapPx, gapDp: Number((gapPx / frame.density).toFixed(2)),
+    inputGapPx, inputGapDp: Number((inputGapPx / frame.density).toFixed(2)) };
+}
+
+// The scenario runner saves the final state after Back under the scenario ID.
+// Keep a separate image of the keyboard that was actually measured.
+function captureOpenKeyboard(ctx, surface, geometry) {
+  const screenshot = `${surface}-keyboard-open.png`;
+  ctx.captureScreenshot(screenshot);
+  return { ...geometry, screenshot };
+}
+
+async function runKeyboardCheck(ctx) {
+  const adbPath = resolveAdbPath();
+  const capture = () => createUiSnapshot(adbPath, ctx.serial);
+  const display = () => runCapture(adbPath, ["-s", ctx.serial, "shell", "dumpsys", "window", "displays"]);
+  const density = runCapture(adbPath, ["-s", ctx.serial, "shell", "wm", "density"]);
+  const frame = () => readKeyboardFrame(display(), density, appPackageName);
+
+  await goToHome(ctx);
+  await waitForModelWarmupToSettleIfPresent(adbPath, ctx.serial);
+  await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+  await hideOptionalChatQaControls(ctx, adbPath);
+  const composer = await waitForResourceId(adbPath, ctx.serial, CHAT_MESSAGE_INPUT_RESOURCE_ID, { visibleOnly: true });
+  if (!composer.enabled || !composer.bounds || frame().visible) {
+    throw new ScenarioPreconditionFailureError("Start with a loaded chat model and a closed keyboard.");
+  }
+  const check = async (kind, inputId) => {
+    await tapVisibleResource(ctx, inputId, { afterTapDelayMs: 750 });
+    const snapshot = capture();
+    const geometry = captureOpenKeyboard(ctx, kind, measureKeyboardGap(snapshot, frame(), kind));
+    await ctx.pressBack();
+    const restored = await waitForResourceId(adbPath, ctx.serial, inputId, { visibleOnly: true, timeoutMs: 5_000 });
+    const after = frame();
+    if (after.visible) throw new Error("Back did not dismiss the " + kind + " keyboard.");
+    if (kind === "chat" && Math.abs(restored.bounds.bottom - composer.bounds.bottom) > 4 * after.density) {
+      throw new Error("The composer did not return to its resting position.");
+    }
+    return geometry;
+  };
+
+  const chat = await check("chat", CHAT_MESSAGE_INPUT_RESOURCE_ID);
+  await tapVisibleResource(ctx, "chat-header-actions");
+  await tapVisibleResource(ctx, "chat-speech-preview");
+  const speech = await check("speech", "tts-text-input");
+  await ctx.pressBack();
+  await waitForNoResourceId(adbPath, ctx.serial, "tts-preview-sheet");
+  await waitForResourceId(adbPath, ctx.serial, CHAT_MESSAGE_INPUT_RESOURCE_ID, { visibleOnly: true });
+  return { details: { chat, speech } };
+}
+
+const MODEL_CHECKSUM_INPUT = "model-files-checksum-input";
+const MODEL_FILE_MIN_HEIGHT_DP = 44;
+const MODEL_FILE_KEYBOARD_GAP_DP = 8;
+
+function measureModelFileOutline(snapshot, field) {
+  const outline = findResourceIdInSnapshot(snapshot, MODEL_CHECKSUM_INPUT + "-frame", { visibleOnly: true })?.bounds;
+  // The focused input must include both edges of the visible frame. Allow one
+  // physical pixel for rounding when Android maps layouts to screen coordinates.
+  if (!outline || Math.abs(outline.top - field.top) > 1 || Math.abs(outline.bottom - field.bottom) > 1) {
+    throw new Error("The model file outline is missing, clipped or outside the focused field.");
+  }
+  return outline;
+}
+
+function measureModelFileKeyboard(snapshot, frame, before) {
+  if (before.resourceId !== MODEL_CHECKSUM_INPUT) {
+    throw new ScenarioPreconditionFailureError("The model file checksum input must be the target.");
+  }
+  if (!frame.visible || !frame.docked || before.bounds.bottom <= frame.top) {
+    throw new ScenarioPreconditionFailureError("Focus a low model file field with a docked software keyboard.");
+  }
+  const field = findResourceIdInSnapshot(snapshot, before.resourceId, { visibleOnly: true });
+  const bounds = field?.bounds;
+  if (!field?.focused || !bounds || bounds.bottom > frame.top
+    || bounds.bottom - bounds.top < Math.max(MODEL_FILE_MIN_HEIGHT_DP * frame.density, before.bounds.bottom - before.bounds.top) - 1) {
+    throw new Error("The focused model file field is clipped, missing or covered by the keyboard.");
+  }
+  const outline = measureModelFileOutline(snapshot, bounds);
+  const gap = frame.top - outline.bottom;
+  if (gap < MODEL_FILE_KEYBOARD_GAP_DP * frame.density - 1) {
+    throw new Error("The model file field needs visible spacing above the keyboard.");
+  }
+  return {
+    field: before.resourceId, beforeBottomPx: before.bounds.bottom, afterBottomPx: bounds.bottom,
+    topPx: frame.top, gapDp: Number((gap / frame.density).toFixed(2)),
+    frameHeightPx: outline.bottom - outline.top, fieldHeightPx: bounds.bottom - bounds.top,
+  };
+}
+
+async function runModelFileKeyboardCheck(ctx) {
+  const adbPath = resolveAdbPath();
+  const capture = () => createUiSnapshot(adbPath, ctx.serial);
+  const density = runCapture(adbPath, ["-s", ctx.serial, "shell", "wm", "density"]);
+  const frame = () => readKeyboardFrame(
+    runCapture(adbPath, ["-s", ctx.serial, "shell", "dumpsys", "window", "displays"]), density, appPackageName,
+  );
+
+  await goToModelCatalog(ctx);
+  await prepareCatalogForUnfilteredResults(ctx);
+  await ctx.tapAnyText(MODEL_DETAILS_CTA_LABELS, { timeoutMs: 15_000 });
+  await ctx.expectAnyText(MODEL_DETAILS_TITLE_LABELS);
+  await tapVisibleResource(ctx, "model-resources-toggle", { allowScroll: true, maxSwipes: 5 });
+  const initial = frame();
+  if (initial.visible) throw new ScenarioPreconditionFailureError("Start with the keyboard closed.");
+
+  // Put a complete field near the bottom so the original layout would be covered.
+  // Use a short, slow drag. A full fling can skip this entire form on small screens.
+  let target;
+  for (let attempt = 0; attempt < 9; attempt += 1) {
+    const snapshot = capture();
+    const view = snapshot.viewportBounds;
+    if (!view || !view.height) throw new Error("Missing model details viewport.");
+    const field = findResourceIdInSnapshot(snapshot, MODEL_CHECKSUM_INPUT, { visibleOnly: true });
+    const position = field ? (field.bounds.centerY - view.top) / view.height : 1;
+    if (field?.enabled && field.bounds.height >= MODEL_FILE_MIN_HEIGHT_DP * initial.density - 1
+      && position >= 0.76 && position <= 0.90) {
+      measureModelFileOutline(snapshot, field.bounds);
+      target = field;
+      break;
+    }
+    const moveDown = position < 0.76;
+    const x = String(view.centerX);
+    const end = Math.round(view.centerY + (moveDown ? 0.12 : -0.12) * view.height);
+    runChecked(adbPath, ["-s", ctx.serial, "shell", "input", "swipe", x, String(view.centerY), x, String(end), "460"]);
+    await delay(500);
+  }
+  if (!target) throw new ScenarioPreconditionFailureError("Could not position a complete field low in the model files form.");
+  tapBounds(adbPath, ctx.serial, target.bounds);
+  await delay(750);
+  const geometry = captureOpenKeyboard(ctx, "model-files", measureModelFileKeyboard(capture(), frame(), target));
+  await ctx.pressBack();
+  await waitForResourceId(adbPath, ctx.serial, target.resourceId, { visibleOnly: true, timeoutMs: 5_000 });
+  if (frame().visible) throw new Error("Back did not dismiss the model files keyboard.");
+  return { details: geometry };
 }
 
 function buildScenarios() {
@@ -3043,44 +3438,339 @@ function buildScenarios() {
       },
     },
     {
+      id: "chat-keyboard",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Check chat and speech spacing with a loaded model and an on-screen keyboard. Verify Android Back.",
+      run: runKeyboardCheck,
+    },
+    {
+      id: "runtime-inference-lifecycle",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Run real CPU generation, cancellation, chat isolation, and model reload.",
+      run: async (ctx) => {
+        const adbPath = resolveAdbPath();
+        fs.rmSync(path.join(artifactsRoot, "inference-lifecycle-evidence.json"), { force: true });
+        try {
+          await goToHome(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, {
+            timeoutMs: CHAT_ROUTE_TIMEOUT_MS,
+          });
+          const action = await waitForResourceId(adbPath, ctx.serial, "chat-qa-run-inference-smoke", {
+            timeoutMs: 180_000,
+            visibleOnly: true,
+          });
+          if (!action.bounds) throw new Error("Inference QA action is not tappable.");
+          tapBounds(adbPath, ctx.serial, action.bounds);
+          const details = await waitForInferenceSmokeEvidence(() => {
+            const node = findResourceIdInSnapshot(
+              createUiSnapshot(adbPath, ctx.serial), "chat-qa-inference-smoke-evidence"
+            );
+            if (!node) return null;
+            let observed;
+            try { observed = JSON.parse(node.contentDesc || node.text); } catch { return null; }
+            const safeEvidence = sanitizeInferenceSmokeEvidence(observed);
+            fs.writeFileSync(path.join(artifactsRoot, "inference-lifecycle-evidence.json"),
+              `${JSON.stringify(safeEvidence, null, 2)}\n`);
+            return safeEvidence;
+          });
+          return { details };
+        } catch (error) {
+          // A timed-out native operation must never be followed by another context.
+          // This scenario requires the isolated package and owns its app launch.
+          forceStopScenarioApp(adbPath, ctx.serial);
+          throw error;
+        }
+      },
+    },
+    {
+      id: "runtime-model-resources",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Generate with chat A, prepare and check embedding B, restore A, and generate again.",
+      run: async (ctx) => {
+        const adbPath = resolveAdbPath();
+        const evidencePath = path.join(artifactsRoot, "model-resources-evidence.json");
+        fs.rmSync(evidencePath, { force: true });
+        try {
+          await goToHome(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          const action = await waitForResourceId(adbPath, ctx.serial, "chat-qa-run-model-resources", {
+            timeoutMs: 180_000, visibleOnly: true,
+          });
+          if (!action.bounds) throw new Error("Model resource QA action is not tappable.");
+          tapBounds(adbPath, ctx.serial, action.bounds);
+          const details = await waitForModelResourcesEvidence(() => {
+            const node = findResourceIdInSnapshot(createUiSnapshot(adbPath, ctx.serial), "chat-qa-model-resources-evidence");
+            if (!node) return null;
+            let observed;
+            try { observed = JSON.parse(node.contentDesc || node.text); } catch { return null; }
+            const safeEvidence = sanitizeModelResourcesEvidence(observed);
+            fs.writeFileSync(evidencePath, `${JSON.stringify(safeEvidence, null, 2)}\n`);
+            return safeEvidence;
+          });
+          return { details };
+        } catch (error) {
+          forceStopScenarioApp(adbPath, ctx.serial);
+          throw error;
+        }
+      },
+    },
+    ...["tokens", "continuous_embd"].map(flow => ({
+      id: flow === "tokens" ? "runtime-local-tts-tokens" : "runtime-local-tts-continuous",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: `Synthesize/decode ${flow}, exercise playback and restore A with LoRA; retain synthetic clips only for local independent ASR.`,
+      run: ctx => runTtsAcceptanceScenario(ctx, flow),
+    })),
+    {
+      id: 'runtime-stage7-recording', tier: 'critical', requiresCurrentHeadProvenance: true, requiresIsolatedQaInstall: true,
+      description: 'Capture controlled emulator microphone audio, finalize/prepare/preview/discard, retry and prove native background no-resume.',
+      run: ctx => runAudioStage7AcceptanceScenario(ctx, 'recording'),
+    },
+    {
+      id: 'runtime-stage7-import', tier: 'critical', requiresCurrentHeadProvenance: true, requiresIsolatedQaInstall: true,
+      description: 'Verify managed WAV/MP3 import, send materialization, durable storage, owner cancellation and cold hydration; UI Send/inference are separate.',
+      run: ctx => runAudioImportAcceptanceScenario(ctx),
+    },
+    {
+      id: 'runtime-stage7-audio-input', tier: 'critical', requiresCurrentHeadProvenance: true, requiresIsolatedQaInstall: true,
+      description: 'Use the real audio-input projector for imported and emulator-recorded controlled speech separately.',
+      run: ctx => runAudioStage7AcceptanceScenario(ctx, 'input'),
+    },
+    {
+      id: 'runtime-stage7-voices', tier: 'critical', requiresCurrentHeadProvenance: true, requiresIsolatedQaInstall: true,
+      description: 'Run Neu builtin/phonemizer and Qwen eager/lazy/speakerless, restore A+LoRA, cold-open saved voice and delete.',
+      run: ctx => runAudioStage7AcceptanceScenario(ctx, 'voices'),
+    },
+    ...['phonemizer', 'reference'].map(mode => ({
+      id: `runtime-stage7-${mode}`, tier: 'critical', requiresCurrentHeadProvenance: true, requiresIsolatedQaInstall: true,
+      description: mode === 'phonemizer'
+        ? 'Run required Neu phonemization, synthesis/decode and A+LoRA restoration independently of reference voices.'
+        : 'Run Qwen eager/lazy/speakerless and saved cold voice independently of Neu phonemization.',
+      run: ctx => runAudioStage7AcceptanceScenario(ctx, mode),
+    })),
+    {
+      id: "runtime-local-tts-playback",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Synthesize one token-TTS clip, use its rendered playback controls, clear on background, and generate with restored A and LoRA.",
+      run: ctx => runTtsPlaybackAcceptanceScenario(ctx),
+    },
+    {
+      id: "runtime-stage3",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Validate structured generation, exact prefill and real LoRA probability changes after the Stage 1 and 2 CPU pack.",
+      run: async (ctx) => {
+        const adbPath = resolveAdbPath();
+        const evidencePath = path.join(artifactsRoot, "stage3-evidence.json");
+        fs.rmSync(evidencePath, { force: true });
+        try {
+          await goToHome(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          const action = await waitForResourceId(adbPath, ctx.serial, "chat-qa-run-stage3", {
+            timeoutMs: 180_000, visibleOnly: true,
+          });
+          if (!action.bounds) throw new Error("Stage 3 QA action is not tappable.");
+          tapBounds(adbPath, ctx.serial, action.bounds);
+          const details = await waitForStage3Evidence(() => {
+            const node = findResourceIdInSnapshot(createUiSnapshot(adbPath, ctx.serial), "chat-qa-stage3-evidence");
+            if (!node) return null;
+            let observed;
+            try { observed = JSON.parse(node.contentDesc || node.text); } catch { return null; }
+            const safeEvidence = sanitizeStage3Evidence(observed);
+            fs.writeFileSync(evidencePath, `${JSON.stringify(safeEvidence, null, 2)}\n`);
+            return safeEvidence;
+          });
+          return { details };
+        } catch (error) {
+          // Timeout is not native completion. This isolated launch must end before another scenario.
+          forceStopScenarioApp(adbPath, ctx.serial);
+          throw error;
+        }
+      },
+    },
+    {
+      id: "runtime-local-tools",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Verify real local tool calls, document scope, structured final output and Stop after the Stage 1–3 CPU baseline.",
+      run: async (ctx) => {
+        const adbPath = resolveAdbPath();
+        const evidencePath = path.join(artifactsRoot, "local-tools-evidence.json");
+        fs.rmSync(evidencePath, { force: true });
+        try {
+          await goToHome(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          const action = await waitForResourceId(adbPath, ctx.serial, "chat-qa-run-local-tools", { timeoutMs: 180000, visibleOnly: true });
+          if (!action.bounds) throw new Error("Local tools QA action is not tappable.");
+          tapBounds(adbPath, ctx.serial, action.bounds);
+          const details = await waitForLocalToolsEvidence(() => {
+            const node = findResourceIdInSnapshot(createUiSnapshot(adbPath, ctx.serial), "chat-qa-local-tools-evidence");
+            if (!node) return null;
+            let observed;
+            try { observed = JSON.parse(node.contentDesc || node.text); } catch { return null; }
+            const safeEvidence = sanitizeLocalToolsEvidence(observed);
+            fs.writeFileSync(evidencePath, `${JSON.stringify(safeEvidence, null, 2)}\n`);
+            return safeEvidence;
+          });
+          const readHistory = async () => {
+            const node = await waitForResourceId(adbPath, ctx.serial, "chat-qa-local-tools-history", { timeoutMs: 120000, visibleOnly: false });
+            return sanitizeLocalToolsHistory(JSON.parse(node.contentDesc || node.text));
+          };
+          const before = await readHistory();
+          if (!before.hydrated) throw new Error("Chat history is not hydrated before cold reopen.");
+          forceStopScenarioApp(adbPath, ctx.serial);
+          await relaunchScenarioApp(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          let after = await readHistory();
+          const hydrationDeadline = Date.now() + 30000;
+          while (!after.hydrated && Date.now() < hydrationDeadline) {
+            await new Promise(resolve => setTimeout(resolve, 250)); after = await readHistory();
+          }
+          const coldReopen = validateColdLocalToolsHistory(before, after);
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          validateColdLocalToolsHistory(before, await readHistory());
+          fs.writeFileSync(path.join(artifactsRoot, "local-tools-cold-reopen.json"), `${JSON.stringify(coldReopen, null, 2)}\n`);
+          const recoveryPath = path.join(artifactsRoot, "local-tools-recovery-evidence.json");
+          fs.rmSync(recoveryPath, { force: true });
+          const recoveryAction = await waitForResourceId(adbPath, ctx.serial, "chat-qa-run-local-tools-recovery", { timeoutMs: 120000, visibleOnly: true });
+          if (!recoveryAction.bounds) throw new Error("Hook tool recovery action is not tappable.");
+          tapBounds(adbPath, ctx.serial, recoveryAction.bounds);
+          const readRecovery = () => {
+            const node = findResourceIdInSnapshot(createUiSnapshot(adbPath, ctx.serial), "chat-qa-local-tools-recovery-evidence");
+            if (!node) return null;
+            let observed;
+            try { observed = JSON.parse(node.contentDesc || node.text); } catch { return null; }
+            const safe = sanitizeLocalToolsRecoveryEvidence(observed);
+            fs.writeFileSync(recoveryPath, `${JSON.stringify(safe, null, 2)}\n`);
+            return safe;
+          };
+          await waitForLocalToolsRecoveryEvidence(readRecovery, { readyForColdReopen: true });
+          ctx.captureScreenshot("local-tools-partial-and-rollback.png");
+          forceStopScenarioApp(adbPath, ctx.serial);
+          await relaunchScenarioApp(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          const coldRecoveryAction = await waitForResourceId(adbPath, ctx.serial, "chat-qa-check-local-tools-cold-recovery", { timeoutMs: 120000, visibleOnly: true });
+          if (!coldRecoveryAction.bounds) throw new Error("Cold hook tool recovery action is not tappable.");
+          tapBounds(adbPath, ctx.serial, coldRecoveryAction.bounds);
+          const recovery = await waitForLocalToolsRecoveryEvidence(readRecovery);
+          await new Promise(resolve => setTimeout(resolve, 2000));
+          const afterRecovery = await readHistory();
+          if (afterRecovery.processRunStarts !== 0 || afterRecovery.busy !== false || afterRecovery.pendingCalls !== 0
+            || afterRecovery.runningRuns !== 0) throw new Error("Cold replacement recovery started new tool work.");
+          return { details: { ...details, coldReopen, recovery } };
+        } catch (error) {
+          forceStopScenarioApp(adbPath, ctx.serial);
+          throw error;
+        }
+      },
+    },
+    {
+      id: "runtime-document-retrieval",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Measure the fixed RU/EN retrieval corpus, native LoRA/tool handoff, Stop, cold index reuse and deletion after the Stage 1–4 baseline.",
+      run: async (ctx) => {
+        const adbPath = resolveAdbPath();
+        const evidencePath = path.join(artifactsRoot, "document-retrieval-evidence.json");
+        const coldPath = path.join(artifactsRoot, "document-retrieval-cold-evidence.json");
+        const deletedPath = path.join(artifactsRoot, "document-retrieval-deleted-evidence.json");
+        fs.rmSync(evidencePath, { force: true }); fs.rmSync(coldPath, { force: true }); fs.rmSync(deletedPath, { force: true });
+        try {
+          await goToHome(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          const action = await waitForResourceId(adbPath, ctx.serial, "chat-qa-run-document-retrieval", { timeoutMs: 180000, visibleOnly: true });
+          if (!action.bounds) throw new Error("Document retrieval QA action is not tappable.");
+          tapBounds(adbPath, ctx.serial, action.bounds);
+          const readEvidence = (outputPath) => () => {
+            const snapshot = createUiSnapshot(adbPath, ctx.serial, { dumpUiHierarchy: dumpRetrievalUiHierarchy });
+            const node = findResourceIdInSnapshot(snapshot, "chat-qa-document-retrieval-evidence");
+            if (!node) return null;
+            let observed; try { observed = JSON.parse(node.contentDesc || node.text); } catch { return null; }
+            const safe = sanitizeDocumentRetrievalEvidence(observed);
+            fs.writeFileSync(outputPath, `${JSON.stringify(safe, null, 2)}\n`);
+            return safe;
+          };
+          const details = await waitForDocumentRetrievalEvidence(readEvidence(evidencePath), { readyForColdReopen: true });
+          ctx.captureScreenshot("document-retrieval-warm.png");
+          forceStopScenarioApp(adbPath, ctx.serial);
+          await relaunchScenarioApp(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          const coldAction = await waitForResourceId(adbPath, ctx.serial, "chat-qa-check-document-retrieval-cold", { timeoutMs: 180000, visibleOnly: true });
+          if (!coldAction.bounds) throw new Error("Cold document retrieval action is not tappable.");
+          tapBounds(adbPath, ctx.serial, coldAction.bounds);
+          const cold = await waitForDocumentRetrievalEvidence(readEvidence(coldPath), { readyForDeletedReopen: true, timeoutMs: 1200000 });
+          if (JSON.stringify(cold.cases) !== JSON.stringify(details.cases)) throw new Error("Cold reopen changed the recorded frozen-corpus rankings.");
+          forceStopScenarioApp(adbPath, ctx.serial);
+          await relaunchScenarioApp(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          const deletedAction = await waitForResourceId(adbPath, ctx.serial, "chat-qa-check-document-retrieval-cold", { timeoutMs: 180000, visibleOnly: true });
+          if (!deletedAction.bounds) throw new Error("Deleted document retrieval action is not tappable.");
+          tapBounds(adbPath, ctx.serial, deletedAction.bounds);
+          const deleted = await waitForDocumentRetrievalEvidence(readEvidence(deletedPath), { timeoutMs: 1200000 });
+          if (JSON.stringify(deleted.cases) !== JSON.stringify(details.cases)) throw new Error("Deletion reopen changed the recorded frozen-corpus rankings.");
+          return { details: { ...deleted, coldReopen: true, deletionColdReopen: true } };
+        } catch (error) {
+          forceStopScenarioApp(adbPath, ctx.serial);
+          throw error;
+        }
+      },
+    },
+    {
+      id: "runtime-document-index-publication",
+      tier: "critical",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Send a fifth Hybrid document through the actual hook at global cache quota, then verify Stop and cold history/index retention.",
+      run: async (ctx) => {
+        const adbPath = resolveAdbPath();
+        const evidencePath = path.join(artifactsRoot, "document-index-publication-evidence.json");
+        const coldPath = path.join(artifactsRoot, "document-index-publication-cold-evidence.json");
+        fs.rmSync(evidencePath, { force: true }); fs.rmSync(coldPath, { force: true });
+        const readEvidence = outputPath => () => {
+          const node = findResourceIdInSnapshot(createUiSnapshot(adbPath, ctx.serial), "chat-qa-document-index-publication-evidence");
+          if (!node) return null;
+          let observed; try { observed = JSON.parse(node.contentDesc || node.text); } catch { return null; }
+          const safe = sanitizeDocumentIndexPublicationEvidence(observed);
+          fs.writeFileSync(outputPath, `${JSON.stringify(safe, null, 2)}\n`); return safe;
+        };
+        try {
+          await goToHome(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          const action = await waitForResourceId(adbPath, ctx.serial, "chat-qa-run-document-index-publication", { timeoutMs: 180000, visibleOnly: true });
+          if (!action.bounds) throw new Error("Document index publication action is not tappable.");
+          tapBounds(adbPath, ctx.serial, action.bounds);
+          const details = await waitForDocumentIndexPublicationEvidence(readEvidence(evidencePath), { readyForColdReopen: true });
+          ctx.captureScreenshot("document-index-publication-warm.png");
+          forceStopScenarioApp(adbPath, ctx.serial); await relaunchScenarioApp(ctx);
+          await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+          const coldAction = await waitForResourceId(adbPath, ctx.serial, "chat-qa-check-document-index-publication-cold", { timeoutMs: 180000, visibleOnly: true });
+          if (!coldAction.bounds) throw new Error("Cold publication action is not tappable.");
+          tapBounds(adbPath, ctx.serial, coldAction.bounds);
+          const cold = await waitForDocumentIndexPublicationEvidence(readEvidence(coldPath));
+          ctx.captureScreenshot("document-index-publication-cold.png");
+          return { details: { ...cold, warmStepCount: details.steps.length, processPhases: 2, coldReopens: 1 } };
+        } catch (error) { forceStopScenarioApp(adbPath, ctx.serial); throw error; }
+      },
+    },
+    {
       id: "native-glass-theme-matrix",
       tier: "critical",
       requiresCurrentHeadProvenance: true,
       requiresIsolatedQaInstall: true,
       description: "Verify Glass across Home, Chat, Models, and Settings in light and dark modes.",
-      run: async (ctx) => {
-        const originalPreferences = {
-          mode: await readSelectedThemeMode(ctx),
-          themeStyle: await readSelectedThemeStyle(ctx),
-        };
-
-        try {
-          await selectThemeStyle(ctx, "glass");
-          await selectThemeMode(ctx, "light");
-          await captureCoreSurfaceScreenshots(
-            ctx,
-            "native-glass-light",
-            THEME_STYLE_LABELS,
-            {
-              hideChatQaEvidence: true,
-              settingsFocusResourceId: THEME_STYLE_CONTAINER_RESOURCE_ID,
-            }
-          );
-
-          await selectThemeMode(ctx, "dark");
-          return await captureCoreSurfaceScreenshots(
-            ctx,
-            "native-glass-dark",
-            THEME_STYLE_LABELS,
-            {
-              hideChatQaEvidence: true,
-              settingsFocusResourceId: THEME_STYLE_CONTAINER_RESOURCE_ID,
-            }
-          );
-        } finally {
-          await restoreThemePreferences(ctx, originalPreferences);
-        }
-      },
+      run: runNativeGlassThemeMatrix,
     },
     {
       id: "foreground-service-notification-states",
@@ -3457,6 +4147,7 @@ function buildScenarios() {
         await openFirstVisibleVariantPicker(ctx);
         await ctx.expectAnyText(VARIANT_PICKER_TITLE_LABELS, { timeoutMs: 15_000 });
         const screenshotPath = ctx.captureScreenshot("variant-picker-smoke.png");
+        assertStandalonePickerRows(createUiSnapshot(resolveAdbPath(), ctx.serial));
 
         const adbPath = resolveAdbPath();
         await dismissTransientSurfaceWithBack(
@@ -3514,6 +4205,14 @@ function buildScenarios() {
         await ctx.expectAnyText(MODEL_DETAILS_TITLE_LABELS);
         await ctx.expectAnyText(OPEN_ON_HF_LABELS);
       },
+    },
+    {
+      id: "model-files-keyboard",
+      tier: "optional",
+      requiresCurrentHeadProvenance: true,
+      requiresIsolatedQaInstall: true,
+      description: "Check a low model file input with a docked keyboard in ordinary chat model details.",
+      run: runModelFileKeyboardCheck,
     },
     {
       id: "memory-fit-badges",
@@ -3798,7 +4497,7 @@ async function runDocumentQaScenario(ctx, definition) {
   return withDocumentQaFixtures(ctx, definition.fixtureIds, async (session) => {
     if (definition.kind === "success") {
       const iteration = await runDocumentSuccessIteration(ctx, session, {
-        promptSentinel: buildDocumentQaPromptSentinel(definition.id),
+        promptSentinel: buildDocumentQaPromptSentinel(session.marker, definition.id),
       });
       return {
         details: {
@@ -3810,7 +4509,7 @@ async function runDocumentQaScenario(ctx, definition) {
     }
     if (definition.kind === "session-follow-up") {
       const iteration = await runDocumentSessionFollowUpIteration(ctx, session, {
-        promptSentinel: buildDocumentQaPromptSentinel(definition.id),
+        promptSentinel: buildDocumentQaPromptSentinel(session.marker, definition.id),
       });
       return {
         details: {
@@ -3826,7 +4525,7 @@ async function runDocumentQaScenario(ctx, definition) {
     }
     if (definition.kind === "error") {
       const iteration = await runDocumentErrorIteration(ctx, session, {
-        promptSentinel: buildDocumentQaPromptSentinel(definition.id),
+        promptSentinel: buildDocumentQaPromptSentinel(session.marker, definition.id),
       });
       return {
         details: {
@@ -3855,10 +4554,10 @@ async function runAndroidDocumentBenchmarkCase(ctx, definition) {
       const hasExpectedError = session.fixtures.some((entry) => entry.fixture.expectedErrorCode);
       const result = hasExpectedError
         ? await runDocumentErrorIteration(ctx, session, {
-            promptSentinel: buildDocumentQaPromptSentinel("bench", definition.id, index),
+            promptSentinel: buildDocumentQaPromptSentinel(session.marker, "bench", definition.id, index),
           })
         : await runDocumentSuccessIteration(ctx, session, {
-            promptSentinel: buildDocumentQaPromptSentinel("bench", definition.id, index),
+            promptSentinel: buildDocumentQaPromptSentinel(session.marker, "bench", definition.id, index),
           });
       return {
         ...result,
@@ -3883,11 +4582,11 @@ async function runAndroidDocumentBenchmarkCase(ctx, definition) {
 
 async function withDocumentQaFixtures(ctx, fixtureIds, operation) {
   const adbPath = resolveAdbPath();
-  const stagedFixtures = stageDocumentQaFixtures(adbPath, ctx.serial, fixtureIds);
-  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "fixtures-staged");
-  let baselineThreadIds = [];
+  const { stagedFixtures, marker, cleanup } = stageDocumentQaFixtures(adbPath, ctx.serial, fixtureIds);
+  let baselineThreadIds = null;
   let primaryError = null;
   try {
+    recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "fixtures-staged");
     baselineThreadIds = await openFreshDocumentQaChat(ctx);
     recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "chat-ready");
     let promptControls = null;
@@ -3895,64 +4594,73 @@ async function withDocumentQaFixtures(ctx, fixtureIds, operation) {
       promptControls = await attachStagedDocumentFixture(ctx, stagedFixtures[index], index);
       recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "attachment-ready");
     }
-    return await operation({ fixtures: stagedFixtures, baselineThreadIds, promptControls });
+    return await operation({ fixtures: stagedFixtures, marker, promptControls });
   } catch (error) {
     primaryError = error;
     throw error;
   } finally {
     try {
       await restoreDocumentQaAppForCleanup(ctx);
-      await cleanupDocumentQaThreads(ctx, baselineThreadIds);
+      if (baselineThreadIds !== null) await cleanupDocumentQaThreads(ctx, baselineThreadIds, marker);
     } catch (cleanupError) {
       if (!primaryError) {
         throw new Error("Document QA thread cleanup failed.", { cause: cleanupError });
       }
       log("Document QA thread cleanup failed after the scenario failure.");
     } finally {
-      cleanupStagedDocumentFixtures(adbPath, ctx.serial, stagedFixtures);
+      cleanup();
     }
   }
 }
 
-function stageDocumentQaFixtures(adbPath, serial, fixtureIds) {
+function stageDocumentQaFixtures(adbPath, serial, fixtureIds, options = {}) {
   validateDocumentQaCorpus();
+  const runCommand = options.runCommand ?? runChecked;
+  const capture = options.capture ?? runCapture;
+  const marker = randomBytes(6).toString("hex");
+  const directoryName = `PQA-${marker}`;
+  const directory = `/sdcard/Download/${directoryName}`;
   const stagedFixtures = [];
+  const stagedPaths = [];
+  // Never reuse or clean an existing folder, even if it has the expected name.
+  runCommand(adbPath, ["-s", serial, "shell", "mkdir", directory], { stdio: "ignore" });
+  const cleanup = () => {
+    const commands = stagedPaths.map((remotePath) => ["rm", "-f", remotePath]);
+    commands.push(["rmdir", directory]);
+    let failed = false;
+    for (const command of commands) {
+      try {
+        runCommand(adbPath, ["-s", serial, "shell", ...command], { stdio: "ignore" });
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed) throw new Error("Document QA file cleanup failed.");
+  };
   try {
-    runChecked(adbPath, [
-      "-s", serial, "shell", "mkdir", "-p", DOCUMENT_QA_REMOTE_DIRECTORY,
-    ], { stdio: "ignore" });
     for (const fixtureId of fixtureIds) {
       const fixture = resolveDocumentQaFixture(fixtureId);
       const extension = resolveDocumentQaStagedExtension(fixture);
       const remoteName = `pqa-${fixture.id}-${fixture.sha256.slice(0, 8)}${extension}`;
-      const remotePath = `${DOCUMENT_QA_REMOTE_DIRECTORY}/${remoteName}`;
-      runChecked(adbPath, ["-s", serial, "push", fixture.absolutePath, remotePath], {
+      const remotePath = `${directory}/${remoteName}`;
+      // A failed transfer can leave a partial file.
+      stagedPaths.push(remotePath);
+      runCommand(adbPath, ["-s", serial, "push", fixture.absolutePath, remotePath], {
         stdio: "ignore",
         timeout: 30_000,
       });
-      runCapture(adbPath, [
+      capture(adbPath, [
         "-s", serial, "shell", "am", "broadcast",
         "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
         "-d", `file://${remotePath}`,
       ], { allowFailure: true });
-      stagedFixtures.push({ fixture, remoteName, remotePath });
+      stagedFixtures.push({ fixture, directoryName, remoteName });
     }
-    return stagedFixtures;
+    return { stagedFixtures, marker, cleanup };
   } catch (error) {
-    cleanupStagedDocumentFixtures(adbPath, serial, stagedFixtures);
+    cleanup();
     throw new Error("Failed to stage one synthetic document QA fixture.", { cause: error });
   }
-}
-
-function cleanupStagedDocumentFixtures(adbPath, serial, stagedFixtures) {
-  for (const staged of stagedFixtures) {
-    runCapture(adbPath, ["-s", serial, "shell", "rm", "-f", staged.remotePath], {
-      allowFailure: true,
-    });
-  }
-  runCapture(adbPath, ["-s", serial, "shell", "rmdir", DOCUMENT_QA_REMOTE_DIRECTORY], {
-    allowFailure: true,
-  });
 }
 
 async function openFreshDocumentQaChat(ctx) {
@@ -4008,7 +4716,7 @@ async function attachStagedDocumentFixture(ctx, staged, index) {
     { timeoutMs: 10_000, visibleOnly: true }
   );
   tapRequiredNode(adbPath, ctx.serial, documentButton, "document attachment action");
-  await selectDocumentPickerFile(adbPath, ctx.serial, staged.remoteName);
+  await selectDocumentPickerFile(adbPath, ctx.serial, staged.remoteName, staged.directoryName);
   recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "attachment-picker-selected");
   await waitForResourceId(adbPath, ctx.serial, `chat-qa-document-draft-count-${index + 1}`, {
     timeoutMs: 20_000,
@@ -4035,11 +4743,15 @@ async function attachStagedDocumentFixture(ctx, staged, index) {
   if (!sendAction?.bounds) {
     throw new Error("Document QA attachment-ready snapshot has no send action bounds.");
   }
-  return { inputBounds: promptInput.bounds, sendBounds: sendAction.bounds };
+  return {
+    inputBounds: promptInput.bounds,
+    sendBounds: sendAction.bounds,
+    previousGenerationIds: visiblePreparedGenerationIds(readySnapshot),
+  };
 }
 
-async function selectDocumentPickerFile(adbPath, serial, remoteName) {
-  await enterDocumentQaPickerDirectory(adbPath, serial, remoteName);
+async function selectDocumentPickerFile(adbPath, serial, remoteName, directoryName) {
+  await enterDocumentQaPickerDirectory(adbPath, serial, remoteName, { directoryName });
   const directFile = await findAnyNodeNow(adbPath, serial, [remoteName], { visibleOnly: true });
   if (!directFile) {
     let searchNode = null;
@@ -4092,6 +4804,8 @@ async function selectDocumentPickerFile(adbPath, serial, remoteName) {
 }
 
 async function enterDocumentQaPickerDirectory(adbPath, serial, remoteName, options = {}) {
+  const { directoryName } = options;
+  if (!/^PQA-[a-f0-9]{12}$/.test(directoryName)) throw new Error("Unknown document QA directory.");
   const createSnapshot = options.createSnapshot ?? createUiSnapshot;
   const wait = options.delayFn ?? delay;
   const tapNode = options.tapRequiredNode ?? tapRequiredNode;
@@ -4101,7 +4815,7 @@ async function enterDocumentQaPickerDirectory(adbPath, serial, remoteName, optio
     ?? waitForDocumentPickerTitleNode;
   const isQaDirectoryOpen = (snapshot) => snapshot.nodes.some((node) => (
     isResourceId(node, "breadcrumb_text")
-    && node.text === DOCUMENT_QA_REMOTE_DIRECTORY_NAME
+    && node.text === directoryName
   ));
   let snapshot = createSnapshot(adbPath, serial);
   let qaDirectoryOpen = isQaDirectoryOpen(snapshot);
@@ -4132,7 +4846,7 @@ async function enterDocumentQaPickerDirectory(adbPath, serial, remoteName, optio
     ? null
     : findAnyNodeInSnapshot(
         snapshot,
-        [DOCUMENT_QA_REMOTE_DIRECTORY_NAME],
+        [directoryName],
         { visibleOnly: true }
       );
   if (visibleQaDirectory) {
@@ -4155,7 +4869,7 @@ async function enterDocumentQaPickerDirectory(adbPath, serial, remoteName, optio
     const directoryMatch = await waitForTitleNode(
       adbPath,
       serial,
-      [DOCUMENT_QA_REMOTE_DIRECTORY_NAME],
+      [directoryName],
       { timeoutMs: 10_000, visibleOnly: true }
     );
     tapNode(adbPath, serial, directoryMatch.node, "document QA picker directory");
@@ -4219,30 +4933,29 @@ async function restoreDocumentQaAppForCleanup(ctx, options = {}) {
 }
 
 async function runDocumentSuccessIteration(ctx, session, { promptSentinel }) {
+  const adbPath = resolveAdbPath();
   const expectedSentinelIds = [...new Set(
     session.fixtures.flatMap((entry) => entry.fixture.sentinelIds)
   )].sort();
+  const expected = {
+    previousGenerationIds: session.promptControls.previousGenerationIds,
+    attachmentCount: session.fixtures.length,
+    sentinelIds: expectedSentinelIds,
+  };
   const measured = await measureAndroidDocumentOperation(ctx, async () => {
     await sendDocumentPromptImmediately(
       ctx,
       buildDocumentQaRetrievalPrompt(promptSentinel, expectedSentinelIds),
       session.promptControls
     );
-    for (const sentinelId of expectedSentinelIds) {
-      await waitForResourceId(
-        resolveAdbPath(),
-        ctx.serial,
-        `chat-prepared-document-sentinel-${sentinelId}`,
-        { timeoutMs: 30_000, visibleOnly: true }
-      );
-    }
-    if (session.fixtures.length === 4) {
-      await waitForPreparedDocumentAttachmentCount(resolveAdbPath(), ctx.serial, 4, {
-        timeoutMs: 10_000,
-      });
-    }
+    const { match } = await waitForSnapshotMatch(
+      adbPath, ctx.serial, { timeoutMs: 30_000, createSnapshot: createDocumentUiSnapshot },
+      (snapshot) => matchesPreparedDocumentTurn(snapshot, expected)
+    );
+    if (!match) throw new Error("The new document turn did not expose complete preparation evidence.");
     return { sentinelIds: expectedSentinelIds };
   });
+  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "turn-confirmed");
   await stopDocumentGenerationIfActive(ctx);
   return {
     outcome: "success",
@@ -4325,10 +5038,10 @@ async function waitForPocketAnydocSessionReuseEvidence(
   return summary;
 }
 
-function readVisiblePreparedGenerationIds(adbPath, serial) {
+function visiblePreparedGenerationIds(snapshot) {
   return new Set(
     findResourcePrefixNodesInSnapshot(
-      createUiSnapshot(adbPath, serial),
+      snapshot,
       CHAT_PREPARED_GENERATION_PREFIX,
       { visibleOnly: true }
     ).map((node) => normalizeAndroidResourceId(node.resourceId))
@@ -4419,7 +5132,7 @@ async function runDocumentSessionFollowUpIteration(ctx, session, { promptSentine
   const logcatStartEpoch = readAndroidLogcatStartEpoch(adbPath, ctx.serial);
   const sentinelIds = [...new Set(session.fixtures[0].fixture.sentinelIds)].sort();
   const initial = await runDocumentSuccessIteration(ctx, session, { promptSentinel });
-  const previousGenerationIds = readVisiblePreparedGenerationIds(adbPath, ctx.serial);
+  const previousGenerationIds = visiblePreparedGenerationIds(createDocumentUiSnapshot(adbPath, ctx.serial));
   if (previousGenerationIds.size === 0) {
     throw new Error("The initial document turn did not expose prepared-generation evidence.");
   }
@@ -4436,7 +5149,7 @@ async function runDocumentSessionFollowUpIteration(ctx, session, { promptSentine
       adbPath,
       ctx.serial,
       previousGenerationIds,
-      { timeoutMs: 30_000 }
+      { timeoutMs: 30_000, createSnapshot: createDocumentUiSnapshot }
     );
     return null;
   });
@@ -4469,22 +5182,25 @@ async function runDocumentErrorIteration(ctx, session, { promptSentinel }) {
     throw new Error("Document error scenario must route exactly one expected error code.");
   }
   const expectedErrorCode = expectedCodes[0];
-  const expectedLabels = DOCUMENT_ERROR_LABELS_BY_CODE[expectedErrorCode];
-  if (!expectedLabels) {
+  if (!Object.hasOwn(DOCUMENT_ERROR_KEYS, expectedErrorCode)) {
     throw new Error("Document error scenario has no privacy-safe UI assertion.");
   }
+  const adbPath = resolveAdbPath();
   const measured = await measureAndroidDocumentOperation(ctx, async () => {
     await sendDocumentPromptImmediately(ctx, promptSentinel, session.promptControls);
-    await waitForAnyNode(resolveAdbPath(), ctx.serial, expectedLabels, {
-      timeoutMs: 30_000,
-      visibleOnly: true,
-      matchMode: "fragment",
-    });
+    const { match } = await waitForSnapshotMatch(
+      adbPath, ctx.serial, { timeoutMs: 30_000, createSnapshot: createDocumentUiSnapshot },
+      (snapshot) => resolveDocumentQaErrorConfirmation(snapshot, expectedErrorCode)
+    );
+    if (!match) throw new Error("The expected document failure dialog did not appear.");
     return expectedErrorCode;
   });
-  await dismissDocumentErrorDialogIfPresent(ctx);
+  const confirm = resolveDocumentQaErrorConfirmation(
+    createDocumentUiSnapshot(adbPath, ctx.serial), expectedErrorCode
+  );
+  tapRequiredNode(adbPath, ctx.serial, confirm, "document error confirmation");
   await waitForResourceId(
-    resolveAdbPath(),
+    adbPath,
     ctx.serial,
     `chat-qa-document-draft-count-${session.fixtures.length}`,
     { timeoutMs: 10_000, visibleOnly: true }
@@ -4516,7 +5232,7 @@ async function runDocumentRaceScenario(ctx, session, kind) {
     recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "document-gate-armed");
     const sendActionBounds = await sendDocumentPromptImmediately(
       ctx,
-      buildDocumentQaPromptSentinel(kind),
+      buildDocumentQaPromptSentinel(session.marker, kind),
       session.promptControls
     );
     await waitForActiveDocumentPreparationQaGate(adbPath, ctx.serial);
@@ -4630,23 +5346,25 @@ async function sendDocumentPromptImmediately(ctx, promptSentinel, capturedContro
 
 async function stopDocumentGenerationIfActive(ctx) {
   const adbPath = resolveAdbPath();
-  const stopButton = findResourceIdInSnapshot(
-    createUiSnapshot(adbPath, ctx.serial),
-    CHAT_PRIMARY_STOP_RESOURCE_ID,
-    { visibleOnly: true }
+  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "stop-check");
+  const { match } = await waitForSnapshotMatch(
+    adbPath, ctx.serial, { timeoutMs: 10_000, createSnapshot: createDocumentUiSnapshot },
+    (snapshot) => findResourceIdInSnapshot(snapshot, CHAT_PRIMARY_STOP_RESOURCE_ID, { visibleOnly: true })
+      ?? findSettledDocumentCancellationSendAction(snapshot)
   );
-  if (!stopButton) {
-    return;
-  }
-  tapRequiredNode(adbPath, ctx.serial, stopButton, "post-evidence generation stop action");
+  if (!match) throw new Error("Document QA could not confirm the generation controls.");
+  if (isResourceId(match, CHAT_PRIMARY_SEND_RESOURCE_ID)) return;
+  tapRequiredNode(adbPath, ctx.serial, match, "post-evidence generation stop action");
+  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "stop-tapped");
   await waitForDocumentCancellationSettlement(adbPath, ctx.serial);
+  recordDocumentQaHostCheckpoint(adbPath, ctx.serial, "cancel-settled");
 }
 
 async function waitForDocumentCancellationSettlement(adbPath, serial) {
   const { match, snapshot } = await waitForSnapshotMatch(
     adbPath,
     serial,
-    { timeoutMs: 30_000 },
+    { timeoutMs: 30_000, createSnapshot: createDocumentUiSnapshot },
     findSettledDocumentCancellationSendAction
   );
   if (!match) {
@@ -4667,17 +5385,24 @@ function findSettledDocumentCancellationSendAction(snapshot) {
   return sendRestored && inputRestored?.enabled && !busy ? sendRestored : null;
 }
 
-async function dismissDocumentErrorDialogIfPresent(ctx) {
-  const adbPath = resolveAdbPath();
-  const button = findResourceIdInSnapshot(
-    createUiSnapshot(adbPath, ctx.serial),
-    ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID,
-    { visibleOnly: true }
-  );
-  if (button) {
-    tapRequiredNode(adbPath, ctx.serial, button, "document error confirmation");
-    await delay(250);
+function resolveDocumentQaErrorConfirmation(snapshot, code) {
+  if (!Object.hasOwn(DOCUMENT_ERROR_KEYS, code)) return null;
+  const visible = { visibleOnly: true };
+  const message = findResourceIdInSnapshot(snapshot, "android:id/message", visible);
+  const confirm = findResourceIdInSnapshot(snapshot, ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID, visible);
+  if (message?.packageName !== appPackageName || confirm?.packageName !== appPackageName
+    || !confirm.enabled || !confirm.clickable || !["ok", "ок"].includes(normalizeUiLabel(confirm.text))) {
+    return null;
   }
+  // Each error fixture sends one document. Match both parts of its alert in the same
+  // language, without accepting a phrase from the chat or recording the filename.
+  const body = normalizeUiLabel(message.text);
+  const matches = ANDROID_UI_LOCALES.some((locale) => {
+    const heading = normalizeUiLabel(locale.chat.attachments.documentPartialFailure);
+    const reason = normalizeUiLabel(locale.common.errors[DOCUMENT_ERROR_KEYS[code]]);
+    return heading && reason && body.startsWith(heading + " ") && body.endsWith(": " + reason);
+  });
+  return matches ? confirm : null;
 }
 
 async function resolveModelSelectorTapPoint(ctx) {
@@ -4694,33 +5419,30 @@ async function resolveModelSelectorTapPoint(ctx) {
   return selector.bounds;
 }
 
-async function waitForPreparedDocumentAttachmentCount(adbPath, serial, expectedCount, options = {}) {
-  const { match, snapshot } = await waitForSnapshotMatch(
-    adbPath,
-    serial,
-    options,
-    (candidate) => {
-      const documentMarkers = candidate.nodes.filter((node) => {
-        const resourceId = normalizeAndroidResourceId(node.resourceId);
-        return resourceId.startsWith("chat-prepared-attachment-")
-          && resourceId.includes("-document-");
-      });
-      return documentMarkers.length === expectedCount ? { count: documentMarkers.length } : null;
-    }
-  );
-  if (!match) {
-    throw new Error(withUiSnapshotSummary(
-      snapshot,
-      `Expected ${expectedCount} prepared document attachment markers.`
-    ));
-  }
+function matchesPreparedDocumentTurn(snapshot, { previousGenerationIds, attachmentCount, sentinelIds }) {
+  // Adjacent fixtures can share sentinels. Require one new generation and
+  // all its attachment markers in the same observation.
+  const visible = { visibleOnly: true };
+  const nodes = findResourcePrefixNodesInSnapshot(snapshot, "chat-prepared-", visible)
+    .filter((node) => node.packageName === appPackageName);
+  const ids = nodes.map((node) => normalizeAndroidResourceId(node.resourceId));
+  const generations = ids.filter((id) => id.startsWith(CHAT_PREPARED_GENERATION_PREFIX));
+  if (generations.length !== 1 || previousGenerationIds.has(generations[0])) return false;
+  const documents = ids.filter((id) => id.startsWith(CHAT_PREPARED_ATTACHMENT_PREFIX)
+    && id.includes("-document-"));
+  return documents.length === attachmentCount && new Set(documents).size === attachmentCount
+    && documents.every((id) => {
+      const assistantId = id.slice(CHAT_PREPARED_ATTACHMENT_PREFIX.length, id.indexOf("-document-"));
+      return assistantId && generations[0].endsWith(`-${assistantId}`);
+    })
+    && sentinelIds.every((id) => ids.includes(`chat-prepared-document-sentinel-${id}`));
 }
 
 async function assertDocumentSentinelsStayAbsent(adbPath, serial, sentinelIds, options = {}) {
   const durationMs = options.durationMs ?? DOCUMENT_RACE_POST_CANCEL_HORIZON_MS;
   const pollIntervalMs = options.pollIntervalMs ?? DOCUMENT_RACE_SENTINEL_POLL_INTERVAL_MS;
   const now = options.now ?? Date.now;
-  const createSnapshot = options.createSnapshot ?? createUiSnapshot;
+  const createSnapshot = options.createSnapshot ?? createDocumentUiSnapshot;
   const wait = options.delayFn ?? delay;
   const reportFailure = options.reportFailure ?? ((reason) => {
     log(`Document QA stale-window failure: ${reason}.`);
@@ -4743,6 +5465,14 @@ async function assertDocumentSentinelsStayAbsent(adbPath, serial, sentinelIds, o
         reportFailure('stale_sentinel_detected');
         throw new Error("A stale document prompt sentinel reached a replacement chat context.");
       }
+    }
+    const panelVisible = findResourcePrefixNodesInSnapshot(
+      snapshot, "chat-qa-document-draft-count-", { visibleOnly: true }
+    ).some((node) => node.packageName === appPackageName
+      && /^chat-qa-document-draft-count-\d+$/.test(normalizeAndroidResourceId(node.resourceId)));
+    if (!panelVisible) {
+      reportFailure("evidence_surface_unavailable");
+      throw new Error("Document QA panel is no longer visible.");
     }
     const elapsedMs = Math.max(0, now() - startedAt);
     if (elapsedMs >= durationMs) {
@@ -4802,7 +5532,7 @@ function startAndroidDocumentSampler(adbPath, serial) {
       peakRssBytes = Math.max(peakRssBytes, rssBytes || 0);
       const probeStartedAt = Date.now();
       try {
-        const snapshot = createUiSnapshot(adbPath, serial);
+        const snapshot = createDocumentUiSnapshot(adbPath, serial);
         if (snapshot.nodes.length > 0) {
           uiProbeCount += 1;
           uiProbeMaxLatencyMs = Math.max(uiProbeMaxLatencyMs, Date.now() - probeStartedAt);
@@ -4839,22 +5569,55 @@ function readAndroidProcessRssBytes(adbPath, serial, run = runCapture) {
   return Number.isSafeInteger(kibibytes) && kibibytes > 0 ? kibibytes * 1024 : null;
 }
 
-async function cleanupDocumentQaThreads(ctx, baselineThreadIds) {
-  if (!Array.isArray(baselineThreadIds)) {
-    return;
+function resolveDocumentQaDeleteTarget(snapshot, baselineThreadIds, marker) {
+  if (!Array.isArray(baselineThreadIds) || !/^[a-f0-9]{12}$/.test(marker)) return null;
+  // The home screen shows only a few recent chats. A row appearing after a scroll
+  // or refresh is not proof that this scenario created it.
+  const prefix = "recent-conversation-";
+  const rows = findResourcePrefixNodesInSnapshot(snapshot, prefix, { visibleOnly: true })
+    .filter((row) => row.packageName === appPackageName
+      && normalizeUiLabel(row.contentDesc).startsWith(`pqa ${marker} `));
+  if (!rows.length) return null;
+  const threadId = normalizeAndroidResourceId(rows[0].resourceId).slice(prefix.length);
+  const title = normalizeUiLabel(rows[0].contentDesc);
+  const button = findResourceIdInSnapshot(snapshot, `delete-conversation-${threadId}`, {
+    visibleOnly: true,
+  });
+  if (rows.length !== 1 || !threadId || baselineThreadIds.includes(threadId)
+    || button?.packageName !== appPackageName || !button.enabled || !button.clickable
+    || !normalizeUiLabel(button.contentDesc).endsWith(` ${title}`)) {
+    throw new Error("Unable to confirm document QA chat ownership.");
   }
+  return { threadId, title, button };
+}
+
+function resolveDocumentQaDeleteConfirmation(snapshot, title) {
+  const visible = { visibleOnly: true };
+  const message = findResourceIdInSnapshot(snapshot, "android:id/message", visible);
+  const confirm = findResourceIdInSnapshot(snapshot, ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID, visible);
+  if (message?.packageName !== appPackageName || !normalizeUiLabel(message.text).includes(`"${title}"`)
+    || confirm?.packageName !== appPackageName || !confirm.enabled || !confirm.clickable
+    || !DELETE_LABELS.some((label) => normalizeUiLabel(confirm.text) === normalizeUiLabel(label))) {
+    throw new Error("Unable to confirm document QA dialog ownership.");
+  }
+  return confirm;
+}
+
+async function cleanupDocumentQaThreads(ctx, baselineThreadIds, marker) {
   await goToHome(ctx);
   const adbPath = resolveAdbPath();
-  const baseline = new Set(baselineThreadIds);
-  let createdIds = readVisibleRecentConversationIds(adbPath, ctx.serial)
-    .filter((threadId) => !baseline.has(threadId));
-  if (createdIds.length > 2) {
-    throw new Error("Document QA observed more new conversations than it can safely clean up.");
-  }
-  for (const threadId of createdIds) {
-    await tapConversationDelete(ctx, threadId);
-    await assertRecentConversationAbsent(ctx, threadId);
-  }
+  const target = resolveDocumentQaDeleteTarget(
+    createUiSnapshot(adbPath, ctx.serial), baselineThreadIds, marker
+  );
+  if (!target) return;
+  tapRequiredNode(adbPath, ctx.serial, target.button, "document QA chat deletion");
+  const { snapshot } = await waitForSnapshotMatch(adbPath, ctx.serial, { timeoutMs: 5_000 }, (current) =>
+    findResourceIdInSnapshot(current, ANDROID_DIALOG_POSITIVE_BUTTON_RESOURCE_ID, { visibleOnly: true })
+  );
+  const confirm = resolveDocumentQaDeleteConfirmation(snapshot, target.title);
+  tapRequiredNode(adbPath, ctx.serial, confirm, "document QA deletion confirmation");
+  await assertRecentConversationAbsent(ctx, target.threadId);
+  log("Removed the current document QA chat.");
 }
 
 function omitBenchmarkWarmup(iteration) {
@@ -5195,7 +5958,6 @@ function buildBranchRegenerationScenarios() {
       async (ctx) => {
         requireBranchFixtureState(state, 11);
         await ensureBranchThreadOpen(ctx, state.threadId);
-        await assertTargetAttachmentVisible(ctx, state.targets.image, "image");
         const completed = await completeBranchRegeneration(ctx, state.targets.image);
         const topology = completed.topology;
         assertTargetAttachment(topology, state.targets.image, "image");
@@ -5223,7 +5985,6 @@ function buildBranchRegenerationScenarios() {
       async (ctx) => {
         requireBranchFixtureState(state, 12);
         await ensureBranchThreadOpen(ctx, state.threadId);
-        await assertTargetAttachmentVisible(ctx, state.targets.document, "document");
         const completed = await completeBranchRegeneration(ctx, state.targets.document);
         const topology = completed.topology;
         assertTargetAttachment(topology, state.targets.document, "document");
@@ -5266,7 +6027,6 @@ function buildBranchRegenerationScenarios() {
           );
         }
         await ensureBranchThreadOpen(ctx, state.threadId);
-        await assertTargetAttachmentVisible(ctx, state.targets.audio, "audio");
         const completed = await completeBranchRegeneration(ctx, state.targets.audio);
         const topology = completed.topology;
         assertTargetAttachment(topology, state.targets.audio, "audio");
@@ -5348,10 +6108,539 @@ function requireBranchFixtureState(state, step) {
   }
 }
 
+const INFERENCE_SMOKE_STEP_IDS = ["backend_discovery", "cpu_load", "generate", "stop_after_token",
+  "generate_after_stop", "new_chat_isolation", "unload", "cpu_reload", "generate_after_reload"];
+const INFERENCE_SMOKE_FAILURE_CODES = new Set(["actual_backend", "backend_discovery_unavailable",
+  "chat_model_identity", "completion_failed", "completion_not_drained", "engine_busy", "model_identity",
+  "new_chat_blocked", "new_chat_history", "new_chat_identity", "no_real_generation", "no_real_tokens",
+  "operation_failed", "runtime_policy", "stop_not_during_generation", "timeout", "unload_incomplete",
+  "verified_model_missing"]);
+
+async function runAudioImportAcceptanceScenario(ctx) {
+  const adbPath = resolveAdbPath();
+  assertTtsPrivateFileAccess(adbPath, ctx.serial, appPackageName);
+  const open = async () => {
+    await goToHome(ctx);
+    await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+    await tapVisibleResource(ctx, 'chat-qa-stage7-panel-toggle', { timeoutMs: 180000 });
+  };
+  const wait = async expected => {
+    const deadline = Date.now() + 120000;
+    while (Date.now() < deadline) {
+      const node = findResourceIdInSnapshot(createUiSnapshot(adbPath, ctx.serial), 'chat-qa-stage7-import-evidence');
+      let value; try { value = JSON.parse(node?.contentDesc || node?.text || 'null'); } catch { value = null; }
+      if (value?.status === 'failed') {
+        const phase = typeof value.phase === 'string' && /^[a-z_]{1,64}$/u.test(value.phase) ? value.phase : 'unknown';
+        throw new Error(`Isolated audio import QA failed: ${phase}.`);
+      }
+      if (value?.status === expected) {
+        const names = ['over-four-MiB.wav', 'forty-seconds.wav', 'legacy-import.mp3'];
+        if (value.uiSend !== 'not_run' || value.inference !== 'not_run' || !Array.isArray(value.fixtures)
+          || value.fixtures.length !== 3 || !Array.isArray(value.steps) || value.steps.length > 8) throw new Error('Invalid import QA evidence.');
+        const fixtures = names.map(name => {
+          const item = value.fixtures.find(fixture => fixture.name === name);
+          if (!item || !Number.isSafeInteger(item.sizeBytes) || item.sizeBytes <= 0 || item.sizeBytes > 25 * 1024 * 1024
+            || !/^[a-f0-9]{64}$/u.test(item.sha256)) throw new Error('Invalid import fixture evidence.');
+          return { name, sizeBytes: item.sizeBytes, sha256: item.sha256 };
+        });
+        if (!value.steps.every(step => typeof step === 'string' && /^[a-z_]{1,64}$/u.test(step))) throw new Error('Invalid import QA step.');
+        return { status: expected, fixtures, steps: value.steps, uiSend: 'not_run', inference: 'not_run' };
+      }
+      await delay(500);
+    }
+    throw new Error('Audio import QA timed out.');
+  };
+  try {
+    await open(); await tapVisibleResource(ctx, 'chat-qa-stage7-import', { timeoutMs: 30000 });
+    const imported = await wait('awaiting_restart');
+    fs.writeFileSync(path.join(artifactsRoot, 'stage7-import-evidence.json'), `${JSON.stringify({ imported, cold: 'not_run' }, null, 2)}\n`);
+    forceStopScenarioApp(adbPath, ctx.serial);
+    await relaunchScenarioApp(ctx); await open();
+    await tapVisibleResource(ctx, 'chat-qa-stage7-import-cold', { timeoutMs: 30000 });
+    const cold = await wait('passed');
+    const details = { imported, cold };
+    fs.writeFileSync(path.join(artifactsRoot, 'stage7-import-evidence.json'), `${JSON.stringify(details, null, 2)}\n`);
+    await tapVisibleResource(ctx, 'chat-qa-stage7-close', { timeoutMs: 30000, allowScroll: true });
+    return { details };
+  } catch (error) { forceStopScenarioApp(adbPath, ctx.serial); throw error; }
+}
+
+async function runAudioStage7AcceptanceScenario(ctx, mode) {
+  const adbPath = resolveAdbPath();
+  assertTtsPrivateFileAccess(adbPath, ctx.serial, appPackageName);
+  const output = process.env.POCKET_AI_TTS_AUDIO_OUTPUT_DIR;
+  if (!output || !path.isAbsolute(output)) throw new Error('Stage7 requires an explicit external local clip export directory.');
+  const directory = resolveExternalTtsDirectory(output, projectRoot);
+  const injectionFile = process.env.POCKET_AI_STAGE7_MIC_INJECTION_RECEIPT;
+  if (mode === 'recording' && (!injectionFile || !path.isAbsolute(injectionFile))) {
+    throw new Error('Controlled recording requires an absolute host injection receipt path.');
+  }
+  const evidencePath = path.join(artifactsRoot, `stage7-${mode}-evidence.json`);
+  const exports = []; const copied = new Set(); const handled = new Set();
+  let injection;
+  const read = () => {
+    const snapshot = createUiSnapshot(adbPath, ctx.serial);
+    const node = findResourceIdInSnapshot(snapshot, 'chat-qa-stage7-evidence');
+    let value; try { value = node ? JSON.parse(node.contentDesc || node.text) : null; } catch { return null; }
+    return value ? sanitizeAudioStage7Evidence(value) : null;
+  };
+  const open = async () => {
+    await goToHome(ctx);
+    await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+    await tapVisibleResource(ctx, 'chat-qa-stage7-panel-toggle', { timeoutMs: 180000 });
+  };
+  try {
+    await open();
+    if (mode === 'recording') {
+      const userId = readAndroidCurrentUserId(adbPath, ctx.serial);
+      const packageState = runCapture(adbPath, ['-s', ctx.serial, 'shell', 'dumpsys', 'package', appPackageName]);
+      if (parseAndroidRuntimePermission(packageState, userId, 'android.permission.RECORD_AUDIO') !== false) {
+        throw new Error('First controlled recording requires microphone permission ungranted before Record.');
+      }
+      const initialSnapshot = createUiSnapshot(adbPath, ctx.serial);
+      if (findResourceIdInSnapshot(initialSnapshot, 'com.android.permissioncontroller:id/permission_allow_foreground_only_button', { visibleOnly: true })) {
+        throw new Error('Unexpected OS microphone prompt before explicit Record.');
+      }
+    }
+    const startedAt = Date.now();
+    await tapVisibleResource(ctx, `chat-qa-stage7-${mode === 'input' ? 'input' : mode}`, { timeoutMs: 30000 });
+    const deadline = Date.now() + 3600000;
+    while (Date.now() < deadline) {
+      // The OS active window hides our marker; process its prompt before looking for QA evidence.
+      if (mode === 'recording') grantStage7MicrophoneAfterExplicitRecord(adbPath, ctx.serial, { explicitRecordIssued: true });
+      const safe = read();
+      if (!safe) { await delay(1000); continue; }
+      fs.writeFileSync(evidencePath, `${JSON.stringify({ ...safe, localClipExports: exports, ...(injection ? { microphoneInjection: injection } : {}) }, null, 2)}\n`);
+      if (safe.status === 'failed') throw new Error(`Native Stage7 failed: phase=${safe.phase}, code=${safe.failureCode || 'unknown'}.`);
+      if (safe.phase === 'recording_awaiting_controlled_sound' && !handled.has(safe.phase)) {
+        if (!fs.existsSync(injectionFile)) { await delay(500); continue; }
+        const bytes = fs.readFileSync(injectionFile);
+        if (bytes.length > 4096) throw new Error('Host microphone injection receipt exceeds its bound.');
+        let value; try { value = JSON.parse(bytes.toString('utf8')); } catch { await delay(500); continue; }
+        injection = validateStage7MicInjectionReceipt(value, startedAt);
+        await delay(500); // Explicitly allow recorder encoder drain after streamed PCM EOF.
+        handled.add(safe.phase);
+        await tapVisibleResource(ctx, 'chat-qa-stage7-continue', { timeoutMs: 30000 });
+      }
+      if (safe.phase === 'awaiting_clip_copy' && safe.clipId && !copied.has(safe.clipId)) {
+        const step = safe.steps.find(item => item.id === (safe.clipId === 'recorded' ? 'recording_prepared' : safe.clipId));
+        if (!step?.sampleRate || !step.sampleCount) throw new Error('Stage7 clip has no bounded decode receipt.');
+        const privatePath = safe.clipId === 'recorded' ? 'cache/stage7-fixtures/recorded.wav' : 'cache/tts-clips/clip.wav';
+        const result = spawnSync(adbPath, ['-s', ctx.serial, 'exec-out', 'run-as', appPackageName, 'cat', privatePath], {
+          encoding: null, timeout: 30000, maxBuffer: 1600000, stdio: ['ignore', 'pipe', 'pipe'] });
+        if (result.error || result.status !== 0) throw new Error('Controlled Stage7 clip cannot be exported from isolated storage.');
+        exports.push({ ...exportLocalTtsClip(directory, safe.clipId, result.stdout,
+          { ...step, duration: step.sampleCount / step.sampleRate }), copyPid: result.pid });
+        copied.add(safe.clipId);
+        ctx.captureScreenshot(`stage7-${safe.clipId}.png`);
+        await tapVisibleResource(ctx, 'chat-qa-stage7-continue', { timeoutMs: 30000 });
+      }
+      if (safe.phase === 'recording_awaiting_background' && !handled.has(safe.phase)) {
+        // A second real capture exists; allow enough audio frames for its native stop.
+        await delay(800);
+        runChecked(adbPath, ['-s', ctx.serial, 'shell', 'input', 'keyevent', '3']);
+        await delay(1200);
+        await relaunchScenarioApp(ctx);
+        handled.add(safe.phase);
+        await tapVisibleResource(ctx, 'chat-qa-stage7-continue', { timeoutMs: 30000 });
+      }
+      if (safe.status === 'native_passed') {
+        validateAudioStage7Evidence(safe, mode);
+        if (mode === 'recording' && !injection) throw new Error('Controlled capture provenance missing.');
+        validateStage7CopiedClips(copied, mode);
+        let cold;
+        if (mode === 'voices' || mode === 'reference') {
+          forceStopScenarioApp(adbPath, ctx.serial);
+          await relaunchScenarioApp(ctx); await open();
+          await tapVisibleResource(ctx, 'chat-qa-stage7-cold-voice', { timeoutMs: 30000 });
+          const coldDeadline = Date.now() + 600000;
+          while (Date.now() < coldDeadline) {
+            cold = read();
+            if (cold?.status === 'failed') throw new Error(`Saved voice cold proof failed: ${cold.failureCode || 'unknown'}.`);
+            if (cold?.phase === 'awaiting_clip_copy' && cold.clipId === 'qwen-saved-cold' && !copied.has(cold.clipId)) {
+              const step = cold.steps.find(item => item.id === cold.clipId);
+              if (!step?.sampleRate || !step.sampleCount) throw new Error('Saved voice clip lacks native decode proof.');
+              const result = spawnSync(adbPath, ['-s', ctx.serial, 'exec-out', 'run-as', appPackageName, 'cat', 'cache/tts-clips/clip.wav'], {
+                encoding: null, timeout: 30000, maxBuffer: 1600000, stdio: ['ignore', 'pipe', 'pipe'] });
+              if (result.error || result.status !== 0) throw new Error('Cold saved voice clip export failed.');
+              exports.push({ ...exportLocalTtsClip(directory, cold.clipId, result.stdout,
+                { ...step, duration: step.sampleCount / step.sampleRate }), copyPid: result.pid });
+              copied.add(cold.clipId);
+              await tapVisibleResource(ctx, 'chat-qa-stage7-continue', { timeoutMs: 30000 });
+            }
+            if (cold?.status === 'native_passed') break;
+            await delay(500);
+          }
+          validateAudioStage7Evidence(cold, 'cold_voice');
+          if (!copied.has('qwen-saved-cold')) throw new Error('Cold saved source content clip missing.');
+        }
+        await tapVisibleResource(ctx, 'chat-qa-stage7-close', { timeoutMs: 30000, allowScroll: true });
+        const details = { ...safe, localClipExports: exports, ...(injection ? { microphoneInjection: injection } : {}), ...(cold ? { cold } : {}) };
+        fs.writeFileSync(evidencePath, `${JSON.stringify(details, null, 2)}\n`);
+        return { details };
+      }
+      await delay(1000);
+    }
+    throw new Error('Native Stage7 deadline expired; isolated teardown required.');
+  } catch (error) { forceStopScenarioApp(adbPath, ctx.serial); throw error; }
+}
+
+function grantStage7MicrophoneAfterExplicitRecord(adbPath, serial, options = {}) {
+  if (options.explicitRecordIssued !== true) return false;
+  const snapshot = (options.createSnapshot || createUiSnapshot)(adbPath, serial);
+  const allow = findResourceIdInSnapshot(snapshot, 'com.android.permissioncontroller:id/permission_allow_foreground_only_button', { visibleOnly: true });
+  if (!allow?.bounds) return false;
+  (options.tapBounds || tapBounds)(adbPath, serial, allow.bounds);
+  return true;
+}
+
+async function runTtsAcceptanceScenario(ctx, flow) {
+  const audioOutput = process.env.POCKET_AI_TTS_AUDIO_OUTPUT_DIR;
+  if (!audioOutput || !path.isAbsolute(audioOutput)) {
+    throw new Error("TTS acceptance requires an explicit local POCKET_AI_TTS_AUDIO_OUTPUT_DIR for independent ASR; speech is never uploaded by this scenario.");
+  }
+  const targetDirectory = resolveExternalTtsDirectory(audioOutput, projectRoot);
+  const adbPath = resolveAdbPath();
+  assertTtsPrivateFileAccess(adbPath, ctx.serial, appPackageName);
+  const evidencePath = path.join(artifactsRoot, `tts-${flow}-evidence.json`);
+  const exports = [];
+  const copied = new Set();
+  try {
+    await goToHome(ctx);
+    await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+    const actionId = flow === "tokens" ? "chat-qa-run-tts-tokens" : "chat-qa-run-tts-continuous";
+    const action = await waitForResourceId(adbPath, ctx.serial, actionId, { timeoutMs: 180000, visibleOnly: true });
+    if (!action.bounds) throw new Error("TTS QA action is not tappable.");
+    tapBounds(adbPath, ctx.serial, action.bounds);
+    const deadline = Date.now() + 3600000;
+    while (Date.now() < deadline) {
+      const snapshot = createUiSnapshot(adbPath, ctx.serial);
+      const node = findResourceIdInSnapshot(snapshot, "chat-qa-tts-evidence");
+      let observed; try { observed = node ? JSON.parse(node.contentDesc || node.text) : null; } catch { observed = null; }
+      if (!observed) { await delay(1500); continue; }
+      const safe = sanitizeTtsEvidence(observed);
+      fs.writeFileSync(evidencePath, `${JSON.stringify({ ...safe, localClipExports: exports }, null, 2)}\n`);
+      if (safe.status === "failed") throw new Error(`Native TTS failed: phase=${safe.phase}, code=${safe.failureCode || "unknown"}.`);
+      if (safe.phase === "awaiting_clip_copy" && safe.clipId && !copied.has(safe.clipId)) {
+        const step = safe.steps.find(item => item.id === safe.clipId);
+        if (!step || step.flow !== flow) throw new Error("Clip has no matching native decode receipt.");
+        const command = spawnSync(adbPath, ["-s", ctx.serial, "exec-out", "run-as", appPackageName,
+          "cat", "cache/tts-clips/clip.wav"], { cwd: projectRoot, encoding: null, timeout: 30000,
+          maxBuffer: 1600000, stdio: ["ignore", "pipe", "pipe"] });
+        if (command.error || command.status !== 0) throw new Error("Could not read isolated QA clip for local content verification.");
+        const receipt = exportLocalTtsClip(targetDirectory, safe.clipId, command.stdout, step);
+        exports.push({ ...receipt, copyPid: command.pid });
+        copied.add(safe.clipId);
+        ctx.captureScreenshot(`tts-${safe.clipId}-playback.png`);
+        const next = await waitForResourceId(adbPath, ctx.serial, "chat-qa-continue-tts-clip", { timeoutMs: 30000, visibleOnly: true });
+        if (!next.bounds) throw new Error("TTS clip continuation is not tappable.");
+        tapBounds(adbPath, ctx.serial, next.bounds);
+      }
+      if (safe.status === "native_passed") {
+        validateTtsEvidence(safe, flow);
+        if (copied.size !== 3) throw new Error("Local ASR clips are incomplete.");
+        const publicControls = await runTtsPublicControlsAndColdRestart(ctx);
+        const details = { ...safe, publicControls, localClipExports: exports };
+        fs.writeFileSync(evidencePath, `${JSON.stringify(details, null, 2)}\n`);
+        return { details };
+      }
+      await delay(1500);
+    }
+    throw new Error("Native TTS acceptance timed out; isolated app teardown is required.");
+  } catch (error) { forceStopScenarioApp(adbPath, ctx.serial); throw error; }
+}
+
+async function runTtsPlaybackAcceptanceScenario(ctx) {
+  const adbPath = resolveAdbPath();
+  assertTtsPrivateFileAccess(adbPath, ctx.serial, appPackageName);
+  const evidencePath = path.join(artifactsRoot, 'tts-playback-start-evidence.json');
+  const readNative = () => {
+    const node = findResourceIdInSnapshot(createUiSnapshot(adbPath, ctx.serial), 'chat-qa-tts-evidence');
+    let observed; try { observed = node ? JSON.parse(node.contentDesc || node.text) : null; } catch { return null; }
+    return observed ? sanitizeTtsEvidence(observed) : null;
+  };
+  const waitNative = async predicate => {
+    const deadline = Date.now() + 600000;
+    while (Date.now() < deadline) {
+      const native = readNative();
+      if (native) {
+        fs.writeFileSync(evidencePath, `${JSON.stringify({ native }, null, 2)}\n`);
+        if (native.status === 'failed') throw new Error(`Native TTS playback acceptance failed: code=${native.failureCode || 'unknown'}.`);
+        if (predicate(native)) return native;
+      }
+      await delay(1000);
+    }
+    throw new Error('Single-clip TTS acceptance deadline expired; isolated teardown required.');
+  };
+  const readClipHash = () => {
+    const result = spawnSync(adbPath, ['-s', ctx.serial, 'shell', 'run-as', appPackageName,
+      'sha256sum', 'cache/tts-clips/clip.wav'], { timeout: 15000, encoding: 'utf8', maxBuffer: 4096 });
+    const digest = /^([a-f0-9]{64})\s/u.exec(result.stdout || '')?.[1];
+    if (result.error || result.status !== 0 || !digest) throw new Error('Could not verify the retained private clip identity.');
+    return digest;
+  };
+  const rawSnapshot = () => readTtsPublicSnapshot(createUiSnapshot(adbPath, ctx.serial, {
+    dumpUiHierarchy: dumpStreamingUiHierarchy,
+  }));
+  const readSnapshot = createTtsPublicSnapshotReader({ readSnapshot: rawSnapshot,
+    bringControlsIntoView: () => scrollTtsPublicControlsIntoView(ctx) });
+  const tap = point => runChecked(adbPath, ['-s', ctx.serial, 'shell', 'input', 'tap', `${point.x}`, `${point.y}`], { stdio: 'ignore' });
+  const fastCapture = name => {
+    const result = spawnSync(adbPath, ['-s', ctx.serial, 'exec-out', 'screencap', '-p'], {
+      timeout: 1000, maxBuffer: 20 * 1024 * 1024,
+    });
+    if (result.error || result.status !== 0 || !isCompletePngBuffer(result.stdout)) throw new Error('TTS playback screenshot failed.');
+    fs.writeFileSync(path.join(artifactsRoot, name), result.stdout);
+  };
+  try {
+    await goToHome(ctx);
+    await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+    await tapVisibleResource(ctx, 'chat-qa-run-tts-playback', { timeoutMs: 180000 });
+    const prepared = await waitNative(native => native.phase === 'awaiting_public_controls');
+    if (prepared.mode !== 'playback_start' || prepared.synthesisCount !== 1) throw new Error('Expected exactly one real synthesis.');
+    const before = readClipHash();
+    await tapVisibleResource(ctx, 'chat-qa-open-tts-preview', { timeoutMs: 30000 });
+    await waitForResourceId(adbPath, ctx.serial, 'tts-preview-sheet', { timeoutMs: 30000, visibleOnly: true });
+    const ready = readTtsPublicSnapshot(await scrollTtsPublicControlsIntoView(ctx));
+    if (ready.state?.phase !== 'ready' || ready.state.errorCode) throw new Error('Generated clip is not ready for explicit Play.');
+    tap(getTtsControlTap(ready.controls['tts-play'], ready.viewport));
+    const publicControls = await runTtsPublicControls({ readSnapshot, tap, captureScreenshot: fastCapture, delay,
+      initialTimeoutMs: 30000, settleTimeoutMs: 30000,
+      isTransientObservationError: error => /^Failed to dump Android UI hierarchy /u.test(error?.message ?? '') });
+    const after = readClipHash();
+    if (before !== after) throw new Error('Playback controls changed the private clip.');
+    const stopped = await readSnapshot();
+    tap(getTtsControlTap(stopped.controls['tts-replay'], stopped.viewport));
+    await delay(Math.min(400, Math.floor(stopped.state.duration * 1000 / 4)));
+    fastCapture('tts-playback-before-background.png');
+    await ctx.pressHome();
+    ctx.captureScreenshot('tts-playback-background.png');
+    await relaunchScenarioApp(ctx);
+    const deadline = Date.now() + 30000;
+    let cleared;
+    while (Date.now() < deadline) {
+      const snapshot = rawSnapshot();
+      if (snapshot.state?.phase === null && !snapshot.state.sampleCount && !snapshot.state.position
+        && !snapshot.state.errorCode && !snapshot.previewOpen) { cleared = snapshot; break; }
+      await delay(250);
+    }
+    if (!cleared || appPrivatePathExists(adbPath, ctx.serial, 'cache/tts-clips/clip.wav')) {
+      throw new Error('Background did not remove the clip and close the preview.');
+    }
+    await delay(1500);
+    const returned = rawSnapshot();
+    if (returned.state?.phase !== null || returned.state.sampleCount || returned.state.position || returned.state.errorCode) {
+      throw new Error('Background return resumed playback.');
+    }
+    ctx.captureScreenshot('tts-playback-background-return.png');
+    await tapVisibleResource(ctx, 'chat-qa-continue-tts-playback', { timeoutMs: 30000 });
+    const native = await waitNative(value => value.status === 'native_passed');
+    const details = validateTtsPlaybackEvidence({ native, publicControls, sameClip: { before, after },
+      background: { playingObserved: true, clipRemoved: true, previewClosed: true, noAutoplay: true } });
+    // Source/APK/build identities are verified by the enclosing current-head runner.
+    details.expoAudioPatchSha256 = require('crypto').createHash('sha256').update(fs.readFileSync(
+      path.join(projectRoot, 'patches/expo-audio-55.0.18.js'), 'utf8').replace(/\r\n/gu, '\n')).digest('hex');
+    fs.writeFileSync(evidencePath, `${JSON.stringify(details, null, 2)}\n`);
+    return { details };
+  } catch (error) { forceStopScenarioApp(adbPath, ctx.serial); throw error; }
+}
+
+function readTtsPublicSnapshot(snapshot) {
+  const contains = (outer, inner) => outer && inner && outer.left >= 0 && outer.top >= 0
+    && outer.right > outer.left && outer.bottom > outer.top
+    && ['left', 'top', 'right', 'bottom'].every(key => Number.isSafeInteger(outer[key]) && Number.isSafeInteger(inner[key]))
+    && inner.left >= outer.left && inner.top >= outer.top
+    && inner.right <= outer.right && inner.bottom <= outer.bottom
+    && inner.right > inner.left && inner.bottom > inner.top;
+  const marker = findResourceIdInSnapshot(snapshot, 'chat-qa-tts-playback-state');
+  let state; try { state = JSON.parse(marker?.contentDesc || marker?.text); } catch { state = null; }
+  const sheet = findResourceIdInSnapshot(snapshot, 'tts-preview-sheet', { visibleOnly: true });
+  const viewport = snapshot.viewportBounds;
+  // Android can expose a short, non-scrolling ScrollView as a generic ViewGroup.
+  const tagged = snapshot.nodes.filter(node => isResourceId(node, 'tts-preview-scroll'));
+  const views = tagged.length ? tagged : snapshot.nodes.filter(node =>
+    /ScrollView$/u.test(node.className) && contains(sheet?.bounds, node.bounds));
+  const scroll = contains(viewport, sheet?.bounds) && views.length === 1 && views[0].enabled
+    && contains(sheet.bounds, views[0].bounds) ? views[0].bounds : null;
+  const controls = {};
+  if (scroll) {
+    for (const id of getTtsControlIds(state?.phase)) {
+      const node = findResourceIdInSnapshot(snapshot, id, { visibleOnly: true });
+      // Stop is fixed below the scroll area. Offscreen content can sit behind it.
+      if (id === 'tts-stop'
+        ? contains(sheet.bounds, node?.bounds) && node.bounds.top >= scroll.bottom
+        : contains(scroll, node?.bounds)) controls[id] = node;
+    }
+  }
+  return { state, viewport, controls, scroll, previewOpen: Boolean(sheet) };
+}
+
+async function scrollTtsPublicControlsIntoView(ctx, options = {}) {
+  const adbPath = options.adbPath ?? resolveAdbPath();
+  const createSnapshot = options.createSnapshot ?? createUiSnapshot;
+  const now = options.now ?? Date.now;
+  const deadline = now() + 20000;
+  const swipe = options.swipe ?? (async gesture => {
+    runChecked(adbPath, ['-s', ctx.serial, 'shell', 'input', 'swipe',
+      `${gesture.startX}`, `${gesture.startY}`, `${gesture.endX}`, `${gesture.endY}`, '250']);
+    await delay(900);
+  });
+  for (let attempt = 0; attempt <= 4 && now() < deadline; attempt += 1) {
+    const snapshot = await createSnapshot(adbPath, ctx.serial);
+    const { state, controls, scroll: b, viewport } = readTtsPublicSnapshot(snapshot);
+    if (!['ready', 'paused', 'stopped'].includes(state?.phase) || state.errorCode
+      || !Number.isSafeInteger(state.sampleCount) || state.sampleCount < 1 || state.sampleCount > 768000) {
+      throw new Error('TTS controls scrolling requires a static generated clip.');
+    }
+    if (!b || b.right - b.left < 100 || b.bottom - b.top < 200) {
+      throw new Error('TTS Modal scroll viewport is missing, ambiguous, or clipped.');
+    }
+    // A swipe cannot repair a missing or occluded fixed footer.
+    if (state.phase === 'paused') getTtsControlTap(controls['tts-stop'], viewport);
+    if (getTtsControlIds(state.phase).every(id => {
+      try { getTtsControlTap(controls[id], viewport); return true; } catch { return false; }
+    })) return snapshot;
+    if (attempt === 4) break;
+    const inset = Math.floor((b.bottom - b.top) / 4);
+    const centerX = Math.floor((b.left + b.right) / 2);
+    await swipe({ startX: centerX, endX: centerX,
+      startY: b.bottom - inset, endY: b.top + inset });
+  }
+  throw new Error('TTS controls remain outside the observed Modal scroll viewport.');
+}
+
+async function runTtsPublicControlsAndColdRestart(ctx) {
+  const adbPath = resolveAdbPath();
+  await tapVisibleResource(ctx, 'chat-qa-open-tts-preview', { timeoutMs: 30000 });
+  await waitForResourceId(adbPath, ctx.serial, 'tts-preview-sheet', { timeoutMs: 30000, visibleOnly: true });
+  await tapVisibleResource(ctx, 'tts-synthesize', { timeoutMs: 30000 });
+  const readSnapshot = createTtsPublicSnapshotReader({
+    readSnapshot: () => readTtsPublicSnapshot(createUiSnapshot(adbPath, ctx.serial, {
+      dumpUiHierarchy: dumpStreamingUiHierarchy,
+    })),
+    bringControlsIntoView: () => scrollTtsPublicControlsIntoView(ctx),
+  });
+  const publicControls = await runTtsPublicControls({
+    readSnapshot, delay,
+    isTransientObservationError: error => /^Failed to dump Android UI hierarchy /u.test(error?.message ?? ''),
+    tap: point => runChecked(adbPath, ['-s', ctx.serial, 'shell', 'input', 'tap', `${point.x}`, `${point.y}`], {
+      stdio: 'ignore',
+    }),
+    captureScreenshot: name => {
+      // No hierarchy/idle wait or remote-file retries may consume this short playing window.
+      const result = spawnSync(adbPath, ['-s', ctx.serial, 'exec-out', 'screencap', '-p'], {
+        timeout: 1000, maxBuffer: 20 * 1024 * 1024,
+      });
+      if (result.error || result.status !== 0 || !isCompletePngBuffer(result.stdout)) {
+        throw new Error('Direct TTS playback screenshot failed.');
+      }
+      fs.writeFileSync(path.join(artifactsRoot, name), result.stdout);
+    },
+  });
+  const waitForState = async (predicate, timeoutMs = 30000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const { state } = await readSnapshot();
+      if (state?.errorCode) throw new Error('Public TTS controls reported an error after a cold restart.');
+      if (state && predicate(state)) return state;
+      await delay(250);
+    }
+    throw new Error('Public TTS player did not settle after a cold restart.');
+  };
+  ctx.captureScreenshot('tts-public-controls.png');
+  if (!appPrivatePathExists(adbPath, ctx.serial, 'cache/tts-clips/clip.wav')) {
+    throw new Error('Cold restart did not begin with the real retained clip.');
+  }
+  forceStopScenarioApp(adbPath, ctx.serial);
+  await relaunchScenarioApp(ctx);
+  await goToHome(ctx);
+  await tapBottomTabUntilVisible(ctx, CHAT_TAB_LABELS, CHAT_ROUTE_LABELS, { timeoutMs: CHAT_ROUTE_TIMEOUT_MS });
+  await waitForState(state => state.phase === null && !state.sampleCount && !state.position);
+  await delay(1500);
+  if (appPrivatePathExists(adbPath, ctx.serial, 'cache/tts-clips/clip.wav')) throw new Error('Cold launch retained the plaintext clip.');
+  await waitForState(state => state.phase === null && !state.sampleCount && !state.position);
+  ctx.captureScreenshot('tts-cold-launch.png');
+  return { ...publicControls, coldRestart: 'passed', coldAutoplay: false, coldClipRemoved: true };
+}
+
+function sanitizeInferenceSmokeEvidence(evidence) {
+  const numericFields = ["callbacks", "outputCharacters", "tokensPredicted", "tokensEvaluated",
+    "inputMessages", "loadedGpuLayers", "discoveredDeviceCount"];
+  return {
+    schemaVersion: evidence?.schemaVersion === 1 ? 1 : null,
+    status: ["idle", "running", "passed", "failed"].includes(evidence?.status) ? evidence.status : "unknown",
+    phase: [...INFERENCE_SMOKE_STEP_IDS, "idle", "preconditions", "complete"].includes(evidence?.phase)
+      ? evidence.phase : "unknown",
+    requiresForceStop: typeof evidence?.requiresForceStop === "boolean" ? evidence.requiresForceStop : null,
+    ...(INFERENCE_SMOKE_FAILURE_CODES.has(evidence?.failureCode)
+      ? { failureCode: evidence.failureCode } : {}),
+    steps: Array.isArray(evidence?.steps) ? evidence.steps.map((step) => ({
+      id: INFERENCE_SMOKE_STEP_IDS.includes(step?.id) ? step.id : "unknown",
+      status: step?.status === "passed" ? "passed" : "unknown",
+      ...Object.fromEntries(numericFields.filter((field) => Number.isSafeInteger(step?.[field]))
+        .map((field) => [field, step[field]])),
+      ...(["cpu", "gpu", "npu", "unknown"].includes(step?.backendMode) ? { backendMode: step.backendMode } : {}),
+      ...(typeof step?.actualGpuAccelerated === "boolean" ? { actualGpuAccelerated: step.actualGpuAccelerated } : {}),
+    })) : [],
+  };
+}
+
+function validateInferenceSmokeEvidence(evidence) {
+  const ids = INFERENCE_SMOKE_STEP_IDS;
+  if (evidence?.schemaVersion !== 1 || evidence.status !== "passed"
+    || evidence.requiresForceStop !== false || evidence.phase !== "complete"
+    || !Array.isArray(evidence.steps) || evidence.steps.length !== ids.length) {
+    throw new Error("Incomplete or failed native inference evidence.");
+  }
+  const positive = (value) => Number.isSafeInteger(value) && value > 0;
+  evidence.steps.forEach((step, index) => {
+    if (step.id !== ids[index] || step.status !== "passed") {
+      throw new Error("Native inference lifecycle sequence is incomplete.");
+    }
+    if (["generate", "generate_after_stop", "new_chat_isolation", "generate_after_reload"].includes(step.id)
+      && ![step.callbacks, step.outputCharacters, step.tokensPredicted, step.tokensEvaluated, step.inputMessages].every(positive)) {
+      throw new Error("Native inference evidence has no real generation.");
+    }
+    if (step.id === "stop_after_token" && ![step.callbacks, step.outputCharacters].every(positive)) {
+      throw new Error("Native cancellation did not follow real token callbacks.");
+    }
+    if (["cpu_load", "cpu_reload"].includes(step.id)
+      && (step.backendMode !== "cpu" || step.loadedGpuLayers !== 0 || step.actualGpuAccelerated !== false)) {
+      throw new Error("Native inference did not verify the actual CPU backend.");
+    }
+    if (step.id === "backend_discovery"
+      && (!Number.isSafeInteger(step.discoveredDeviceCount) || step.discoveredDeviceCount < 0)) {
+      throw new Error("Native backend discovery evidence is missing.");
+    }
+  });
+  return evidence;
+}
+
+async function waitForInferenceSmokeEvidence(readEvidence, options = {}) {
+  const now = options.now || Date.now;
+  const wait = options.wait || delay;
+  const deadline = now() + (options.timeoutMs ?? 900_000);
+  while (now() < deadline) {
+    const evidence = await readEvidence();
+    if (evidence?.status === "failed") {
+      const safeLabel = (value) => typeof value === "string" && /^[a-z_]{1,64}$/.test(value) ? value : "unknown";
+      throw new Error(`Native inference smoke failed: phase=${safeLabel(evidence.phase)}, code=${safeLabel(evidence.failureCode)}.`);
+    }
+    if (evidence?.status === "passed") return validateInferenceSmokeEvidence(evidence);
+    await wait(1000);
+  }
+  throw new Error("Native inference smoke timed out without complete evidence.");
+}
+
 function configureScenarioBuildEnvironment(options, requiresCurrentHeadProvenance, env = process.env) {
+  const qaInstance = normalizeAndroidQaInstance(options.qaInstance ?? env.POCKET_AI_ANDROID_QA_INSTANCE);
+  if (qaInstance !== null) {
+    if (!options.isolatedQaInstall) throw new ScenarioPreconditionFailureError("--qa-instance requires --isolated-qa-install.");
+    env.POCKET_AI_ANDROID_QA_INSTANCE = qaInstance;
+  }
   if (options.apkVariant) {
     env.ANDROID_SMOKE_APK_VARIANT = options.apkVariant;
-  } else if (["documents", "native"].includes(options.pack) && !env.ANDROID_SMOKE_APK_VARIANT) {
+  } else if (["documents", "native", "inference", "retrieval"].includes(options.pack) && !env.ANDROID_SMOKE_APK_VARIANT) {
     // Current-head packs are self-contained and always exercise
     // the embedded release bundle plus the universal native-library contract.
     env.ANDROID_SMOKE_APK_VARIANT = "release";
@@ -5366,11 +6655,15 @@ function configureScenarioBuildEnvironment(options, requiresCurrentHeadProvenanc
       );
     }
     env.EXPO_PUBLIC_ANDROID_QA = "1";
-    if (options.pack === "documents") {
+    if (["documents", "inference", "retrieval", "retrieval-publication", "tts", "audio-voices"].includes(options.pack) || ["runtime-inference-lifecycle", "runtime-model-resources", "runtime-stage3", "runtime-local-tools", "runtime-document-retrieval", "runtime-document-index-publication", "runtime-local-tts-tokens", "runtime-local-tts-continuous", "runtime-local-tts-playback", "runtime-stage7-recording", "runtime-stage7-import", "runtime-stage7-audio-input", "runtime-stage7-voices", "runtime-stage7-phonemizer", "runtime-stage7-reference"].includes(options.scenario)) {
       env.EXPO_PUBLIC_ANDROID_QA_DOCUMENTS = "1";
     }
     env.POCKET_AI_ALLOW_DEBUG_RELEASE_SIGNING =
       env.POCKET_AI_ALLOW_DEBUG_RELEASE_SIGNING || "true";
+    if (["tts", "audio-voices"].includes(options.pack) || ["runtime-local-tts-tokens", "runtime-local-tts-continuous", "runtime-local-tts-playback", "runtime-stage7-recording", "runtime-stage7-import", "runtime-stage7-audio-input", "runtime-stage7-voices", "runtime-stage7-phonemizer", "runtime-stage7-reference"].includes(options.scenario)) {
+      if (!options.isolatedQaInstall) throw new ScenarioPreconditionFailureError("Private speech verification requires --isolated-qa-install.");
+      env.POCKET_AI_QA_PRIVATE_FILE_ACCESS = "1";
+    }
   }
   return {
     androidQaEvidence: env.EXPO_PUBLIC_ANDROID_QA === "1",
@@ -6110,7 +7403,13 @@ function resolveAndroidQaGenerationGateObservation(snapshot, options) {
       `Assistant ${assistantId} exposed ${surface} while the before-first-output QA gate was active.`
     );
   }
-  if (phase === "after-first-durable-output" && !surface) {
+  const waiting = findResourceIdInSnapshot(snapshot, `assistant-waiting-${assistantId}`, {
+    visibleOnly: true,
+  });
+  if (phase === "before-first-output" && (!waiting?.bounds || !waiting.contentDesc?.trim())) {
+    return null;
+  }
+  if (phase === "after-first-durable-output" && (!surface || waiting)) {
     return null;
   }
 
@@ -6122,6 +7421,7 @@ function resolveAndroidQaGenerationGateObservation(snapshot, options) {
     snapshot,
     stopBounds: stopButton.bounds,
     surface,
+    waitingVisible: Boolean(waiting),
   };
 }
 
@@ -6200,6 +7500,7 @@ async function interruptObservedBranchGeneration(ctx, options) {
     observedAt: match.observedAt,
     phase: match.phase,
     surface: match.surface,
+    waitingVisible: match.waitingVisible,
   };
 }
 
@@ -6388,9 +7689,21 @@ function assertAuthoritativeThoughtClear({
   };
 }
 
-async function completeBranchRegeneration(ctx, target) {
-  const beforeTopology = await scanConversationTopology(ctx);
+async function prepareBranchRegeneration(ctx, target, options = {}) {
+  // Scan from the latest turn. Locating an old attachment can scroll its reply
+  // below the viewport, and the history scan only reads towards older turns.
+  const scan = options.scan || scanConversationTopology;
+  const beforeTopology = await scan(ctx);
   const baseline = createBranchRegenerationBaseline(beforeTopology, target.userId);
+  if (target.attachmentKind) {
+    const verifyVisible = options.verifyVisible || assertTargetAttachmentVisible;
+    await verifyVisible(ctx, target, target.attachmentKind);
+  }
+  return { beforeTopology, baseline };
+}
+
+async function completeBranchRegeneration(ctx, target) {
+  const { beforeTopology, baseline } = await prepareBranchRegeneration(ctx, target);
   await startBranchRegeneration(ctx, target);
   await waitForRegenerationModeToClose(ctx, {
     timeoutMs: BRANCH_GENERATION_TIMEOUT_MS,
@@ -6650,6 +7963,22 @@ function selectScenarios(scenarios, options) {
       ...DOCUMENT_SCENARIOS,
       ...DOCUMENT_BENCHMARK_SCENARIOS,
       ...STATE_MUTATING_CATALOG_SCENARIOS,
+      "chat-keyboard",
+      "runtime-inference-lifecycle",
+      "runtime-model-resources",
+      "runtime-stage3",
+      "runtime-local-tools",
+      "runtime-document-retrieval",
+      "runtime-document-index-publication",
+      "runtime-local-tts-tokens",
+      "runtime-local-tts-continuous",
+      "runtime-local-tts-playback",
+      "runtime-stage7-recording",
+      "runtime-stage7-import",
+      "runtime-stage7-audio-input",
+      "runtime-stage7-voices",
+      "runtime-stage7-phonemizer",
+      "runtime-stage7-reference",
       "native-glass-theme-matrix",
       "foreground-service-notification-states",
     ]);
@@ -6725,7 +8054,21 @@ async function ensureLoadedModelTextFallbackPrecondition(ctx) {
   }
 }
 
+async function hideOptionalChatQaControls(ctx, adbPath) {
+  // A fast reply can push the sent bubble above the viewport under the QA controls.
+  // Some QA builds expose only markers and have no hide action.
+  const hide = findResourceIdInSnapshot(
+    createUiSnapshot(adbPath, ctx.serial),
+    "chat-qa-hide-generation-evidence",
+    { visibleOnly: true }
+  );
+  if (hide?.enabled && hide.clickable && matchesLabel(hide, CHAT_QA_HIDE_EVIDENCE_ACCESSIBILITY_LABEL)) {
+    await hideChatQaEvidenceForVisualCapture(ctx, { adbPath });
+  }
+}
+
 async function sendTextOnlyFallbackSmokeMessage(ctx, adbPath, prompt) {
+  await hideOptionalChatQaControls(ctx, adbPath);
   await ctx.tapAnyText(CHAT_INPUT_LABELS, {
     allowBottomOverlay: true,
     timeoutMs: 5_000,
@@ -6741,87 +8084,77 @@ async function sendTextOnlyFallbackSmokeMessage(ctx, adbPath, prompt) {
   await ctx.tapAnyText(CHAT_SEND_LABELS, {
     allowBottomOverlay: true,
     timeoutMs: 5_000,
-    afterTapDelayMs: 1_000,
+    afterTapDelayMs: 0,
   });
-  await waitForTextOnlyFallbackSentMessage(adbPath, ctx.serial, prompt, {
-    timeoutMs: 10_000,
-  }).then((sentMessageNode) => waitForTextOnlyFallbackAssistantResponse(adbPath, ctx.serial, sentMessageNode, prompt, {
-    timeoutMs: 45_000,
-  }));
+  await waitForTextOnlyFallbackReply(ctx, adbPath, prompt);
 }
 
-async function waitForTextOnlyFallbackSentMessage(adbPath, serial, prompt, options = {}) {
-  const timeoutMs = options.timeoutMs ?? 10_000;
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < timeoutMs) {
+async function waitForTextOnlyFallbackReply(ctx, adbPath, prompt) {
+  const { serial } = ctx;
+  let deadline = Date.now() + 10_000;
+  let assistantId = null;
+  let sent = false;
+  let swipes = 0;
+  while (Date.now() < deadline) {
     const snapshot = createUiSnapshot(adbPath, serial);
-    const sentMessageNode = findTextOnlySentMessageNode(snapshot, prompt);
-    if (sentMessageNode && !findPromptInComposerInputNode(snapshot, prompt)) {
-      return sentMessageNode;
+    const visiblePrompt = findTextOnlySentMessageNode(snapshot, prompt);
+    if (!sent && visiblePrompt && !findPromptInComposerInputNode(snapshot, prompt)) {
+      sent = true;
+      deadline = Date.now() + 45_000;
+    }
+    if (sent) {
+      const observation = observeTextOnlyFallbackReply(snapshot, prompt, assistantId);
+      if (observation.response) return observation.response;
+      assistantId = observation.assistantId;
+    }
+    // A fast reply can finish between dumps. Scroll back to prove the pair,
+    // never accept an unbound answer or the chat title as a substitute.
+    if (!assistantId && !visiblePrompt && swipes < 3
+      && findResourceIdInSnapshot(snapshot, CHAT_LIST_VIEWPORT_RESOURCE_ID, { visibleOnly: true })
+      && findVisibleAssistantTokens(snapshot).some((token) => token.state === "complete")) {
+      await ctx.swipeDown({ snapshot });
+      swipes += 1;
+      continue;
     }
 
-    await delay(500);
+    await delay(sent ? 800 : 500);
   }
 
   throw new Error(
     withUiSummary(
       adbPath,
       serial,
-      `Timed out waiting for text-only fallback prompt "${prompt}" to appear as a sent chat message with the composer cleared.`
+      sent ? `Timed out waiting for a non-empty assistant response after text-only fallback prompt "${prompt}".`
+        : `Timed out waiting for text-only fallback prompt "${prompt}" to appear as a sent chat message with the composer cleared.`
     )
   );
 }
 
 function findTextOnlySentMessageNode(snapshot, prompt) {
   return findMatchingNodes(snapshot, prompt, { visibleOnly: true })
-    .find((node) => !isComposerInputNode(node) && node.clickable !== true) ?? null;
+    .find((node) => !isComposerInputNode(node)
+      && !isResourceId(node, "chat-header-title")
+      && node.clickable !== true) ?? null;
 }
 
-async function waitForTextOnlyFallbackAssistantResponse(adbPath, serial, sentMessageNode, prompt, options = {}) {
-  const timeoutMs = options.timeoutMs ?? 45_000;
-  const startedAt = Date.now();
-
-  while (Date.now() - startedAt < timeoutMs) {
-    const snapshot = createUiSnapshot(adbPath, serial);
-    const responseNode = findTextOnlyFallbackAssistantResponseNode(snapshot, sentMessageNode, prompt);
-    if (responseNode) {
-      return responseNode;
-    }
-
-    await delay(800);
+function observeTextOnlyFallbackReply(snapshot, prompt, assistantId = null) {
+  if (findPromptInComposerInputNode(snapshot, prompt)) return { assistantId, response: null };
+  const sent = findTextOnlySentMessageNode(snapshot, prompt);
+  // Bind only while both bubbles are visible in this new chat. A long answer
+  // may push the prompt out of view before its final frame.
+  if (!assistantId && sent) {
+    const replies = findResourcePrefixNodesInSnapshot(snapshot, "assistant-message-state-", { visibleOnly: true })
+      .filter((node) => node.bounds.top > sent.bounds.bottom)
+      .map(extractConversationToken)
+      .filter((token) => token && (token.state === "streaming" || token.state === "complete"));
+    if (replies.length === 1) assistantId = replies[0].id;
   }
-
-  throw new Error(
-    withUiSummary(
-      adbPath,
-      serial,
-      `Timed out waiting for a non-empty assistant response after text-only fallback prompt "${prompt}".`
-    )
-  );
-}
-
-function findTextOnlyFallbackAssistantResponseNode(snapshot, sentMessageNode, prompt) {
-  const sentBottom = sentMessageNode?.bounds?.bottom ?? 0;
-  const viewportBottom = snapshot.viewportBounds?.bottom ?? Number.POSITIVE_INFINITY;
-
-  return snapshot.nodes.find((node) => {
-    if (!node.bounds || node.bounds.top <= sentBottom) {
-      return false;
-    }
-
-    if (node.bounds.top > viewportBottom - DEFAULT_TAP_SAFE_BOTTOM_INSET_MIN_PX) {
-      return false;
-    }
-
-    if (!isPreparedAssistantResponseCandidateNode(node)) {
-      return false;
-    }
-
-    const hasResponseLabel = isPreparedAssistantResponseLabel(node.text, prompt)
-      || isPreparedAssistantResponseLabel(node.contentDesc, prompt);
-    return hasResponseLabel && isInsidePreparedAssistantResponseContent(snapshot, node, sentBottom);
-  }) ?? null;
+  if (!assistantId) return { assistantId, response: null };
+  const complete = findResourceIdInSnapshot(snapshot, `assistant-message-state-complete-${assistantId}`, { visibleOnly: true });
+  const content = findResourceIdInSnapshot(snapshot, `assistant-message-content-${assistantId}`, { visibleOnly: true });
+  if (!complete || !content || !containsBounds(complete.bounds, content.bounds)) return { assistantId, response: null };
+  const response = findPreparedAssistantResponseNode(snapshot, { promptMatch: { node: sent } }, prompt);
+  return { assistantId, response: response && containsBounds(content.bounds, response.bounds) ? response : null };
 }
 
 function findPromptInComposerInputNode(snapshot, prompt) {
@@ -7022,6 +8355,7 @@ async function openFirstVisibleVariantPicker(ctx, options = {}) {
   const waitAfterTapTimeoutMs = options.waitAfterTapTimeoutMs ?? 5_000;
   const adbPath = resolveAdb();
   const maxAttempts = 8;
+  let taps = 0;
 
   const initialPickerAlreadyOpen = await findNodeNow(adbPath, ctx.serial, VARIANT_PICKER_TITLE_LABELS, {
     visibleOnly: true,
@@ -7047,9 +8381,10 @@ async function openFirstVisibleVariantPicker(ctx, options = {}) {
     }
 
     const snapshot = createSnapshot(adbPath, ctx.serial);
-    const quantizationNode = findQuantizationSelectorNodeClearOfBottomOverlay(snapshot);
+    const quantizationNode = findVisibleVariantSelector(snapshot);
 
     if (quantizationNode?.node.bounds) {
+      taps += 1;
       tap(adbPath, ctx.serial, quantizationNode.node.bounds);
 
       try {
@@ -7069,7 +8404,10 @@ async function openFirstVisibleVariantPicker(ctx, options = {}) {
     await ctx.swipeUp();
   }
 
-  throw new Error(withUiSummary(adbPath, ctx.serial, "Timed out opening a visible quantization picker."));
+  throw new Error(withUiSummary(
+    adbPath, ctx.serial,
+    `Timed out opening a visible quantization picker after ${maxAttempts} scans and ${taps} taps.`
+  ));
 }
 
 async function waitForVariantPickerCatalogScanTarget(adbPath, serial, options = {}) {
@@ -7092,7 +8430,7 @@ async function waitForVariantPickerCatalogScanTarget(adbPath, serial, options = 
       return;
     }
 
-    if (findQuantizationSelectorNodeClearOfBottomOverlay(snapshot)) {
+    if (findVisibleVariantSelector(snapshot)) {
       return;
     }
 
@@ -7130,23 +8468,52 @@ function isWaitForAnyNodeTimeout(error) {
     && error.message.includes("Timed out waiting for any of:");
 }
 
-function findQuantizationSelectorNodeClearOfBottomOverlay(snapshot) {
-  const candidates = snapshot.nodes.filter((node) => (
-    node.clickable
-    && isLikelyQuantizationSelectorNode(node)
-    && isBoundsClearOfBottomOverlay(node.bounds, snapshot.viewportBounds)
-  ));
-  const node = pickBestNode(candidates);
+const catalogTopControlIds = [
+  "models-catalog-header", "models-catalog-controls", "models-search-input",
+  "models-floating-filter-row", "models-filter-triggers",
+  MODELS_FILTER_TOGGLE_RESOURCE_ID, MODELS_SORT_TOGGLE_RESOURCE_ID,
+];
+
+function assertStandalonePickerRows(snapshot) {
+  // Exercise the rendered rows. The sheet title alone can hide an empty list
+  // or a small adapter with a misleading positive RAM badge.
+  const rows = snapshot.nodes.filter(node =>
+    /^(?:[^:]+:id\/)?model-variant-.*\.gguf$/iu.test(node.resourceId)
+    && isBoundsInViewport(node.bounds, snapshot.viewportBounds));
+  if (!rows.length) throw new Error("No visible GGUF file rows in variant picker.");
+  for (const row of rows) {
+    if (/[._ -](?:lora|adapter(?:[._ -]model)?)\.gguf$/iu.test(row.resourceId)
+      && !/[._ -](?:merged|full)[._ -]lora\.gguf$/iu.test(row.resourceId)) {
+      throw new Error("An adapter was offered as a standalone model in the variant picker.");
+    }
+  }
+}
+
+function findVisibleVariantSelector(snapshot) {
+  // Android reports recycled cards behind the floating search bar as clickable.
+  // Measure the current controls on every scan, including wrapped sort labels.
+  let headerBottom = 0;
+  const selectors = [];
+  for (const node of snapshot.nodes) {
+    if (/^(?:[^:]+:id\/)?model-variant-selector-/u.test(node.resourceId)) {
+      selectors.push(node);
+    }
+    if (!isBoundsInViewport(node.bounds, snapshot.viewportBounds)) continue;
+    if (isResourceId(node, MODELS_SORT_PANEL_RESOURCE_ID) || isResourceId(node, MODELS_FILTER_PANEL_RESOURCE_ID)) {
+      return null;
+    }
+    if (catalogTopControlIds.some((id) => isResourceId(node, id))) {
+      headerBottom = Math.max(headerBottom, node.bounds.bottom);
+    }
+  }
+  const rows = selectors.length ? selectors : snapshot.nodes.filter(isLikelyQuantizationSelectorNode);
+  const node = rows.find((row) => row.enabled && row.clickable
+    && isBoundsClearOfBottomOverlay(row.bounds, snapshot.viewportBounds)
+    && row.bounds.top >= headerBottom);
   return node ? { label: "quantization-value", node } : null;
 }
 
 function isLikelyQuantizationSelectorNode(node) {
-  const hasStableVariantSelectorId = typeof node.resourceId === "string"
-    && node.resourceId.includes("model-variant-selector-");
-  if (hasStableVariantSelectorId) {
-    return true;
-  }
-
   const normalizedLabel = normalizeUiLabel(`${node.text || ""} ${node.contentDesc || ""}`);
   const hasQuantizationValue = /\b(?:(?:i?q|tq)\d(?:_[a-z0-9]+){0,3}|bf16|f16|fp16)\b/.test(normalizedLabel);
   const hasSizeContext = normalizedLabel.includes(" gb")
@@ -7443,35 +8810,6 @@ function readTransferredMetroOwnership(ownershipPath) {
   return { ...ownership, ownershipPath };
 }
 
-function installTransferredMetroSignalHandlers(getOwnership, processRef = process) {
-  let isHandlingSignal = false;
-  const remove = () => {
-    processRef.removeListener("SIGINT", onSigint);
-    processRef.removeListener("SIGTERM", onSigterm);
-  };
-  const handle = (signal) => {
-    if (isHandlingSignal) {
-      return;
-    }
-    isHandlingSignal = true;
-    try {
-      cleanupTransferredMetroOwnership(getOwnership());
-    } catch (error) {
-      console.error(
-        `[android-scenarios] Metro cleanup after ${signal} failed: ${describeAndroidQaError(error, "metro-cleanup-failed")}`
-      );
-    } finally {
-      remove();
-      processRef.kill(processRef.pid, signal);
-    }
-  };
-  const onSigint = () => handle("SIGINT");
-  const onSigterm = () => handle("SIGTERM");
-  processRef.once("SIGINT", onSigint);
-  processRef.once("SIGTERM", onSigterm);
-  return remove;
-}
-
 function cleanupTransferredMetroOwnership(ownership, options = {}) {
   if (!ownership) {
     return;
@@ -7517,6 +8855,10 @@ function buildSmokeLaunchArgs(options, resolvedSerial) {
 
   if (options.isolatedQaInstall) {
     args.push("--isolated-qa-install");
+  }
+
+  if (options.qaInstance != null) {
+    args.push("--qa-instance", normalizeAndroidQaInstance(options.qaInstance));
   }
 
   if (options.apkVariant) {
@@ -7783,10 +9125,13 @@ async function setCatalogFilterPanelOpen(adbPath, serial, shouldBeOpen, options 
       return panel;
     }
 
-    const toggle = findResourceIdInSnapshot(snapshot, MODELS_FILTER_TOGGLE_RESOURCE_ID, { visibleOnly: true });
-    if (!toggle?.bounds) {
+    // Compact layouts host the filter in a separate Android dialog. The main
+    // toggle may be absent from the hierarchy or visible behind the overlay.
+    const close = panel && findResourceIdInSnapshot(snapshot, "models-options-close", { visibleOnly: true });
+    const toggle = close || findResourceIdInSnapshot(snapshot, MODELS_FILTER_TOGGLE_RESOURCE_ID, { visibleOnly: true });
+    if (!toggle?.bounds || !toggle.enabled) {
       throw new Error(
-        withUiSnapshotSummary(snapshot, "Catalog filter toggle is not visible while changing panel state.")
+        withUiSnapshotSummary(snapshot, "Catalog filter action is unavailable while changing panel state.")
       );
     }
 
@@ -8381,25 +9726,6 @@ async function waitForAnyTappableNode(adbPath, serial, labels, options = {}) {
   );
 }
 
-async function waitForAnyNodeWithPicker(adbPath, serial, labels, options = {}, picker) {
-  const resolvedPicker = picker ?? pickBestNode;
-  const { match, snapshot } = await waitForSnapshotMatch(
-    adbPath,
-    serial,
-    options,
-    (candidateSnapshot) => findAnyNodeInSnapshot(candidateSnapshot, labels, options, resolvedPicker)
-  );
-  if (match) {
-    return match;
-  }
-
-  throw new Error(
-    withUiSnapshotSummary(
-      snapshot,
-      `Timed out waiting for any of: ${labels.map((label) => `"${label}"`).join(", ")}.`
-    )
-  );
-}
 
 async function findAnyNodeNow(adbPath, serial, labels, options = {}) {
   return findAnyNodeInSnapshot(createUiSnapshot(adbPath, serial), labels, options);
@@ -8409,59 +9735,60 @@ async function findNodeNow(adbPath, serial, label, options = {}) {
   return findNodeInSnapshot(createUiSnapshot(adbPath, serial), label, options);
 }
 
+function dumpRetrievalUiHierarchy(adbPath, serial, options = {}) {
+  return dumpUiHierarchy(adbPath, serial, { ...options, retrievalPoll: true });
+}
+
+function dumpStreamingUiHierarchy(adbPath, serial, options = {}) {
+  // During synthesis or streaming the device can still own UiAutomation after a short
+  // host-side timeout. Let its idle wait finish before starting a new dump.
+  return dumpUiHierarchy(adbPath, serial, {
+    ...options, streamingProbe: true, retrievalPoll: false, maxAttempts: 2,
+  });
+}
+
+function createDocumentUiSnapshot(adbPath, serial, options = {}) {
+  const snapshot = createUiSnapshot(adbPath, serial, {
+    ...options, dumpUiHierarchy: options.dumpUiHierarchy ?? dumpStreamingUiHierarchy,
+  });
+  if (!snapshot.nodes.some((node) => node.packageName === appPackageName && hasPositiveBounds(node.bounds))) {
+    throw new Error("Document QA could not observe the app.");
+  }
+  return snapshot;
+}
+
 function dumpUiHierarchy(adbPath, serial, options = {}) {
   const maxAttempts = options.maxAttempts ?? SCREENSHOT_CAPTURE_MAX_ATTEMPTS;
   const retryDelayMs = options.retryDelayMs ?? SCREENSHOT_CAPTURE_RETRY_DELAY_MS;
   const runSpawnSync = options.spawnSync ?? spawnSync;
   const runSleepSync = options.sleepSync ?? sleepSync;
   const failures = [];
+  let timeouts = 0;
+  // Use the full probe budget from the start. Killing the first local ADB client
+  // while ranking is busy can leave the device-side dump competing with retries.
+  const commandTimeoutMs = options.streamingProbe || options.retrievalPoll
+    ? ADB_COMMAND_TIMEOUT_MS : UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    let sawAdbDeviceUnavailable = false;
-    const dumpResult = runSpawnSync(
-      adbPath,
-      ["-s", serial, "shell", "uiautomator", "dump", dumpPathOnDevice],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS,
-      }
-    );
+    const { result, xml } = captureAndroidUiHierarchy(adbPath, serial, {
+      spawnSync: runSpawnSync, commandTimeoutMs,
+    });
+    if (xml) return xml;
 
-    if (dumpResult.error) {
-      if (!isRetryableSpawnError(dumpResult.error)) {
-        throw dumpResult.error;
-      }
-      failures.push(describeSpawnError("uiautomator dump", dumpResult.error));
-    } else if (dumpResult.status !== 0) {
-      failures.push(describeSpawnResult("uiautomator dump", dumpResult));
-      sawAdbDeviceUnavailable = sawAdbDeviceUnavailable || isAdbDeviceUnavailableResult(dumpResult);
+    if (result.error) {
+      if (!isRetryableSpawnError(result.error)) throw result.error;
+      timeouts += 1;
+      failures.push(describeSpawnError("uiautomator dump", result.error));
     } else {
-      const catResult = runSpawnSync(
-        adbPath,
-        ["-s", serial, "exec-out", "cat", dumpPathOnDevice],
-        {
-          encoding: "utf8",
-          maxBuffer: 10 * 1024 * 1024,
-          timeout: UI_HIERARCHY_DUMP_COMMAND_TIMEOUT_MS,
-        }
-      );
-
-      if (catResult.error) {
-        if (!isRetryableSpawnError(catResult.error)) {
-          throw catResult.error;
-        }
-        failures.push(describeSpawnError("cat UI hierarchy", catResult.error));
-      } else if (catResult.status === 0 && typeof catResult.stdout === "string" && catResult.stdout.includes("<hierarchy")) {
-        return catResult.stdout;
-      } else {
-        failures.push(describeSpawnResult("cat UI hierarchy", catResult));
-        sawAdbDeviceUnavailable = sawAdbDeviceUnavailable || isAdbDeviceUnavailableResult(catResult);
-      }
+      // Only report the fixed Android diagnostic, never raw XML or stderr.
+      const busy = [result.stdout, result.stderr].some(value => /^\s*ERROR:\s*could not get idle state\.?\s*$/im.test(value ?? ""));
+      failures.push(busy
+        ? "uiautomator could not get idle state"
+        : `uiautomator returned no complete UI hierarchy (status=${result.status})`);
     }
 
     if (attempt < maxAttempts) {
-      if (sawAdbDeviceUnavailable) {
+      if (!result.error && isAdbDeviceUnavailableResult(result)) {
         const waitResult = waitForAdbDevice(adbPath, serial, runSpawnSync);
         failures.push(describeSpawnResult("adb wait-for-device", waitResult));
       }
@@ -8470,6 +9797,11 @@ function dumpUiHierarchy(adbPath, serial, options = {}) {
     }
   }
 
+  if (options.retrievalPoll && timeouts === maxAttempts && timeouts > 0) {
+    // The evidence reader treats a missing node as pending. Its original deadline still applies.
+    log("Retrieval UI probes timed out; waiting for a fresh observation.");
+    return "";
+  }
   throw new Error(
     `Failed to dump Android UI hierarchy after ${maxAttempts} attempts. `
     + failures.slice(-6).join(" | ")
@@ -8525,6 +9857,7 @@ function parseUiNodes(xml) {
       packageName: attributes.package || "",
       clickable: attributes.clickable === "true",
       checked: attributes.checked === "true",
+      focused: attributes.focused === "true",
       enabled: attributes.enabled !== "false",
       selected: attributes.selected === "true",
       bounds: parseBounds(attributes.bounds),
@@ -9893,12 +11226,14 @@ function collectCurrentQaBuildProvenance(provenance, currentGit, options = {}) {
     || (variant === "release" ? "production" : "development");
   const env = createIsolatedAndroidBuildEnvironment(
     projectRoot,
-    process.env,
+    options.env ?? process.env,
     { NODE_ENV: nodeEnv }
   );
+  Object.assign(env, require("./llama-hexagon-sdk").verifyLlamaHexagonSdk(projectRoot, { abi, env }).env);
   const assembleTask = `app:assemble${variant[0].toUpperCase()}${variant.slice(1)}`;
   const gradleArgs = buildGradleAssembleArgs(assembleTask, abi, {
-    applicationId: appPackageName,
+    applicationId: options.applicationId ?? appPackageName,
+    env,
   });
   const prebuildInputState = collectPrebuildInputState(projectRoot, {
     variant,
@@ -10193,10 +11528,41 @@ function writeReport(results) {
       null,
       2
     );
-  const temporaryPath = `${reportPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(temporaryPath, report);
-  fs.renameSync(temporaryPath, reportPath);
+  writeScenarioReportAtomically(reportPath, report);
   log("Wrote machine-readable Android scenario report.");
+}
+
+function writeScenarioReportAtomically(reportPath, report, options = {}) {
+  const { platform = process.platform, rename = fs.renameSync, pause = sleepSync } = options;
+  const temporaryPath = `${reportPath}.${process.pid}.${Date.now()}.tmp`;
+  const file = fs.openSync(temporaryPath, "wx");
+  try {
+    try {
+      fs.writeFileSync(file, report);
+    } finally {
+      fs.closeSync(file);
+    }
+    // Windows readers can briefly block replacement. Retry only the rename so
+    // readers always have one complete report and a scenario cannot run twice.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        rename(temporaryPath, reportPath);
+        return;
+      } catch (error) {
+        if (platform !== "win32" || attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(error?.code)) {
+          throw error;
+        }
+        pause(25 * 2 ** attempt);
+      }
+    }
+  } catch (error) {
+    try {
+      fs.unlinkSync(temporaryPath);
+    } catch {
+      // Preserve the publication failure.
+    }
+    throw error;
+  }
 }
 
 function serializeReportResults(results, roots = {}) {
@@ -10332,6 +11698,7 @@ function parseCliOptions(argv) {
     scenario: null,
     port: null,
     isolatedQaInstall: false,
+    qaInstance: null,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -10364,6 +11731,11 @@ function parseCliOptions(argv) {
 
     if (arg === "--isolated-qa-install") {
       options.isolatedQaInstall = true;
+      continue;
+    }
+
+    if (arg === "--qa-instance") {
+      options.qaInstance = normalizeAndroidQaInstance(readCliValue(argv, ++index, "--qa-instance"));
       continue;
     }
 
@@ -10424,6 +11796,10 @@ function parseCliOptions(argv) {
     options.isolatedQaInstall = true;
   }
 
+  if (options.qaInstance !== null && !options.isolatedQaInstall) {
+    throw new Error("--qa-instance requires --isolated-qa-install.");
+  }
+
   return options;
 }
 
@@ -10451,6 +11827,7 @@ function printHelp() {
   console.log("  --preserve-running-app     Do not bootstrap or restart the app before scenarios");
   console.log("  --bootstrap-screenshot     Save a smoke bootstrap screenshot before scenarios");
   console.log("  --isolated-qa-install      Install and target the repository-owned side-by-side .qa package");
+  console.log("  --qa-instance <name>       Select a single lowercase named QA instance (requires isolated QA)");
   console.log("  --port <number>            Forward a specific Metro port to android-smoke");
   console.log("  --list                     Print available scenarios");
 }
@@ -10833,6 +12210,17 @@ function sleepSync(ms) {
 }
 
 module.exports = {
+  readKeyboardFrame,
+  measureKeyboardGap,
+  measureModelFileKeyboard,
+  captureOpenKeyboard,
+  findReadyThemeModeOption,
+  readSelectedThemeMode,
+  selectThemeMode,
+  grantStage7MicrophoneAfterExplicitRecord,
+  sanitizeInferenceSmokeEvidence,
+  validateInferenceSmokeEvidence,
+  waitForInferenceSmokeEvidence,
   BRANCH_REGENERATION_SCENARIOS,
   DOCUMENT_BENCHMARK_SCENARIOS,
   DOCUMENT_EVIDENCE_POLICY,
@@ -10854,14 +12242,20 @@ module.exports = {
   buildScenarioLaunchPlan,
   buildSmokeLaunchArgs,
   captureCoreSurfaceScreenshots,
+  captureThemeFailureEvidence,
+  captureFailedScenarioEvidence,
+  captureRunnerFailureEvidence,
+  runNativeGlassThemeMatrix,
   cleanupScenarioOwnedMetro,
   cleanupTransferredMetroOwnership,
   cleanupAndroidLogcatCollector,
   configureScenarioBuildEnvironment,
   collectCurrentQaBuildProvenance,
   buildDocumentFailureFields,
+  createDocumentUiSnapshot,
   createUiSnapshot,
   createBranchRegenerationBaseline,
+  prepareBranchRegeneration,
   captureAndroidScreenshot,
   captureSettledScenarioScreenshot,
   getScenarioOutcomeScreenshotPath,
@@ -10871,13 +12265,17 @@ module.exports = {
   clearFocusedTextInput,
   CLEAR_TEXT_INPUT_FALLBACK_TOTAL_TIMEOUT_MS,
   DEFAULT_CLEAR_TEXT_INPUT_MAX_DELETE_COUNT,
+  dumpStreamingUiHierarchy,
+  dumpRetrievalUiHierarchy,
+  matchesPreparedDocumentTurn,
   dumpUiHierarchy,
   enterDocumentQaPickerDirectory,
   describeDocumentScenarioConsoleError,
   dismissTransientSurfaceWithBack,
   findCatalogRiskModelCard,
   findChatResourceWithScroll,
-  findQuantizationSelectorNodeClearOfBottomOverlay,
+  assertStandalonePickerRows,
+  findVisibleVariantSelector,
   openFirstVisibleVariantPicker,
   prepareCatalogForUnfilteredResults,
   prepareCatalogForVariantPickerSmokeScenario,
@@ -10889,6 +12287,7 @@ module.exports = {
   findPreparedSentMessageContext,
   findPreparedAssistantResponseNode,
   findTextOnlySentMessageNode,
+  observeTextOnlyFallbackReply,
   findSettledDocumentCancellationSendAction,
   findNodeInSnapshot,
   findResourceIdInSnapshot,
@@ -10921,7 +12320,10 @@ module.exports = {
   resolveSelectedBottomTabDestination,
   pickClosestNodePair,
   selectScenarios,
+  scrollTtsPublicControlsIntoView,
+  readTtsPublicSnapshot,
   scrollToResourceId,
+  scrollToSettingsLabel,
   parseCliOptions,
   readAndroidProcessRssBytes,
   summarizePocketAnydocSessionQaLog,
@@ -10932,6 +12334,9 @@ module.exports = {
   readTransferredMetroOwnership,
   resolveAndroidPackageUid,
   resolveBranchRegenerationReplacement,
+  resolveDocumentQaDeleteConfirmation,
+  resolveDocumentQaDeleteTarget,
+  resolveDocumentQaErrorConfirmation,
   resolveDocumentQaPickerSearchToken,
   resolveReasoningAuthoritativeClearConfiguration,
   disableReasoningForAuthoritativeClear,
@@ -10949,6 +12354,8 @@ module.exports = {
   ScenarioSkipError,
   ScenarioSkipFailureError,
   serializeReportResults,
+  writeScenarioReportAtomically,
+  stageDocumentQaFixtures,
   startAndroidLogcatCollector,
   stopAndroidLogcatCollector,
   setCatalogFilterPanelOpen,

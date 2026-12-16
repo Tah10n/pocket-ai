@@ -1,6 +1,6 @@
 # UI Architecture & Component Guide
 
-Last updated: 2026-08-16
+Last updated: 2026-12-15
 
 ## Purpose
 
@@ -76,6 +76,22 @@ Pocket AI displays storage, memory, and model sizes using decimal units (base-10
 
 Use `DECIMAL_GIGABYTE` from [`src/utils/modelSize.ts`](../src/utils/modelSize.ts) for UI-facing conversions, and keep labels consistent (`GB`, not `GiB`).
 
+Keep **Memory and storage** first in Settings. Opening or reselecting this tab should make
+the active model's figures visible without scrolling. Lead with an estimate for the
+loaded profile, including weights, context, runtime buffers and known companion files.
+Use the effective configuration for this figure. Leave out safety reserves and
+corrections learned from previous runs so restoring the same profile after speech
+or document search keeps the figure consistent. Admission still uses calibration.
+Keep the estimate distinct from live app memory, the change in app memory since before
+loading, and the size of downloaded files. Hot adapter changes update the estimate only
+after confirmation and invalidate measurements from the previous configuration.
+
+Label the change in app memory by the sample used. A reading as the first reply starts
+can include pages that became resident only during inference. Prefer comparable resident
+memory readings and keep the load reading if a newer comparable sample is unavailable.
+When the measured change is zero or negative, omit the increase. If no matching estimate
+is available, show the labeled increase or a dash if both are unavailable.
+
 ## NativeWind and interop notes
 
 - Shared primitives should support the project's NativeWind interop expectations.
@@ -90,6 +106,8 @@ Screen-level chrome should be standardized rather than rebuilt from scratch per 
 Use [`@/components/ui/ScreenShell`](../src/components/ui/ScreenShell.tsx) for internal routed screens:
 
 - `ScreenHeaderShell` handles top safe-area spacing, header chrome, border treatment, and width alignment.
+- For full-screen forms such as Model Details, use `<ScreenRoot avoidKeyboard>` with a flexible scroll view. Keep the header inside the keyboard boundary so it measures the entire root. Skip this option when a screen already handles keyboard insets, such as Chat.
+- Use `KeyboardAwareModal` for editors in dialogs. Each Android dialog owns its keyboard insets. If the first subscription did not report a value before the dialog opened, reconnect when the dialog is shown. Keep the focused input mounted and ignore events from the old subscription.
 - `ScreenContent` keeps the content column aligned with the same width contract as the header.
 - `ScreenStack`, `ScreenCard`, and `ScreenPressableCard` provide the default vertical rhythm and card treatment for routed screens.
 - `ScreenSectionLabel` should be the default section-eyebrow treatment instead of route-local uppercase text styles.
@@ -117,7 +135,36 @@ Do not hand-roll route-local `rounded-full` badges or search rows unless the sha
 - Chat-style headers should keep the title and action buttons on the first row, then place preset or model chips on their own content-aligned row instead of offsetting them for a back-button placeholder.
 - Avoid redundant transient header status copy when the screen already exposes a stronger live affordance. In chat, active streaming is represented by the transcript and stop control rather than a separate `Generating` label in the header.
 - For page-local tabs such as the `Models` screen, use the shared `ScreenSegmentedControl` pattern instead of rendering the sections as separate standalone buttons. Keep the tab ids in a shared module and localize only the visible labels.
-- `Models` should keep `ScreenHeaderShell` limited to the title and header action. Its composer-shaped search field, compact segmented tabs, and filter/sort triggers form transparent floating chrome above the virtualized catalog. Reserve their initial space with the list content inset so cards can scroll beneath the effect surfaces and provide real backdrop content for blur; do not add an opaque tray behind the controls.
+- `Models` should keep `ScreenHeaderShell` limited to the title and header action. Its search field, tabs and filter controls stay in place while the list scrolls. When all three surfaces can sample an independent backdrop, use the list inset so cards scroll behind them. In Standard, reduced transparency and fallback modes, clip the list below the controls. Keep the first card and refresh indicator aligned in both layouts.
+
+## Waiting for a reply
+
+Show one status in the transcript as soon as a reply starts. Keep it visible
+while the model prepares the prompt or produces only whitespace or hidden reasoning.
+Switch to the reasoning indicator when reasoning is visible. Switch to the
+streaming cursor when answer text is visible. Keep Stop available while waiting.
+
+[`ReplyActivity`](../src/components/ui/ReplyActivity.tsx) pairs a translated label
+with three dots. After five seconds, the clock shows elapsed time. It cannot
+estimate the remaining work or tell whether native inference is still making progress.
+With system Reduce Motion enabled, the dots stay still. The timer stays out of screen reader announcements.
+Visible Android QA controls also freeze the dots and hide the clock for repeatable captures.
+Check motion on a phone with those controls hidden.
+
+[![Preparing a reply at 22 seconds, in Russian](./validation/reply-activity/oneplus-still.png)](./validation/reply-activity/oneplus-motion.png)
+
+The [recording](./validation/reply-activity/oneplus-motion.png) shows only the
+reply indicator. It contains 17 consecutive frames sampled over about eight
+seconds on a OnePlus 9 Pro running Android 14.
+The dots and clock change while the label stays in place.
+
+If the user stops a retry before any visible output, preserve the previous reply.
+Return an edited question to the composer. Leave the composer empty for an
+unchanged retry. After partial output, keep the fragment and show one stopped status.
+
+In a comparison, each request has its own indicator and Stop control. Wait for
+the format result and model restoration before enabling selection. If the device
+cannot fit both requests in memory, keep the original answer and provide a way back to chat.
 
 ## Content width and bottom spacing
 

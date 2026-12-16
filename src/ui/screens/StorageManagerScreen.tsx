@@ -10,6 +10,7 @@ import { HeaderBar } from '@/components/ui/HeaderBar';
 import { ScreenBadge, ScreenCard, ScreenContent, ScreenRoot, ScreenSectionLabel, ScreenStack } from '@/components/ui/ScreenShell';
 import { ScrollView } from '@/components/ui/scroll-view';
 import { Text } from '@/components/ui/text';
+import { confirmActiveModelUnload, confirmChatModelSwitch } from '../../hooks/useChatModelSwitchGuard';
 import { hardwareListenerService, type HardwareStatus } from '../../services/HardwareListenerService';
 import {
     clearActiveCache,
@@ -18,26 +19,15 @@ import {
     getAppStorageMetrics,
     offloadModel,
     resetAppSettings,
+    subscribeStorageFileChanges,
     type AppStorageMetrics,
 } from '../../services/StorageManagerService';
 import { getReportedErrorMessage, reportPrivacySafeError, toAppError } from '../../services/AppError';
-import { formatModelFileSize } from '../../utils/modelSize';
+import { formatDeviceBytes, getModelStoredArtifactsSizeBytes, normalizePositiveByteSize } from '../../utils/modelSize';
 import { toTestIdSegment } from '../../utils/testIds';
 
 type BusyAction = 'cache' | 'quarantine' | 'chat' | 'settings' | `offload:${string}` | `offload:${string}:reset` | null;
 type MetricsLoadState = 'loading' | 'ready' | 'error';
-
-function formatBytes(value: number) {
-    if (!Number.isFinite(value) || value <= 0) return '0 MB';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let size = value;
-    let index = 0;
-    while (size >= 1000 && index < units.length - 1) {
-        size /= 1000;
-        index += 1;
-    }
-    return `${size.toFixed(size >= 10 || index === 0 ? 0 : 1)} ${units[index]}`;
-}
 
 function ActionCard({
     title,
@@ -118,7 +108,7 @@ export function StorageManagerScreen() {
         const requestId = metricsRequestIdRef.current + 1;
         metricsRequestIdRef.current = requestId;
         if (mountedRef.current) {
-            setMetricsLoadState('loading');
+            setMetricsLoadState(current => current === 'ready' ? current : 'loading');
         }
 
         try {
@@ -155,10 +145,12 @@ export function StorageManagerScreen() {
     useFocusEffect(
         useCallback(() => {
             backNavigationPendingRef.current = false;
+            const unsubscribe = subscribeStorageFileChanges(refreshAll);
             void refreshAll();
 
             return () => {
                 metricsRequestIdRef.current += 1;
+                unsubscribe();
             };
         }, [refreshAll]),
     );
@@ -188,9 +180,17 @@ export function StorageManagerScreen() {
 
     const quarantineCount = appMetrics?.quarantinedModelFiles.count ?? 0;
     const quarantineBytes = appMetrics?.quarantinedModelFiles.bytes ?? 0;
+    const formatBytes = (bytes: number) => formatDeviceBytes(bytes, i18n?.language, 'compact');
     const quarantineSizeLabel = formatBytes(quarantineBytes);
 
     const handleDeleteModel = useCallback((modelId: string, modelName: string) => {
+        const remove = (preserveSettings: boolean) => {
+            confirmChatModelSwitch(t, modelId, () => {
+                const action: BusyAction = preserveSettings ? `offload:${modelId}` : `offload:${modelId}:reset`;
+                void runBusyAction(action, () => offloadModel(modelId, { preserveSettings }));
+            }, 'unload');
+        };
+
         Alert.alert(
             t('storageManager.deleteModelTitle'),
             t('storageManager.deleteModelMessage', { model: modelName }),
@@ -198,20 +198,12 @@ export function StorageManagerScreen() {
                 { text: t('common.cancel'), style: 'cancel' },
                 {
                     text: t('storageManager.deleteModelKeepSettings'),
-                    onPress: () => {
-                        void runBusyAction(`offload:${modelId}`, async () => {
-                            await offloadModel(modelId, { preserveSettings: true });
-                        });
-                    },
+                    onPress: () => remove(true),
                 },
                 {
                     text: t('storageManager.deleteModelResetSettings'),
                     style: 'destructive',
-                    onPress: () => {
-                        void runBusyAction(`offload:${modelId}:reset`, async () => {
-                            await offloadModel(modelId, { preserveSettings: false });
-                        });
-                    },
+                    onPress: () => remove(false),
                 },
             ],
         );
@@ -315,12 +307,12 @@ export function StorageManagerScreen() {
                 {
                     text: t('common.reset'),
                     style: 'destructive',
-                    onPress: () => {
+                    onPress: () => confirmActiveModelUnload(t, () => {
                         void runBusyAction('settings', async () => {
                             const next = await resetAppSettings();
                             await i18n.changeLanguage(next.language);
                         });
-                    },
+                    }),
                 },
             ],
         );
@@ -460,6 +452,9 @@ export function StorageManagerScreen() {
                                 ) : downloadedModels.map((model) => {
                                     const actionKey: BusyAction = `offload:${model.id}`;
                                     const isActive = appMetrics?.activeModelId === model.id;
+                                    const filesSize = normalizePositiveByteSize(model.size) === null
+                                        ? t('models.sizeUnknown')
+                                        : formatDeviceBytes(getModelStoredArtifactsSizeBytes(model, { partialsMeasured: true }), i18n?.language);
                                     return (
                                         <ScreenCard key={model.id} variant="inset" padding="compact">
                                             <Box className="flex-row items-start justify-between gap-3">
@@ -468,7 +463,7 @@ export function StorageManagerScreen() {
                                                         {model.name}
                                                     </Text>
                                                     <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                                                        {model.author} • {formatModelFileSize(model.size, t('models.sizeUnknown'))}
+                                                        {model.author} • {filesSize}
                                                     </Text>
                                                     {isActive ? (
                                                         <ScreenBadge tone="accent" size="micro" className="mt-3 self-start">

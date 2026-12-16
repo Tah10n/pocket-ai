@@ -1,5 +1,5 @@
 import React from 'react';
-import { render } from '@testing-library/react-native';
+import { act, render } from '@testing-library/react-native';
 
 const mockTabsProps = jest.fn();
 const mockTabScreenProps = jest.fn();
@@ -9,8 +9,9 @@ let mockThemeContext: any;
 jest.mock('expo-router', () => {
   const mockReact = require('react');
   const { View } = require('react-native');
+  const { ChatTabBarVisibilityContext } = require('../../src/hooks/useChatTabBarVisibility');
   const Tabs = ({ children, ...props }: any) => {
-    mockTabsProps(props);
+    mockTabsProps(props, mockReact.useContext(ChatTabBarVisibilityContext));
 
     return mockReact.createElement(View, { testID: 'tabs' }, children);
   };
@@ -117,6 +118,21 @@ describe('TabLayout', () => {
     expect(tabBarBackground.key).toBe('glass-light');
   });
 
+  it.each(['default', 'glass'])('hides the tab bar while typing in chat and restores it in %s', themeId => {
+    const { resolveTheme } = require('../../src/design-system/themes/resolver');
+    const resolvedTheme = resolveTheme(themeId, 'light');
+    mockThemeContext = { colors: resolvedTheme.colors, resolvedTheme };
+    const view = render(<TabLayout />);
+    const getTabs = () => mockTabsProps.mock.calls[mockTabsProps.mock.calls.length - 1];
+    const [, setHidden] = getTabs();
+    expect(getTabs()[0].tabBar).toBeUndefined();
+    act(() => setHidden(true));
+    expect(getTabs()[0].tabBar()).toBeNull();
+    expect(view.getByTestId('tab-chat')).toBeTruthy();
+    act(() => setHidden(false));
+    expect(getTabs()[0].tabBar).toBeUndefined();
+  });
+
   it('prevents every tab transition while chat work is active', () => {
     mockHasActiveChatGenerationWork.mockReturnValue(true);
     render(<TabLayout />);
@@ -128,6 +144,17 @@ describe('TabLayout', () => {
 
     expect(mockTabScreenProps).toHaveBeenCalledTimes(4);
     expect(preventDefault).toHaveBeenCalledTimes(4);
+  });
+
+  it('lets the tab label grow within one line and keeps the full accessible name', () => {
+    render(<TabLayout />);
+    const label = getLatestScreenOptions().tabBarLabel({
+      color: mockThemeContext.colors.tabBarInactive, position: 'below-icon', children: 'Настройки',
+    });
+    expect(label.props).toMatchObject({
+      children: 'Настройки', maxFontSizeMultiplier: 1.4, numberOfLines: 1, adjustsFontSizeToFit: true,
+      style: expect.objectContaining({ color: mockThemeContext.colors.tabBarInactive }),
+    });
   });
 
   it('gives every tab a translated accessibility label and stable QA selector', () => {

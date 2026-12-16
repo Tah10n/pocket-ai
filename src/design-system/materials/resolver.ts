@@ -110,6 +110,25 @@ export function resolveMaterialRecipe(
   );
 }
 
+export function canScrollUnderTabBar(
+  materials: ThemeMaterialRecipes,
+  environment: MaterialEnvironment,
+): boolean {
+  return isEffectRecipe(resolveMaterialRecipe(materials, { role: 'chrome', variant: 'tabBar' }, environment));
+}
+
+/** These controls share an ancestor with their list. An Android target
+ * cannot sample its own descendants, so only independent effects count. */
+export function canScrollUnderCatalogControls(
+  materials: ThemeMaterialRecipes,
+  environment: MaterialEnvironment,
+): boolean {
+  const local = { ...environment, androidTargetBlurSupported: false };
+  return isEffectRecipe(resolveMaterialRecipe(materials, { role: 'chrome', variant: 'header' }, local))
+    && isEffectRecipe(resolveMaterialRecipe(materials, { role: 'chrome', variant: 'composer' }, local))
+    && isEffectRecipe(resolveMaterialRecipe(materials, { role: 'control', variant: 'floating' }, local));
+}
+
 export function themeNeedsAndroidTargetBlur(
   materials: ThemeMaterialRecipes,
   environment: MaterialEnvironment,

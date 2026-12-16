@@ -452,6 +452,8 @@ function RootNavigator() {
         <Stack.Screen name="conversations" options={{ headerShown: false }} />
         <Stack.Screen name="presets" options={{ headerShown: false }} />
         <Stack.Screen name="storage" options={{ headerShown: false }} />
+        <Stack.Screen name="document-search" options={{ headerShown: false }} />
+        <Stack.Screen name="speech" options={{ headerShown: false }} />
         <Stack.Screen name="legal" options={{ headerShown: false }} />
         <Stack.Screen name="huggingface-token" options={{ headerShown: false }} />
         <Stack.Screen name="model-details" options={{ headerShown: false }} />

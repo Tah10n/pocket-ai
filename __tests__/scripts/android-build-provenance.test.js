@@ -122,6 +122,27 @@ const git = {
 };
 
 describe('Android build content provenance', () => {
+  it('binds verified SDK content to the build without publishing private roots', () => {
+    const root = createProject();
+    const sdk = require('../../scripts/llama-hexagon-sdk');
+    const identity = { version: '6.4.0.2', archiveSha256: 'a'.repeat(64), requiredFilesDigest: 'b'.repeat(64) };
+    const verify = jest.spyOn(sdk, 'verifyLlamaHexagonSdk').mockReturnValue({ status: 'verified',
+      env: { HEXAGON_SDK_ROOT: '/private/sdk' }, identity });
+    try {
+      fs.mkdirSync(path.join(root, 'scripts'));
+      fs.writeFileSync(path.join(root, 'scripts', 'llama-hexagon-sdk-manifest.json'), '{}');
+      const options = { abi: 'universal', env: {}, git: { headSha: 'test' }, toolchains: {},
+        userGradlePropertiesPath: path.join(root, 'absent.properties') };
+      const first = collectBuildProvenance(root, options);
+      expect(first.llamaHexagon).toEqual(identity);
+      expect(JSON.stringify(first)).not.toContain('/private/sdk');
+      verify.mockReturnValue({ status: 'verified', env: {}, identity: { ...identity, requiredFilesDigest: 'c'.repeat(64) } });
+      expect(collectBuildProvenance(root, options).digest).not.toBe(first.digest);
+      verify.mockImplementation(() => { throw new Error('SDK mismatch'); });
+      expect(() => collectBuildProvenance(root, options)).toThrow('SDK mismatch');
+    } finally { verify.mockRestore(); fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('ignores mtime changes but detects equal-size content replacements', () => {
     const projectRoot = createProject();
     const inputPath = path.join(projectRoot, 'plugins', 'withFixture.js');
@@ -436,6 +457,37 @@ describe('Android build content provenance', () => {
     }
   });
 
+  it.each(['docs/validation/llama-rn-stage3/lora-fixture.json', 'docs/validation/llama-rn-stage4/tool-fixture.json', 'docs/validation/llama-rn-stage5/retrieval-fixtures.json',
+    'docs/validation/llama-rn-stage7/audio-input-fixtures.json', 'docs/validation/llama-rn-stage7/tts-fixtures.json',
+    'docs/validation/llama-rn-stage7/synthetic-inputs.json'])('hashes imported fixture %s without recursively including validation documents', (fixtureRelativePath) => {
+    const projectRoot = createProject();
+    const fixturePath = path.join(projectRoot, fixtureRelativePath);
+    const reportPath = path.join(path.dirname(fixturePath), 'acceptance.md');
+    const collect = (options = {}) => collectBuildProvenance(projectRoot, {
+      variant: 'debug', abi: 'x86_64', toolchains, git, ...options,
+    });
+    try {
+      fs.mkdirSync(path.dirname(fixturePath), { recursive: true });
+      fs.writeFileSync(fixturePath, '{"probabilityProbe":{"nProbs":10}}');
+      fs.writeFileSync(reportPath, 'First acceptance report');
+      const debug = collect();
+      const embedded = collect({ includeBundleInputs: true });
+      const release = collect({ variant: 'release' });
+      expect(embedded.entries.some(entry => entry.path === fixtureRelativePath)).toBe(true);
+      expect(release.entries.some(entry => entry.path === fixtureRelativePath)).toBe(true);
+      expect(debug.entries.some(entry => entry.path === fixtureRelativePath)).toBe(false);
+      expect(embedded.entries.some(entry => entry.path.endsWith('acceptance.md'))).toBe(false);
+      fs.writeFileSync(reportPath, 'Updated acceptance report');
+      expect(collect({ includeBundleInputs: true }).digest).toBe(embedded.digest);
+      fs.writeFileSync(fixturePath, '{"probabilityProbe":{"nProbs":5}}');
+      expect(collect({ includeBundleInputs: true }).digest).not.toBe(embedded.digest);
+      expect(collect({ variant: 'release' }).digest).not.toBe(release.digest);
+      expect(collect().digest).toBe(debug.digest);
+    } finally {
+      fs.rmSync(projectRoot, { force: true, recursive: true });
+    }
+  });
+
   it('binds the manifest digest to variant, ABI, toolchains, git state, and embedded sources', () => {
     const projectRoot = createProject();
     fs.mkdirSync(path.join(projectRoot, 'src'), { recursive: true });
@@ -636,6 +688,126 @@ describe('Android build content provenance', () => {
     } finally {
       fs.rmSync(projectRoot, { force: true, recursive: true });
     }
+  });
+
+  it('records QA private-file access and invalidates both build and prebuild reuse when opt-in changes', () => {
+    const projectRoot = createProject();
+    const gradleArgs = ['-PpocketAiApplicationId=com.github.tah10n.pocketai.qa'];
+    const env = { NODE_ENV: 'production', EXPO_PUBLIC_ANDROID_QA: '1',
+      POCKET_AI_ALLOW_DEBUG_RELEASE_SIGNING: 'true', POCKET_AI_QA_PRIVATE_FILE_ACCESS: '1' };
+    const options = { variant: 'release', gradleArgs, env,
+      userGradlePropertiesPath: path.join(projectRoot, 'isolated-gradle/gradle.properties') };
+    try {
+      const enabled = collectAndroidEffectiveBuildContext(projectRoot, options);
+      expect(enabled).toMatchObject({ qaPrivateFileAccess: true,
+        applicationId: { value: 'com.github.tah10n.pocketai.qa', isolatedQa: true }, signing: { mode: 'debug-fallback' } });
+      expect(() => assertAndroidBuildOverrideContract(projectRoot, options)).not.toThrow();
+      const disabledOptions = { ...options, env: { ...env, POCKET_AI_QA_PRIVATE_FILE_ACCESS: '0' } };
+      expect(collectAndroidEffectiveBuildContext(projectRoot, disabledOptions).qaPrivateFileAccess).toBe(false);
+      const toolchains = { node: 'fixture' }; const git = { head: 'fixture' };
+      const before = collectBuildProvenance(projectRoot, { ...disabledOptions, toolchains, git });
+      const after = collectBuildProvenance(projectRoot, { ...options, toolchains, git });
+      expect(before.buildContext.qaPrivateFileAccess).toBe(false);
+      expect(after.buildContext.qaPrivateFileAccess).toBe(true);
+      expect(after.embeddedBundle).toBe(true);
+      expect(after.digest).not.toBe(before.digest);
+      expect(collectPrebuildInputState(projectRoot, options).digest)
+        .not.toBe(collectPrebuildInputState(projectRoot, disabledOptions).digest);
+      expect(collectAndroidEffectiveBuildContext(projectRoot, { variant: 'release', env: {} }).qaPrivateFileAccess).toBe(false);
+    } finally { fs.rmSync(projectRoot, { force: true, recursive: true }); }
+  });
+
+  it('admits only the exact selected named QA identity and invalidates build/prebuild reuse', () => {
+    const projectRoot = createProject();
+    const env = { NODE_ENV: 'production', EXPO_PUBLIC_ANDROID_QA: '1',
+      POCKET_AI_ALLOW_DEBUG_RELEASE_SIGNING: 'true', POCKET_AI_QA_PRIVATE_FILE_ACCESS: '1' };
+    const options = { variant: 'release', env,
+      gradleArgs: ['-PpocketAiApplicationId=com.github.tah10n.pocketai.qa'],
+      userGradlePropertiesPath: path.join(projectRoot, 'isolated-gradle/gradle.properties') };
+    const named = { ...options, env: { ...env, POCKET_AI_ANDROID_QA_INSTANCE: 'stage7' },
+      gradleArgs: ['-PpocketAiApplicationId=com.github.tah10n.pocketai.stage7.qa'] };
+    try {
+      expect(collectAndroidEffectiveBuildContext(projectRoot, named)).toMatchObject({ qaPrivateFileAccess: true,
+        applicationId: { value: 'com.github.tah10n.pocketai.stage7.qa', isolatedQa: true, qaInstance: 'stage7' },
+        signing: { mode: 'debug-fallback' } });
+      expect(() => assertAndroidBuildOverrideContract(projectRoot, named)).not.toThrow();
+      const metadata = { toolchains: {}, git: {} };
+      expect(collectBuildProvenance(projectRoot, { ...named, ...metadata }).digest)
+        .not.toBe(collectBuildProvenance(projectRoot, { ...options, ...metadata }).digest);
+      expect(collectPrebuildInputState(projectRoot, named).digest).not.toBe(collectPrebuildInputState(projectRoot, options).digest);
+      fs.mkdirSync(path.join(projectRoot, 'scripts'));
+      const identityHelper = path.join(projectRoot, 'scripts/android-qa-application-id.js');
+      fs.writeFileSync(identityHelper, 'module.exports = { fixture: 1 };');
+      const buildWithHelper = collectBuildProvenance(projectRoot, { ...named, ...metadata }).digest;
+      const prebuildWithHelper = collectPrebuildInputState(projectRoot, named).digest;
+      fs.writeFileSync(identityHelper, 'module.exports = { fixture: 2 };');
+      expect(collectBuildProvenance(projectRoot, { ...named, ...metadata }).digest).not.toBe(buildWithHelper);
+      expect(collectPrebuildInputState(projectRoot, named).digest).not.toBe(prebuildWithHelper);
+      for (const args of [[], options.gradleArgs, ['-PpocketAiApplicationId=com.github.tah10n.pocketai.other.qa'],
+        ['-PpocketAiApplicationId=com.other.stage7.qa']]) {
+        expect(() => collectAndroidEffectiveBuildContext(projectRoot, { ...named, gradleArgs: args })).toThrow(/QA instance/);
+      }
+      for (const patch of [{ EXPO_PUBLIC_ANDROID_QA: '0' }, { POCKET_AI_SHIPPING_BUILD: '1' },
+        { POCKET_AI_ANDROID_QA_INSTANCE: 'stage.7' }]) {
+        expect(() => collectAndroidEffectiveBuildContext(projectRoot, { ...named, env: { ...named.env, ...patch } })).toThrow(/QA instance/);
+      }
+      expect(() => createAndroidShippingBuildEnvironment(projectRoot,
+        { NODE_ENV: 'production', POCKET_AI_ANDROID_QA_INSTANCE: 'stage7' })).toThrow(/reject POCKET_AI_ANDROID_QA_INSTANCE/);
+      fs.writeFileSync(path.join(projectRoot, 'upload.keystore'), 'fixture signing identity');
+      expect(() => collectAndroidEffectiveBuildContext(projectRoot, { ...named, env: { ...named.env,
+        POCKET_AI_UPLOAD_STORE_FILE: path.join(projectRoot, 'upload.keystore'), POCKET_AI_UPLOAD_STORE_PASSWORD: 'fixture',
+        POCKET_AI_UPLOAD_KEY_ALIAS: 'fixture', POCKET_AI_UPLOAD_KEY_PASSWORD: 'fixture' } })).toThrow(/local debug-fallback release signing/);
+    } finally { fs.rmSync(projectRoot, { force: true, recursive: true }); }
+  });
+
+  it.each([
+    ['production package', {}, [], 'release'],
+    ['foreign qa package', {}, ['-PpocketAiApplicationId=com.other.app.qa'], 'release'],
+    ['QA controls absent', { EXPO_PUBLIC_ANDROID_QA: undefined }, undefined, 'release'],
+    ['QA controls non-exact', { EXPO_PUBLIC_ANDROID_QA: 'true' }, undefined, 'release'],
+    ['debug signing absent', { POCKET_AI_ALLOW_DEBUG_RELEASE_SIGNING: undefined }, undefined, 'release'],
+    ['debug signing overridden', {}, ['-PpocketAiApplicationId=com.github.tah10n.pocketai.qa', '-PpocketAiAllowDebugReleaseSigning=false'], 'release'],
+    ['shipping mode', { POCKET_AI_SHIPPING_BUILD: '1' }, undefined, 'release'],
+    ['debug variant', {}, undefined, 'debug'],
+    ['malformed opt-in', { POCKET_AI_QA_PRIVATE_FILE_ACCESS: 'true' }, undefined, 'release'],
+  ])('rejects QA private-file access for %s before accepting provenance', (_label, patch, args, variant) => {
+    const projectRoot = createProject();
+    const options = { variant, env: { NODE_ENV: 'production', EXPO_PUBLIC_ANDROID_QA: '1',
+      POCKET_AI_ALLOW_DEBUG_RELEASE_SIGNING: 'true', POCKET_AI_QA_PRIVATE_FILE_ACCESS: '1', ...patch },
+      gradleArgs: args ?? ['-PpocketAiApplicationId=com.github.tah10n.pocketai.qa'],
+      userGradlePropertiesPath: path.join(projectRoot, 'isolated-gradle/gradle.properties') };
+    try {
+      expect(() => collectAndroidEffectiveBuildContext(projectRoot, options)).toThrow(/QA private-file access|POCKET_AI_QA_PRIVATE_FILE_ACCESS/);
+      expect(() => collectBuildProvenance(projectRoot, { ...options, toolchains: {}, git: {} }))
+        .toThrow(/QA private-file access|POCKET_AI_QA_PRIVATE_FILE_ACCESS/);
+    } finally { fs.rmSync(projectRoot, { force: true, recursive: true }); }
+  });
+
+  it('rejects upload-signed QA private-file access even when debug fallback was explicitly allowed', () => {
+    const projectRoot = createProject();
+    const storeFile = path.join(projectRoot, 'upload.keystore');
+    fs.writeFileSync(storeFile, 'fixture signing identity');
+    try {
+      const options = { variant: 'release', gradleArgs: ['-PpocketAiApplicationId=com.github.tah10n.pocketai.qa'],
+        env: { EXPO_PUBLIC_ANDROID_QA: '1', POCKET_AI_QA_PRIVATE_FILE_ACCESS: '1', POCKET_AI_ALLOW_DEBUG_RELEASE_SIGNING: 'true',
+          POCKET_AI_UPLOAD_STORE_FILE: storeFile, POCKET_AI_UPLOAD_STORE_PASSWORD: 'fixture',
+          POCKET_AI_UPLOAD_KEY_ALIAS: 'fixture', POCKET_AI_UPLOAD_KEY_PASSWORD: 'fixture' } };
+      expect(() => collectAndroidEffectiveBuildContext(projectRoot, options)).toThrow(/local debug-fallback release signing/);
+      expect(() => assertAndroidBuildOverrideContract(projectRoot, options)).toThrow(/local debug-fallback release signing/);
+    } finally { fs.rmSync(projectRoot, { force: true, recursive: true }); }
+  });
+
+  it('rejects shipping private-file access from process or dotenv and respects an explicit disabled override', () => {
+    const projectRoot = createProject();
+    try {
+      expect(() => createAndroidShippingBuildEnvironment(projectRoot,
+        { NODE_ENV: 'production', POCKET_AI_QA_PRIVATE_FILE_ACCESS: '1' })).toThrow(/reject POCKET_AI_QA_PRIVATE_FILE_ACCESS/);
+      fs.writeFileSync(path.join(projectRoot, '.env.production'), 'POCKET_AI_QA_PRIVATE_FILE_ACCESS=1\n');
+      expect(() => createAndroidShippingBuildEnvironment(projectRoot,
+        { NODE_ENV: 'production' })).toThrow(/reject POCKET_AI_QA_PRIVATE_FILE_ACCESS/);
+      expect(createAndroidShippingBuildEnvironment(projectRoot,
+        { NODE_ENV: 'production', POCKET_AI_QA_PRIVATE_FILE_ACCESS: '0' }).POCKET_AI_QA_PRIVATE_FILE_ACCESS).toBe('0');
+    } finally { fs.rmSync(projectRoot, { force: true, recursive: true }); }
   });
 
   it('invalidates build provenance for effective Gradle version and plugin environment changes', () => {
@@ -1672,6 +1844,81 @@ describe('Android build provenance routing', () => {
     }
   });
 
+  it.each([
+    ['project argument', { gradleArgs: ['-PrnllamaBuildFromSource=false'] }],
+    ['long project argument', { gradleArgs: ['--project-prop', 'rnllamaBuildFromSource=false'] }],
+    ['system argument', { gradleArgs: ['-Dorg.gradle.project.rnllamaBuildFromSource=false'] }],
+    ['nested JVM argument', { gradleArgs: ['-Dorg.gradle.jvmargs=-Dorg.gradle.project.rnllamaBuildFromSource=false'] }],
+    ['project environment', { env: { ORG_GRADLE_PROJECT_rnllamaBuildFromSource: 'false' } }],
+    ...['_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'JAVA_TOOL_OPTIONS', 'JAVA_OPTS', 'GRADLE_OPTS']
+      .map(key => [key, { env: { [key]: '-Dorg.gradle.project.rnllamaBuildFromSource=false' } }]),
+    ['user Gradle property', { userProperties: 'rnllamaBuildFromSource=false\n' }],
+    ['user Gradle system property', { userProperties: 'systemProp.org.gradle.project.rnllamaBuildFromSource=false\n' }],
+    ['user Gradle JVM property', { userProperties: 'org.gradle.jvmargs=-Dorg.gradle.project.rnllamaBuildFromSource=false\n' }],
+    ['project Gradle system property', { projectProperties: 'systemProp.org.gradle.project.rnllamaBuildFromSource=false\n' }],
+    ['project Gradle JVM property', { projectProperties: 'org.gradle.jvmargs=-Dorg.gradle.project.rnllamaBuildFromSource=false\n' }],
+    ['external true value', { gradleArgs: ['-PrnllamaBuildFromSource=true'] }],
+    ['external empty value', { env: { ORG_GRADLE_PROJECT_rnllamaBuildFromSource: '' } }],
+  ])('rejects external llama native source-build override from %s', (_name, override) => {
+    const projectRoot = createProject();
+    const userGradlePropertiesPath = path.join(projectRoot, 'private-gradle', 'gradle.properties');
+    fs.mkdirSync(path.dirname(userGradlePropertiesPath), { recursive: true });
+    fs.writeFileSync(userGradlePropertiesPath, override.userProperties || '');
+    fs.writeFileSync(path.join(projectRoot, 'android', 'gradle.properties'), [
+      'rnllamaBuildFromSource=true',
+      override.projectProperties || '',
+    ].join('\n'));
+    try {
+      for (const [variant, abi] of [['debug', 'x86_64'], ['release', 'universal']]) {
+        expect(() => assertAndroidBuildOverrideContract(projectRoot, {
+          variant, abi, env: override.env || {}, gradleArgs: override.gradleArgs || [],
+          userGradlePropertiesPath,
+        })).toThrow(/reject external rnllamaBuildFromSource overrides/);
+      }
+    } finally {
+      fs.rmSync(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it('allows the repository-owned llama native source-build property without external overrides', () => {
+    const projectRoot = createProject();
+    const userGradlePropertiesPath = path.join(projectRoot, 'private-gradle', 'gradle.properties');
+    fs.writeFileSync(path.join(projectRoot, 'android', 'gradle.properties'), 'rnllamaBuildFromSource=true\n');
+    try {
+      for (const [variant, abi] of [['debug', 'x86_64'], ['release', 'universal']]) {
+        expect(() => assertAndroidBuildOverrideContract(projectRoot, {
+          variant, abi, env: {}, userGradlePropertiesPath,
+        })).not.toThrow();
+      }
+    } finally {
+      fs.rmSync(projectRoot, { force: true, recursive: true });
+    }
+  });
+
+  it.each(['arm64-v8a', 'universal'])('prevents external backend narrowing for %s while allowing CPU QA', abi => {
+    const root = createProject();
+    try {
+      const options = { env: { ORG_GRADLE_PROJECT_rnllamaVariants: 'rnllama' }, userGradlePropertiesPath: path.join(root, 'absent.properties') };
+      expect(() => assertAndroidBuildOverrideContract(root, { ...options, abi })).toThrow(/preserve all llama.rn backend variants/);
+      expect(() => assertAndroidBuildOverrideContract(root, { ...options, abi: 'x86_64' })).not.toThrow();
+      fs.writeFileSync(path.join(root, 'android', 'gradle.properties'), 'rnllamaVariants=rnllama\n');
+      expect(() => assertAndroidBuildOverrideContract(root, { ...options, env: {}, abi })).toThrow(/preserve all llama.rn backend variants/);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('binds private SDK roots without exposing them in public provenance', () => {
+    const root = createProject();
+    try {
+      const options = { userGradlePropertiesPath: path.join(root, 'absent.properties'), hmacKeyPath: path.join(root, 'hmac.key') };
+      const first = collectAndroidPrivateBuildReuseDigest(root, { ...options, env: { HEXAGON_SDK_ROOT: '/private/a', HEXAGON_TOOLS_ROOT: '/private/a/tools' } });
+      const second = collectAndroidPrivateBuildReuseDigest(root, { ...options, env: { HEXAGON_SDK_ROOT: '/private/b', HEXAGON_TOOLS_ROOT: '/private/a/tools' } });
+      const third = collectAndroidPrivateBuildReuseDigest(root, { ...options, env: { HEXAGON_SDK_ROOT: '/private/a', HEXAGON_TOOLS_ROOT: '/private/b/tools' } });
+      expect(first).not.toBe(second);
+      expect(first).not.toBe(third);
+      expect(first).toMatch(/^[a-f0-9]{64}$/);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('rejects every externally injected Android artifact override channel', () => {
     const projectRoot = createProject();
     const userGradlePropertiesPath = path.join(projectRoot, 'private-gradle', 'gradle.properties');
@@ -2095,7 +2342,7 @@ describe('Android build provenance routing', () => {
       const inspection = inspectAndroidArtifactNativeLibraries(artifactPath, 'apk');
       expect(inspection.nativeLibraryFingerprints).toEqual(
         ANDROID_UNIVERSAL_ABIS.flatMap((abi) => (
-          ['libpocket_anydoc.so', 'libpocket_anydoc_jni.so'].map((library) => {
+          ['libpocket_anydoc.so', 'libpocket_anydoc_jni.so', 'libpocket_phonemizer.so'].map((library) => {
             const contents = Buffer.from(
               library === 'libpocket_anydoc.so'
                 ? `pocket-anydoc-${abi}`
@@ -2504,4 +2751,12 @@ describe('Android build provenance routing', () => {
     expect(releaseBuilder).not.toMatch(/\bnpx(?:\.cmd)?\b/);
     expect(releaseBuilder).not.toContain('mtimeMs');
   });
+});
+
+it('requires the production phonemizer library for both ABI contracts while excluding only generated intermediates', () => {
+  for (const abi of ANDROID_UNIVERSAL_ABIS) expect(ANDROID_REQUIRED_NATIVE_LIBRARIES_BY_ABI[abi]).toContain('libpocket_phonemizer.so');
+  expect(isExcludedAndroidBuildInput('modules/pocket-phonemizer/generated/source/espeak-ng/src/translate.c')).toBe(true);
+  expect(isExcludedAndroidBuildInput('modules/pocket-phonemizer/vendor/espeak-ng-source.tar.gz')).toBe(false);
+  expect(isExcludedAndroidBuildInput('modules/pocket-phonemizer/assets/espeak-ng-data/en_dict')).toBe(false);
+  expect(isExcludedAndroidBuildInput('modules/pocket-phonemizer/cpp/data-identity.h')).toBe(false);
 });

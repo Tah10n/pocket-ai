@@ -125,6 +125,19 @@ describe('useModelDownload', () => {
     alertSpy.mockRestore();
   });
 
+  it('rechecks file ownership after notification work and skips a replaced download', async () => {
+    const { getCurrentValue } = renderHookHarness();
+    let available = true;
+    const canQueue = jest.fn(() => available);
+    await act(async () => {
+      getCurrentValue()?.startDownload(createModel(), undefined, canQueue);
+      available = false;
+      await Promise.resolve();
+    });
+    expect(canQueue).toHaveBeenCalledTimes(1);
+    expect(useDownloadStore.getState().queue).toEqual([]);
+  });
+
   it('does not queue a download when private storage is initially blocked', async () => {
     mockIsPrivateStorageWritable.mockReturnValue(false);
     const { getCurrentValue } = renderHookHarness();

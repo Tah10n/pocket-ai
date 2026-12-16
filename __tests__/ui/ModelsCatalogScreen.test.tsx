@@ -34,11 +34,12 @@ jest.mock('react-native-css-interop', () => {
 });
 
 const mockPush = jest.fn();
+let mockPickerRequest: string | undefined;
 let mockInitialTab: string | undefined = 'downloaded';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),
-  useLocalSearchParams: () => ({ initialTab: mockInitialTab }),
+  useLocalSearchParams: () => ({ initialTab: mockInitialTab, pickerRequest: mockPickerRequest }),
 }));
 
 jest.mock('../../src/components/ui/box', () => {
@@ -116,7 +117,7 @@ jest.mock('../../src/components/models/ModelsList', () => {
   const mockReact = require('react');
   const { Pressable, Text, View } = require('react-native');
   return {
-    ModelsList: ({ activeTab, androidContentBlurTargetRef, catalogContentTopOffset, catalogScrollSnapshotRef, renderContentContainer, searchQuery, searchSessionKey }: any) => {
+    ModelsList: ({ activeTab, androidContentBlurTargetRef, catalogContentTopOffset, catalogScrollSnapshotRef, onOpenFeatureSettings, renderContentContainer, searchQuery, searchSessionKey }: any) => {
       const state = `${activeTab}:${searchQuery}:${searchSessionKey}`;
       mockModelsListStates.push(state);
       mockModelsListScrollSnapshotRefs.push(catalogScrollSnapshotRef);
@@ -134,6 +135,11 @@ jest.mock('../../src/components/models/ModelsList', () => {
           { testID: 'stale-remote-model', onPress: mockOpenStaleRemoteModel },
           mockReact.createElement(Text, null, 'Open stale remote model'),
         ),
+        ...['document-search', 'speech'].map(feature => mockReact.createElement(
+          Pressable,
+          { key: feature, testID: `settings-${feature}`, onPress: () => onOpenFeatureSettings(`/${feature}`) },
+          mockReact.createElement(Text, null, feature),
+        )),
       );
 
       return mockReact.createElement(
@@ -165,6 +171,7 @@ function hasAncestorWithTestId(node: any, testID: string): boolean {
 describe('ModelsCatalogScreen', () => {
   afterEach(() => {
     mockInitialTab = 'downloaded';
+    mockPickerRequest = undefined;
     mockHoldDeferredCatalogSnapshot = false;
     mockDeferredCatalogSnapshot = undefined;
     mockModelsListStates = [];
@@ -217,6 +224,28 @@ describe('ModelsCatalogScreen', () => {
     expect(getByTestId('models-list-state').props.children).toBe('downloaded::0');
   });
 
+  it('resets a stale query and tab on each explicit picker request while preserving normal browsing', () => {
+    mockPickerRequest = 'first';
+    const { getByTestId, rerender } = render(<ModelsCatalogScreen />);
+    const state = () => getByTestId('models-list-state').props.children;
+    fireEvent.press(getByTestId('search-llama'));
+    fireEvent.press(getByTestId('switch-to-all'));
+    rerender(<ModelsCatalogScreen />);
+    expect(state()).toBe('all:llama:1');
+
+    mockPickerRequest = 'second';
+    rerender(<ModelsCatalogScreen />);
+    expect(state()).toBe('downloaded::2');
+    fireEvent.press(getByTestId('search-mistral'));
+    rerender(<ModelsCatalogScreen />);
+    expect(state()).toBe('downloaded:mistral:3');
+
+    mockInitialTab = 'all';
+    mockPickerRequest = 'third';
+    rerender(<ModelsCatalogScreen />);
+    expect(state()).toBe('all::4');
+  });
+
   it('updates the search session only when the query changes and opens storage from the header', () => {
     const { getByTestId } = render(<ModelsCatalogScreen />);
 
@@ -231,6 +260,13 @@ describe('ModelsCatalogScreen', () => {
 
     fireEvent.press(getByTestId('open-storage'));
     expect(mockPush).toHaveBeenCalledWith('/storage');
+  });
+
+  it.each(['document-search', 'speech'])('opens %s settings from the current list', feature => {
+    const { getByTestId } = render(<ModelsCatalogScreen />);
+    fireEvent.press(getByTestId(`settings-${feature}`));
+    expect(mockPush).toHaveBeenCalledTimes(1);
+    expect(mockPush).toHaveBeenCalledWith(`/${feature}`);
   });
 
   it('keeps Android catalog overlays at screen level instead of inside their blur target', () => {
@@ -280,6 +316,8 @@ describe('ModelsCatalogScreen', () => {
 
     fireEvent.press(getByTestId('stale-models-filter', { includeHiddenElements: true }));
     fireEvent.press(getByTestId('stale-remote-model', { includeHiddenElements: true }));
+    fireEvent.press(getByTestId('settings-speech', { includeHiddenElements: true }));
+    expect(mockPush).not.toHaveBeenCalled();
     expect(mockChangeStaleFilters).not.toHaveBeenCalled();
     expect(mockOpenStaleRemoteModel).not.toHaveBeenCalled();
 

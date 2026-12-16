@@ -1,7 +1,26 @@
 import type { TFunction } from 'i18next';
 import { sanitizeErrorForReport, sanitizeErrorReportContext } from './ErrorReportSanitizer';
 
+export const LOCAL_TOOL_RUN_ERROR_CODES = Object.freeze({
+  unsupported: 'local_tool_unsupported',
+  cancelled: 'local_tool_cancelled',
+  timeout: 'local_tool_timeout',
+  round_limit: 'local_tool_round_limit',
+  call_limit: 'local_tool_call_limit',
+  token_limit: 'local_tool_token_limit',
+  result_limit: 'local_tool_result_limit',
+  invalid_proposal: 'local_tool_invalid_proposal',
+  duplicate_id: 'local_tool_duplicate_id',
+  conflicting_id: 'local_tool_conflicting_id',
+  context_limit: 'local_tool_context_limit',
+} as const);
+export type LocalToolRunErrorReason = keyof typeof LOCAL_TOOL_RUN_ERROR_CODES;
+export type LocalToolRunErrorCode = typeof LOCAL_TOOL_RUN_ERROR_CODES[LocalToolRunErrorReason];
+export function isLocalToolRunErrorCode(code: unknown): code is LocalToolRunErrorCode {
+  return Object.values(LOCAL_TOOL_RUN_ERROR_CODES).some(value => value === code);
+}
 export type AppErrorCode =
+  | LocalToolRunErrorCode
   | 'action_failed'
   | 'engine_not_ready'
   | 'engine_busy'
@@ -28,10 +47,16 @@ export type AppErrorCode =
   | 'multimodal_not_ready'
   | 'chat_attachment_copy_failed'
   | 'chat_attachment_limit_exceeded'
+  | 'audio_decoder_size_limit'
+  | 'audio_decoder_duration_limit'
+  | 'audio_decoder_memory_insufficient'
+  | 'video_decoder_memory_insufficient'
+  | 'video_decoder_busy'
   | 'chat_attachment_missing'
   | 'chat_attachment_not_ready'
   | 'chat_attachment_unsupported_type'
   | 'chat_attachment_corrupt'
+  | 'chat_attachment_document_corrupt'
   | 'chat_attachment_parse_failed'
   | 'chat_attachment_too_large_for_context'
   | 'chat_attachment_document_encrypted'
@@ -45,7 +70,7 @@ export type AppErrorCode =
   | 'chat_attachment_assets_skipped'
   | 'chat_attachment_context_truncated';
 
-const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
+const GENERAL_ERROR_MESSAGE_KEYS = {
   engine_not_ready: 'common.errors.engineNotReady',
   engine_busy: 'common.errors.engineBusy',
   engine_recovery_required: 'common.errors.engineRecoveryRequired',
@@ -65,16 +90,38 @@ const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
   storage_private_unavailable: 'common.errors.storagePrivateUnavailable',
   message_empty: 'common.errors.messageEmpty',
   message_too_long: 'common.errors.messageTooLong',
+  chat_history_busy: 'common.errors.chatHistoryBusy',
+} satisfies Partial<Record<AppErrorCode, string>>;
+
+// Save the reason, not the current language. Only known chat errors may
+// override the fallback message when rendering a restored conversation.
+const ASSISTANT_ERROR_MESSAGE_KEYS = {
   chat_model_not_loaded: 'common.errors.chatModelNotLoaded',
   chat_model_mismatch: 'common.errors.chatModelMismatch',
-  chat_history_busy: 'common.errors.chatHistoryBusy',
+  local_tool_unsupported: 'common.errors.localToolUnsupported',
+  local_tool_cancelled: 'common.errors.localToolCancelled',
+  local_tool_timeout: 'common.errors.localToolTimeout',
+  local_tool_round_limit: 'common.errors.localToolRoundLimit',
+  local_tool_call_limit: 'common.errors.localToolCallLimit',
+  local_tool_token_limit: 'common.errors.localToolTokenLimit',
+  local_tool_result_limit: 'common.errors.localToolResultLimit',
+  local_tool_invalid_proposal: 'common.errors.localToolInvalidProposal',
+  local_tool_duplicate_id: 'common.errors.localToolDuplicateId',
+  local_tool_conflicting_id: 'common.errors.localToolConflictingId',
+  local_tool_context_limit: 'common.errors.localToolContextLimit',
   multimodal_not_ready: 'common.errors.multimodalNotReady',
   chat_attachment_copy_failed: 'common.errors.chatAttachmentCopyFailed',
   chat_attachment_limit_exceeded: 'common.errors.chatAttachmentLimitExceeded',
+  audio_decoder_size_limit: 'common.errors.audioDecoderSizeLimit',
+  audio_decoder_duration_limit: 'common.errors.audioDecoderDurationLimit',
+  audio_decoder_memory_insufficient: 'common.errors.audioDecoderMemoryInsufficient',
+  video_decoder_memory_insufficient: 'common.errors.videoDecoderMemoryInsufficient',
+  video_decoder_busy: 'chat.attachments.videoBusy',
   chat_attachment_missing: 'common.errors.chatAttachmentMissing',
   chat_attachment_not_ready: 'common.errors.chatAttachmentNotReady',
   chat_attachment_unsupported_type: 'common.errors.chatAttachmentUnsupportedType',
   chat_attachment_corrupt: 'common.errors.chatAttachmentCorrupt',
+  chat_attachment_document_corrupt: 'common.errors.chatAttachmentDocumentCorrupt',
   chat_attachment_parse_failed: 'common.errors.chatAttachmentParseFailed',
   chat_attachment_too_large_for_context: 'common.errors.chatAttachmentTooLargeForContext',
   chat_attachment_document_encrypted: 'common.errors.chatAttachmentDocumentEncrypted',
@@ -87,9 +134,42 @@ const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
   chat_attachment_processing_cancelled: 'common.errors.chatAttachmentProcessingCancelled',
   chat_attachment_assets_skipped: 'common.errors.chatAttachmentAssetsSkipped',
   chat_attachment_context_truncated: 'common.errors.chatAttachmentContextTruncated',
+} satisfies Partial<Record<AppErrorCode, string>>;
+
+export function isAssistantErrorCode(code: unknown): code is keyof typeof ASSISTANT_ERROR_MESSAGE_KEYS {
+  return typeof code === 'string' && Object.prototype.hasOwnProperty.call(ASSISTANT_ERROR_MESSAGE_KEYS, code);
+}
+
+// Older chats retained a generic code and the exact diagnostic from the
+// decoder. Only translate those fixed messages, leaving other failures intact.
+const legacyDecoderErrors = new Map<string, keyof typeof ASSISTANT_ERROR_MESSAGE_KEYS>([
+  ['There is not enough verified free memory to decode audio safely.', 'audio_decoder_memory_insufficient'],
+  ['Video memory could not be verified.', 'video_decoder_memory_insufficient'],
+  ['Not enough memory to decode the video and accompanying inputs.', 'video_decoder_memory_insufficient'],
+  ['Another video is still processing.', 'video_decoder_busy'],
+  ['The private clip could not be verified.', 'chat_attachment_corrupt'],
+  ['Audio exceeds the decoder input size limit.', 'audio_decoder_size_limit'],
+  ['Audio changed before decoding.', 'chat_attachment_corrupt'],
+  ['Audio file is unavailable.', 'chat_attachment_missing'],
+  ['Audio input is not valid base64.', 'chat_attachment_corrupt'],
+  ['Audio input requires exactly one source.', 'chat_attachment_corrupt'],
+  ['Audio decoder requires a local file.', 'chat_attachment_unsupported_type'],
+]);
+
+export function resolveSavedAssistantErrorCode(code?: string, message?: string) {
+  if (isAssistantErrorCode(code)) return code;
+  return code === 'generation_failed' && message ? legacyDecoderErrors.get(message) : undefined;
+}
+
+const ERROR_MESSAGE_KEYS: Partial<Record<AppErrorCode, string>> = {
+  ...GENERAL_ERROR_MESSAGE_KEYS,
+  ...ASSISTANT_ERROR_MESSAGE_KEYS,
 };
 
 const ERROR_PATTERNS: { pattern: RegExp; code: AppErrorCode }[] = [
+  { pattern: /\baudio_decoder_size_limit\b/u, code: 'audio_decoder_size_limit' },
+  { pattern: /\baudio_decoder_duration_limit\b/u, code: 'audio_decoder_duration_limit' },
+  { pattern: /\baudio_decoder_invalid_format\b/u, code: 'chat_attachment_unsupported_type' },
   { pattern: /DISK_SPACE_LOW/i, code: 'download_disk_space_low' },
   { pattern: /MODEL_SIZE_UNKNOWN/i, code: 'download_size_unknown' },
   { pattern: /MODEL_METADATA_UNAVAILABLE/i, code: 'download_metadata_unavailable' },
@@ -144,6 +224,7 @@ const SAFE_ERROR_NAMES = new Set([
 ]);
 
 const SAFE_APP_ERROR_CODES: ReadonlySet<string> = new Set<AppErrorCode>([
+  ...Object.values(LOCAL_TOOL_RUN_ERROR_CODES),
   'action_failed',
   'engine_not_ready',
   'engine_busy',
@@ -170,10 +251,16 @@ const SAFE_APP_ERROR_CODES: ReadonlySet<string> = new Set<AppErrorCode>([
   'multimodal_not_ready',
   'chat_attachment_copy_failed',
   'chat_attachment_limit_exceeded',
+  'audio_decoder_size_limit',
+  'audio_decoder_duration_limit',
+  'audio_decoder_memory_insufficient',
+  'video_decoder_memory_insufficient',
+  'video_decoder_busy',
   'chat_attachment_missing',
   'chat_attachment_not_ready',
   'chat_attachment_unsupported_type',
   'chat_attachment_corrupt',
+  'chat_attachment_document_corrupt',
   'chat_attachment_parse_failed',
   'chat_attachment_too_large_for_context',
   'chat_attachment_document_encrypted',

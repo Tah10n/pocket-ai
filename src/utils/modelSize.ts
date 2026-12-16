@@ -8,6 +8,11 @@ import {
 } from './modelCapabilities';
 import { mergeProjectorCandidatesWithRuntimeStateAndIdMap } from './projectorRuntimeState';
 import { getSelectedMtpDraftArtifact } from './modelSpeculativeDecoding';
+import { getAllModelProjectorCandidates } from './effectiveProjectorState';
+import { isValidLocalFileName } from './safeFilePath';
+import { formatDeviceBytes, formatDisplayDecimal } from './displayNumbers';
+
+export { formatDeviceBytes };
 
 type ProjectorArtifactSizeIdentity = Pick<ProjectorArtifact, 'size'> & Partial<Pick<ProjectorArtifact, 'id' | 'localPath'>>;
 type ProjectorArtifactDisplayIdentity = ProjectorArtifactSizeIdentity & Partial<Pick<ProjectorArtifact, 'ownerVariantId'>>;
@@ -17,6 +22,8 @@ type ModelDisplayArtifactSizeInput = Pick<ModelMetadata, 'size' | 'projectorCand
   | 'artifacts'
   | 'chatModalities'
   | 'id'
+  | 'lifecycleStatus'
+  | 'localPath'
   | 'resolvedFileName'
   | 'speculativeDecoding'
   | 'variants'
@@ -55,13 +62,46 @@ export function normalizePositiveByteSize(value: number | null | undefined): num
 export function formatModelFileSize(
   value: number | null | undefined,
   unknownLabel: string,
+  language?: string,
 ): string {
   const normalizedValue = normalizePositiveByteSize(value);
   if (normalizedValue === null) {
     return unknownLabel;
   }
 
-  return `${(normalizedValue / DECIMAL_GIGABYTE).toFixed(2)} GB`;
+  if (normalizedValue < DECIMAL_GIGABYTE) {
+    return formatDeviceBytes(normalizedValue, language);
+  }
+
+  const ru = /^ru(?:[-_]|$)/i.test(language ?? '');
+  const valueLabel = formatDisplayDecimal(normalizedValue / DECIMAL_GIGABYTE, 2, language);
+  return `${valueLabel} ${ru ? 'ГБ' : 'GB'}`;
+}
+
+/** Only reuse a resolved size for the same file, as in applyModelVariantSelection. */
+export function getModelDisplayFileSizeBytes(
+  model: Pick<ModelMetadata, 'size' | 'resolvedFileName'>,
+  activeVariant: Pick<ModelVariant, 'size' | 'fileName'> | undefined,
+): number | null {
+  const canUseResolvedSize = !activeVariant || activeVariant.fileName === model.resolvedFileName;
+  return normalizePositiveByteSize(activeVariant?.size ?? (canUseResolvedSize ? model.size : null));
+}
+
+/** Keep the GGUF amount comparable with the picker even when a companion is selected. */
+export function formatModelSizeBreakdown(
+  fileBytes: number | null | undefined,
+  totalBytes: number | null,
+  unknownLabel: string,
+  language?: string,
+) {
+  const file = normalizePositiveByteSize(fileBytes);
+  const total = normalizePositiveByteSize(totalBytes);
+  return {
+    fileLabel: formatModelFileSize(file, unknownLabel, language),
+    combinedLabel: file !== null && total !== null && total > file
+      ? formatModelFileSize(total, unknownLabel, language)
+      : null,
+  };
 }
 
 export function isStoredProjectorArtifact(
@@ -79,6 +119,7 @@ export function hasTrackableProjectorLocalFile(
     && (
       projector.lifecycleStatus === 'downloaded'
       || projector.lifecycleStatus === 'active'
+      || projector.lifecycleStatus === 'queued'
       || projector.lifecycleStatus === 'downloading'
       || projector.lifecycleStatus === 'paused'
       || projector.lifecycleStatus === 'failed'
@@ -396,12 +437,52 @@ export function getProjectorMemoryFitSizeBytes(
   return 0;
 }
 
+export function hasTrackableCompanionFile(
+  artifact: Pick<ModelArtifactMetadata, 'installState' | 'localPath'>,
+): boolean {
+  return isValidLocalFileName(artifact.localPath)
+    && (artifact.installState === 'installed' || artifact.installState === 'queued' || artifact.installState === 'downloading'
+      || artifact.installState === 'verifying' || artifact.installState === 'paused' || artifact.installState === 'failed');
+}
+
+/**
+ * The registry knows installed file sizes. In-progress entries may still list
+ * the full download size, so only a measured storage snapshot can count them.
+ * Share the set across rows to count common files once in the app total.
+ */
 export function getModelStoredArtifactsSizeBytes(
-  model: Pick<ModelMetadata, 'size' | 'projectorCandidates'> & Partial<Pick<ModelMetadata, 'artifacts'>>,
+  model: Pick<ModelMetadata, 'size' | 'localPath' | 'projectorCandidates' | 'variants' | 'artifacts'>,
+  { countedFiles = new Set<string>(), partialsMeasured = false }: {
+    countedFiles?: Set<string>;
+    partialsMeasured?: boolean;
+  } = {},
 ): number {
-  return (normalizePositiveByteSize(model.size) ?? 0)
-    + getStoredProjectorArtifactsSizeBytes(model.projectorCandidates)
-    + getInstalledSpeculativeDraftArtifactsSizeBytes(model.artifacts);
+  let bytes = 0;
+  const count = (size: number | null | undefined, localPath?: string, id?: string) => {
+    const amount = normalizePositiveByteSize(size);
+    if (amount === null) return;
+    const key = isValidLocalFileName(localPath) ? `path:${localPath}` : id ? `id:${id}` : null;
+    if (key) {
+      if (countedFiles.has(key)) return;
+      countedFiles.add(key);
+    }
+    bytes += amount;
+  };
+
+  count(model.size, model.localPath);
+  for (const projector of getAllModelProjectorCandidates(model)) {
+    if (isStoredProjectorArtifact(projector)
+      || (partialsMeasured && hasTrackableProjectorLocalFile(projector) && isValidLocalFileName(projector.localPath))) {
+      count(projector.size, projector.localPath, projector.id);
+    }
+  }
+  for (const artifact of model.artifacts ?? []) {
+    if (artifact.kind === 'main_model') continue;
+    if (artifact.installState === 'installed' || (partialsMeasured && hasTrackableCompanionFile(artifact))) {
+      count(artifact.sizeBytes, artifact.localPath, artifact.id);
+    }
+  }
+  return bytes;
 }
 
 export function getModelStoredMemoryFitSizeBytes(
@@ -419,27 +500,6 @@ export function getModelStoredMemoryFitSizeBytes(
       requireInstalled: true,
       enabledOverride: options.mtpEnabledOverride,
     });
-}
-
-export function getInstalledSpeculativeDraftArtifactsSizeBytes(
-  artifacts: readonly ModelArtifactMetadata[] | null | undefined,
-): number {
-  const seen = new Set<string>();
-  return (artifacts ?? []).reduce((sum, artifact, index) => {
-    if (artifact.kind !== 'speculative_draft' || artifact.installState !== 'installed') {
-      return sum;
-    }
-
-    const identity = normalizeOptionalString(artifact.localPath)
-      ? `path:${artifact.localPath!.trim()}`
-      : `id:${artifact.id || `anonymous:${index}`}`;
-    if (seen.has(identity)) {
-      return sum;
-    }
-
-    seen.add(identity);
-    return sum + (normalizePositiveByteSize(artifact.sizeBytes) ?? 0);
-  }, 0);
 }
 
 export function getSpeculativeDraftMemoryFitSizeBytes(
@@ -487,7 +547,21 @@ export function getModelDisplayArtifactSizeBytes(
     displayProjectors.runtimeToDisplayProjectorIds,
   );
 
-  return normalizedBaseSize
+  // The selected projector and MTP draft are accounted for below. Only show
+  // local add-ons for the installed GGUF, never for a preview of another variant.
+  const activeId = model.activeVariantId?.trim();
+  const sameFile = (!activeVariant || activeVariant.fileName === model.resolvedFileName)
+    && (!activeId || activeId === model.resolvedFileName || activeId === activeVariant?.variantId);
+  const installed = sameFile && model.size === normalizedBaseSize && isValidLocalFileName(model.localPath)
+    && (model.lifecycleStatus === 'downloaded' || model.lifecycleStatus === 'active');
+  const extras = installed ? model.artifacts?.filter(artifact =>
+    (artifact.kind === 'lora_adapter' || artifact.kind === 'tts_codec')
+    && artifact.installState === 'installed' && isValidLocalFileName(artifact.localPath)) : undefined;
+  const baseWithExtras = extras?.length
+    ? getModelStoredArtifactsSizeBytes({ size: normalizedBaseSize, localPath: model.localPath, artifacts: extras })
+    : normalizedBaseSize;
+
+  return baseWithExtras
     + getProjectorMemoryFitSizeBytes(displayProjectors.candidates, displaySelectedProjectorId, {
       includeUnknownSizeFallback: false,
     })

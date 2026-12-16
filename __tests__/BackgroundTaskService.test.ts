@@ -140,13 +140,37 @@ describe('BackgroundTaskService', () => {
     expect(backgroundTaskService.isActive).toBe(false);
   });
 
+  it('does not report a cancelled task as protected by a later start of the same type', async () => {
+    const nativeStart = (BackgroundService.start as jest.Mock).getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    (BackgroundService.start as jest.Mock).mockImplementationOnce(async (...args) => {
+      await gate;
+      await nativeStart(...args);
+    });
+    const original = backgroundTaskService.startBackgroundDownload(undefined, { requireServiceStart: true });
+    const stop = backgroundTaskService.stopBackgroundTask('download');
+    const next = backgroundTaskService.startBackgroundDownload(undefined, { requireServiceStart: true });
+    release();
+    await expect(original).resolves.toMatchObject({
+      status: 'skipped_no_active_task', serviceRunning: false, requirementSatisfied: false,
+    });
+    await stop;
+    await expect(next).resolves.toMatchObject({ serviceRunning: true, requirementSatisfied: true });
+    expect(BackgroundService.start).toHaveBeenCalledTimes(1);
+    expect(BackgroundService.stop).not.toHaveBeenCalled();
+    await backgroundTaskService.stopBackgroundTask('download');
+  });
+
   it('shares one native start across concurrent download and inference work', async () => {
     let releaseNativeStart!: () => void;
     const nativeStartGate = new Promise<void>((resolve) => {
       releaseNativeStart = resolve;
     });
-    (BackgroundService.start as jest.Mock).mockImplementationOnce(async () => {
+    const nativeStart = (BackgroundService.start as jest.Mock).getMockImplementation()!;
+    (BackgroundService.start as jest.Mock).mockImplementationOnce(async (...args) => {
       await nativeStartGate;
+      await nativeStart(...args);
     });
 
     const inferenceStart = backgroundTaskService.startBackgroundInference('Test Model');

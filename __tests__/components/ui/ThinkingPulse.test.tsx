@@ -5,6 +5,7 @@ import { resolveTheme } from '../../../src/design-system/themes/resolver';
 const mockUseMotionPreferences = jest.fn();
 const mockWithTiming = jest.fn((toValue, config) => ({ toValue, config }));
 const mockWithRepeat = jest.fn((animation, count, reverse) => ({ animation, count, reverse }));
+const mockCancelAnimation = jest.fn();
 let mockThemeContext = resolveTheme('default', 'light');
 
 jest.mock('../../../src/hooks/useDeviceMetrics', () => ({
@@ -34,6 +35,7 @@ jest.mock('react-native-reanimated', () => {
     useAnimatedStyle: jest.fn((factory) => factory()),
     useSharedValue: jest.fn((initial) => ({ value: initial })),
     withRepeat: mockWithRepeat,
+    cancelAnimation: mockCancelAnimation,
     withTiming: mockWithTiming,
   };
 });
@@ -77,7 +79,7 @@ describe('ThinkingPulse', () => {
   it('uses the full animation timing when full motion is allowed', async () => {
     mockUseMotionPreferences.mockReturnValue({ motionPreset: 'full' });
 
-    render(<ThinkingPulse />);
+    const screen = render(<ThinkingPulse />);
 
     await waitFor(() => {
       expect(mockWithTiming).toHaveBeenCalledWith(
@@ -87,6 +89,17 @@ describe('ThinkingPulse', () => {
     });
 
     expect(mockWithRepeat).toHaveBeenCalledWith(mockWithTiming.mock.results[0]?.value, -1, false);
+    screen.unmount();
+    expect(mockCancelAnimation).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops the loop when reduced motion is enabled while waiting', () => {
+    mockUseMotionPreferences.mockReturnValue({ motionPreset: 'full' });
+    const screen = render(<ThinkingPulse />);
+    mockUseMotionPreferences.mockReturnValue({ motionPreset: 'minimal' });
+    screen.rerender(<ThinkingPulse />);
+    expect(mockWithRepeat).toHaveBeenCalledTimes(1);
+    expect(mockCancelAnimation).toHaveBeenCalledTimes(1);
   });
 
   it('uses the reduced animation timing for non-full animated motion presets', async () => {

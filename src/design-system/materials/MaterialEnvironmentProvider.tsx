@@ -4,6 +4,7 @@ import {
   isGlassEffectAPIAvailable,
   isLiquidGlassAvailable,
 } from 'expo-glass-effect';
+import { getAndroidGpuInfo } from '../../services/GpuInfoService';
 import type {
   MaterialEnvironment,
   MaterialPlatform,
@@ -98,9 +99,27 @@ export function RuntimeMaterialEnvironmentProvider({
     () => getRuntimeCapabilities(platform),
     [platform],
   );
+  // Android Emulator 36.4.9 can exit on the first Liquid Glass frame with
+  // SwiftShader. Keep the tinted material until the AVD reports its GPU.
+  const checkEmulatorRenderer = Platform.OS === 'android'
+    && capabilities.androidLiquidGlassAvailable
+    && /^sdk_.*x86_64$/i.test(Platform.constants?.Model ?? '');
   const [transparencyState, setTransparencyState] = useState<TransparencyState>(
-    platform === 'ios' ? 'unknown' : 'allowed',
+    platform === 'ios' || checkEmulatorRenderer ? 'unknown' : 'allowed',
   );
+
+  useEffect(() => {
+    if (!checkEmulatorRenderer) return undefined;
+    let mounted = true;
+    getAndroidGpuInfo()
+      .then(info => {
+        if (mounted && info?.glRenderer) {
+          setTransparencyState(/swiftshader/i.test(info.glRenderer) ? 'reduced' : 'allowed');
+        }
+      })
+      .catch(() => undefined);
+    return () => { mounted = false; };
+  }, [checkEmulatorRenderer]);
 
   useEffect(() => {
     if (platform !== 'ios') {

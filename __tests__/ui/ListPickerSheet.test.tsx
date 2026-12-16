@@ -100,6 +100,24 @@ describe('ListPickerSheet', () => {
     );
   });
 
+  it('can mark a file as selected without implying it is active', () => {
+    const { getByTestId, queryByText } = render(
+      <ListPickerSheetContent
+        title="Choose GGUF file"
+        selectedLabel="Selected"
+        onClose={jest.fn()}
+        items={[
+          { key: 'q4', title: 'Q4', selected: true, testID: 'q4', onPress: jest.fn() },
+          { key: 'q5', title: 'Q5', testID: 'q5', onPress: jest.fn() },
+        ]}
+      />,
+    );
+
+    expect(within(getByTestId('q4')).getByText('Selected')).toBeTruthy();
+    expect(within(getByTestId('q5')).queryByText('Selected')).toBeNull();
+    expect(queryByText('common.active')).toBeNull();
+  });
+
   it('keeps light glass picker lists bounded inside the frosted sheet', () => {
     const { UNSAFE_getByType, getByTestId } = render(
       React.createElement(StaticThemeProvider, { themeId: 'glass', resolvedMode: 'light' },

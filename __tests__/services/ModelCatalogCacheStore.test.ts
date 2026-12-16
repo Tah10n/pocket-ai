@@ -6,6 +6,7 @@ import {
   type ModelMetadata,
 } from '../../src/types/models';
 import { createStorage } from '../../src/services/storage';
+import { getChatCatalogModel } from '../../src/utils/chatCatalog';
 import {
   MODEL_CATALOG_CACHE_MAX_PAYLOAD_BYTES,
   MODEL_CATALOG_CACHE_PERSISTED_VERSION,
@@ -1120,6 +1121,21 @@ describe('ModelCatalogCacheStore', () => {
     expect(store.getSearch(largeScope, 1000)?.models[0]?.id).toBe('org/oversized-cache-model');
   });
 
+  it('retains remote adapter declarations for generic names across cold search and snapshot reads', () => {
+    const model = buildModel({
+      id: 'org/neutral', resolvedFileName: 'weights.gguf', size: 110_000_000,
+      downloadUrl: 'https://huggingface.co/org/neutral/resolve/main/weights.gguf',
+      lifecycleStatus: LifecycleStatus.AVAILABLE,
+      gguf: { 'adapter.type': 'lora', 'adapter.description': 'discard this' },
+    });
+    expect(getChatCatalogModel(model)).toBeUndefined();
+    for (const cached of roundTripAnonymousModel(model)) {
+      expect(cached.gguf?.['adapter.type']).toBe('lora');
+      expect(cached.gguf?.['adapter.description']).toBeUndefined();
+      expect(getChatCatalogModel(cached)).toBeUndefined();
+    }
+  });
+
   it('persists a compact GGUF digest instead of raw tokenizer metadata', () => {
     const storage = createStorage(STORAGE_ID, { tier: 'cache' });
     const store = new ModelCatalogCacheStore();
@@ -2113,6 +2129,25 @@ describe('ModelCatalogCacheStore', () => {
           requiredFor: ['text'],
         }));
       expect(JSON.stringify(cached)).not.toContain('Q4_K_M');
+    }
+  });
+
+  it('does not republish a cached DFlash file as an MTP download', () => {
+    const id = 'team/flash-gguf';
+    const remoteFileName = 'MTP/dflash-Flash-Q8_0.gguf';
+    const model = buildModel({
+      id, hfRevision: 'main', resolvedFileName: 'Flash-Q4_K_M.gguf',
+      downloadUrl: buildHuggingFaceResolveUrl(id, 'Flash-Q4_K_M.gguf', 'main'),
+      artifacts: [{
+        id: 'stale', kind: 'speculative_draft', requiredFor: ['text'], hfRevision: 'main',
+        remoteFileName, downloadUrl: buildHuggingFaceResolveUrl(id, remoteFileName, 'main'),
+        sizeBytes: 431_124_544, localPath: 'old-draft.gguf', installState: 'installed',
+      }],
+      speculativeDecoding: { type: 'mtp', mode: 'draft_model', enabled: true, maxDraftTokens: 3, draftArtifactId: 'stale' },
+    });
+    for (const cached of roundTripAnonymousModel(model)) {
+      expect(cached.artifacts?.some(file => file.kind === 'speculative_draft')).toBeFalsy();
+      expect(cached.speculativeDecoding).toBeUndefined();
     }
   });
 
@@ -4294,4 +4329,18 @@ describe('ModelCatalogCacheStore', () => {
       removeSpy.mockRestore();
     }
   });
+});
+
+
+it('keeps explicit companion source bindings out of the anonymous catalog cache', () => {
+  const sourceModel = buildModel({ downloadUrl: 'https://huggingface.co/org/model/resolve/main/model.gguf',
+    resolvedFileName: 'model.gguf', size: 1000, lifecycleStatus: LifecycleStatus.DOWNLOADED,
+    artifacts: [{ id: 'tts_codec:https://huggingface.co/private/codecs/resolve/main/codec.gguf?token=private-token',
+      kind: 'tts_codec', requiredFor: [], selected: true, boundToModelIdentity: 'private-binding',
+      downloadUrl: 'https://huggingface.co/private/codecs/resolve/main/codec.gguf?token=private-token',
+      remoteFileName: 'codec.gguf', sizeBytes: 100, installState: 'remote' }] });
+  const cached = sanitizeCatalogModelRuntimeState(sourceModel);
+  expect(cached.artifacts?.some(artifact => artifact.kind === 'tts_codec')).not.toBe(true);
+  expect(JSON.stringify(cached)).not.toContain('private-token');
+  expect(JSON.stringify(cached)).not.toContain('private-binding');
 });

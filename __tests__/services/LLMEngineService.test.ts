@@ -1,6 +1,10 @@
 import * as llamaRn from 'llama.rn';
+import { installQueuedCompletionContextFixture } from '../fixtures/queuedCompletionContext';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as RNFS from 'react-native-fs';
+import { Platform } from 'react-native';
+import { copiedVideoDraft, videoClipInfo } from '../fixtures/chatVideoAttachmentFixtures';
+import { materializeMediaDraftsForMessage } from '../../src/services/ChatAttachmentStorageService';
 import DeviceInfo from 'react-native-device-info';
 import { llmEngineService } from '../../src/services/LLMEngineService';
 import { AppError } from '../../src/services/AppError';
@@ -8,17 +12,27 @@ import { buildMultimodalDiagnosticsSummary } from '../../src/services/LLMEngineS
 import { MAX_MODEL_INIT_TOTAL_ATTEMPTS } from '../../src/services/LLMEngineService.initRetryPolicy';
 import { inferenceBackendService } from '../../src/services/InferenceBackendService';
 import { registry } from '../../src/services/LocalStorageRegistry';
+import { createEmptyCalibrationRecord } from '../../src/memory/calibration';
+import { estimateLoadedProfileBytes, estimateResidentBytes } from '../../src/memory/estimator';
 import { writeAutotuneResult } from '../../src/services/InferenceAutotuneStore';
 import * as inferenceLastGoodStore from '../../src/services/InferenceLastGoodProfileStore';
+import * as loraProfileResolver from '../../src/services/LoraProfileResolver';
+import * as safeLoadPolicy from '../../src/services/LLMEngineService.safeLoadPolicy';
 import { createStorage } from '../../src/services/storage';
 import { getModelLoadParametersForModel, updateSettings } from '../../src/services/SettingsStore';
 import { getFreshMemorySnapshot } from '../../src/services/SystemMetricsService';
 import { performanceMonitor } from '../../src/services/PerformanceMonitor';
 import { buildPerformanceExportJson } from '../../src/services/PerformanceExport';
+import type { LlmChatMessage } from '../../src/types/chat';
+import { AUDIO_DECODER_FILE_RESERVE_PER_INPUT } from '../../src/services/AudioDecoderAdmission';
+import { MAX_CHAT_AUDIO_ATTACHMENT_BYTES } from '../../src/utils/chatAttachments';
 import { exactPromptTokenCache } from '../../src/services/ExactPromptTokenCache';
-import { EngineStatus, LifecycleStatus } from '../../src/types/models';
+import { EngineStatus, LifecycleStatus, type ModelMetadata } from '../../src/types/models';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 import type { ProjectorArtifact } from '../../src/types/multimodal';
 import { UNKNOWN_PROJECTOR_MEMORY_FIT_FALLBACK_BYTES } from '../../src/utils/memoryFit';
+
+beforeEach(installQueuedCompletionContextFixture);
 
 jest.mock('llama.rn', () => {
   const completion = jest.fn();
@@ -361,6 +375,7 @@ describe('LLMEngineService', () => {
     (llmEngineService as any).activeMultimodalContext = null;
     (llmEngineService as any).loadedContextDisablesContextShiftForMultimodal = false;
     (llmEngineService as any).additionalStopWordsCache?.clear?.();
+    (llmEngineService as any).preparedRequestCache?.clear?.();
     getBackendDevicesInfoMock().mockResolvedValue([
       {
         type: 'gpu',
@@ -375,7 +390,9 @@ describe('LLMEngineService', () => {
     getReleaseMultimodalMock().mockResolvedValue(undefined);
     (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size: 1024 });
     (llamaRn.initLlama as jest.Mock).mockImplementation(async (options?: { n_gpu_layers?: number }) => ({
+      model: { metadata: { 'general.architecture': 'qwen2', 'tokenizer.ggml.model': 'gpt2', 'tokenizer.ggml.pre': 'qwen2' } },
       completion: (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock,
+      clearCache: jest.fn().mockResolvedValue(undefined),
       getFormattedChat: getFormattedChatMock(),
       tokenize: (llamaRn as unknown as { __tokenizeMock: jest.Mock }).__tokenizeMock,
       initMultimodal: getInitMultimodalMock(),
@@ -454,8 +471,429 @@ describe('LLMEngineService', () => {
     }
   });
 
-  it('forwards structured messages to llama.rn completion', async () => {
+  it('rejects decision-only GGUF metadata before native init and remembers the verified file locally', async () => {
+    await llmEngineService.unload().catch(() => undefined);
+    (llamaRn.initLlama as jest.Mock).mockClear();
+    const sha256 = 'a'.repeat(64);
+    (registry.getModel as jest.Mock).mockReturnValue({
+      ...registry.getModel('test/model'), downloadUrl: 'https://huggingface.co/test/model/resolve/main/model.gguf',
+      resolvedFileName: 'model.gguf', size: 1024, sha256, metadataTrust: 'verified_local',
+      downloadIntegrity: { kind: 'sha256', sha256, sizeBytes: 1024, checkedAt: 1 },
+    });
+    (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValueOnce({
+      'general.architecture': 'qwen2', 'qwen2.decision.type': 'clef', 'general.task': 'text-generation',
+    });
+    await expect(llmEngineService.load('test/model')).rejects.toMatchObject({ code: 'model_incompatible' });
+    expect(llamaRn.initLlama).not.toHaveBeenCalled();
+    expect(registry.updateModel).toHaveBeenCalledWith(expect.objectContaining({
+      decisionOnly: expect.objectContaining({ source: 'runtime', runtimeVersion: '0.13.0' }),
+    }));
+    expect(llmEngineService.getState().status).not.toBe(EngineStatus.READY);
+  });
+
+  it('releases a native decision-only context without retrying a backend or publishing ready', async () => {
+    await llmEngineService.unload().catch(() => undefined);
+    const init = llamaRn.initLlama as jest.Mock;
+    init.mockClear();
+    (llamaRn.releaseAllLlama as jest.Mock).mockClear();
+    const context = await init.getMockImplementation()?.({ n_gpu_layers: 0 });
+    context.model.decision = { type: 'system_one', textGeneration: false };
+    init.mockResolvedValueOnce(context);
+    (llamaRn.loadLlamaModelInfo as jest.Mock).mockRejectedValueOnce(new Error('Metadata unavailable'));
+    const statuses: EngineStatus[] = [];
+    const unsubscribe = llmEngineService.subscribe(state => { statuses.push(state.status); });
+    try {
+      await expect(llmEngineService.load('test/model', { loadParamsOverride: { backendPolicy: 'cpu' } }))
+        .rejects.toMatchObject({ code: 'model_incompatible' });
+      expect(statuses).not.toContain(EngineStatus.READY);
+      expect(init).toHaveBeenCalledTimes(1);
+      expect(llamaRn.releaseAllLlama).toHaveBeenCalledTimes(1);
+      expect(llmEngineService.getState()).toMatchObject({ status: EngineStatus.ERROR, activeModelId: undefined });
+      expect(registry.updateModel).not.toHaveBeenCalledWith(expect.objectContaining({ decisionOnly: expect.anything() }));
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('keeps text generation available when the model has a compatible decision head', async () => {
+    const init = llamaRn.initLlama as jest.Mock;
+    const context = await init.getMockImplementation()?.({ n_gpu_layers: 0 });
+    context.model.decision = { type: 'lev', textGeneration: true };
+    init.mockResolvedValueOnce(context);
+    (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValueOnce({
+      'general.architecture': 'qwen2', 'qwen2.decision.type': 'lev', 'other.decision.type': 'clef',
+    });
+    await llmEngineService.load('test/model', { forceReload: true, loadParamsOverride: { backendPolicy: 'cpu' } });
+    expect(llmEngineService.getState().status).toBe(EngineStatus.READY);
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'Hello' }] }))
+      .resolves.toMatchObject({ text: 'Hello back' });
+  });
+
+  it('shares custom formatting and prefill between exact counting and generation', async () => {
     await llmEngineService.load('test/model');
+    getFormattedChatMock().mockResolvedValue({ type: 'jinja', prompt: '<bos><assistant>', additional_stops: [' END '],
+      generation_prompt: '<assistant>', chat_parser: 'parser', thinking_start_tag: '<think>', thinking_end_tag: '</think>' });
+    getTokenizeMock().mockResolvedValueOnce({ tokens: [1, 2, 3] });
+    const messages = [{ role: 'user' as const, content: 'Question' }];
+    const generation = { template: { chatTemplate: 'custom', jinja: true, kwargs: { value: 0 }, now: 0, prefillText: 'prefix ' }, stop: [' extra '] };
+    await expect(llmEngineService.countPromptTokens({ messages, generation })).resolves.toBe(3);
+    await llmEngineService.chatCompletion({ messages, generation });
+    expect(getFormattedChatMock()).toHaveBeenCalledTimes(1);
+    expect(getTokenizeMock()).toHaveBeenCalledWith('<bos><assistant>prefix ', undefined);
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    expect(completion).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: '<bos><assistant>prefix ', prefill_text: 'prefix ', generation_prompt: '<assistant>',
+      chat_parser: 'parser', thinking_start_tag: '<think>', thinking_end_tag: '</think>', stop: [' END ', ' extra '],
+    }), expect.any(Function));
+    expect(completion.mock.calls[0][0].messages).toBeUndefined();
+    expect(messages).toEqual([{ role: 'user', content: 'Question' }]);
+  });
+
+  it('includes pinned native automatic BOS in exact count without adding a second prompt prefix', async () => {
+    await llmEngineService.load('test/model');
+    const service = llmEngineService as unknown as { context: { model: { metadata: object } } };
+    service.context.model.metadata = { 'general.architecture': 'llama', 'tokenizer.ggml.model': 'llama' };
+    getFormattedChatMock().mockResolvedValue({ type: 'jinja', prompt: '[INST] question [/INST]', additional_stops: [] });
+    getTokenizeMock().mockResolvedValueOnce({ tokens: [10, 20, 30], has_media: false });
+    const generation = { template: { now: 0 } };
+    const messages = [{ role: 'user' as const, content: 'question' }];
+    await expect(llmEngineService.countPromptTokens({ messages, generation })).resolves.toBe(4);
+    await llmEngineService.chatCompletion({ messages, generation });
+    expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock)
+      .toHaveBeenCalledWith(expect.objectContaining({ prompt: '[INST] question [/INST]' }), expect.any(Function));
+    expect(getFormattedChatMock()).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirms a fractional LoRA scale after init float32 round-trip and reload', async () => {
+    const loraAdapters = [{ artifactId: 'adapter', artifactIdentity: 'source', baseModelIdentity: 'base', scale: 0.1, sizeBytes: 1024 }];
+    const resolved = { adapters: [{ path: '/models/adapter.gguf', scaled: 0.1 }], profile: loraAdapters, sizeBytes: 1024 };
+    const resolver = jest.spyOn(loraProfileResolver, 'resolveLoraProfileForLoad').mockResolvedValue(resolved);
+    const init = llamaRn.initLlama as jest.Mock;
+    const originalInit = init.getMockImplementation()!;
+    init.mockImplementation(async (...args: unknown[]) => ({ ...await originalInit(...args),
+      getLoadedLoraAdapters: jest.fn().mockResolvedValue([{ path: '/models/adapter.gguf', scaled: Math.fround(0.1) }]),
+    }));
+    try {
+      const options = { forceReload: true, loadParamsOverride: { backendPolicy: 'cpu' as const, gpuLayers: 0, loraAdapters } };
+      await llmEngineService.load('test/model', options);
+      expect(llmEngineService.getState().status).toBe(EngineStatus.READY);
+      await llmEngineService.load('test/model', options);
+      expect(llmEngineService.getState().status).toBe(EngineStatus.READY);
+      expect(llmEngineService.getEffectiveLoadParameters()?.loraAdapters?.[0].scale).toBe(0.1);
+      expect(init.mock.calls.at(-1)?.[0].lora_list).toEqual(resolved.adapters);
+    } finally { resolver.mockRestore(); init.mockImplementation(originalInit); }
+  });
+
+  it('maps advanced load scalars and independent cache types and reloads changed profiles', async () => {
+    await llmEngineService.load('test/model', { forceReload: true, loadParamsOverride: {
+      backendPolicy: 'cpu', contextSize: 1024, kvCacheType: 'f16', cacheTypeK: 'f32', cacheTypeV: 'f16',
+      ropeFreqBase: 0, ropeFreqScale: 0, noExtraBufts: false, swaFull: true, nCpuMoe: 0,
+    } });
+    expect((llamaRn.initLlama as jest.Mock).mock.calls.at(-1)?.[0]).toMatchObject({
+      cache_type_k: 'f32', cache_type_v: 'f16', rope_freq_base: 0, rope_freq_scale: 0,
+      no_extra_bufts: false, swa_full: true, n_cpu_moe: 0,
+    });
+    const identity = llmEngineService.getPromptContextIdentity();
+    await llmEngineService.load('test/model', { loadParamsOverride: {
+      backendPolicy: 'cpu', contextSize: 1024, kvCacheType: 'f16', cacheTypeK: 'f32', cacheTypeV: 'f16',
+      ropeFreqBase: 0, ropeFreqScale: 2, noExtraBufts: false, swaFull: true, nCpuMoe: 0,
+    } });
+    expect(llmEngineService.getPromptContextIdentity()).not.toBe(identity);
+    expect(llmEngineService.getEffectiveLoadParameters()?.ropeFreqScale).toBe(2);
+    await llmEngineService.unload();
+  });
+
+  it('resets every advanced sampler on the next chat and preserves zero/false/empty array values', async () => {
+    await llmEngineService.load('test/model');
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }], params: { seed: 0 }, generation: {
+      penaltyLastN: 0, frequencyPenalty: 0, typicalP: 0, mirostat: 2, mirostatTau: 0, mirostatEta: 0,
+      xtcProbability: 0, dryMultiplier: 1, dryAllowedLength: 0, dryPenaltyLastN: 0,
+      drySequenceBreakers: [], nProbs: 3, ignoreEos: false, logitBias: [],
+    } });
+    expect(completion.mock.calls[0][0]).toMatchObject({ seed: 0, penalty_last_n: 0, typical_p: 0,
+      mirostat: 2, mirostat_tau: 0, mirostat_eta: 0, dry_sequence_breakers: [], n_probs: 3 });
+    await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'B' }] });
+    expect(completion.mock.calls[1][0]).toMatchObject({ seed: -1, penalty_last_n: 64, typical_p: 1,
+      mirostat: 0, mirostat_tau: 5, mirostat_eta: 0.1, dry_multiplier: 0, dry_sequence_breakers: ['\n', ':', '"', '*'], n_probs: 0 });
+  });
+
+  it('validates structured final content and labels token-limit JSON incomplete', async () => {
+    await llmEngineService.load('test/model');
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    const generation = { output: { mode: 'json_schema' as const, schema: '{"type":"object","properties":{"answer":{"enum":["yes","no"]}},"required":["answer"]}' } };
+    completion.mockResolvedValueOnce({ text: '<think>thought</think>{"answer":"yes"}', content: '{"answer":"yes"}', reasoning_content: 'thought' });
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }], generation }))
+      .resolves.toMatchObject({ structuredOutput: { status: 'valid' } });
+    completion.mockResolvedValueOnce({ content: '{"answer":"maybe"}' });
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }], generation }))
+      .resolves.toMatchObject({ structuredOutput: { status: 'invalid', error: 'schema_mismatch' } });
+    completion.mockResolvedValueOnce({ content: '{"answer":"yes"}', stopped_limit: true });
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }], generation }))
+      .resolves.toMatchObject({ structuredOutput: { status: 'incomplete' } });
+  });
+
+  it('retains output constraints on strict-role retry and recovers after a native grammar failure', async () => {
+    await llmEngineService.load('test/model');
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    completion.mockRejectedValueOnce(new Error('Conversation roles must alternate user/assistant')).mockResolvedValueOnce({ text: 'yes' });
+    const grammar = 'root ::= "yes"';
+    await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }, { role: 'user', content: 'B' }], generation: { output: { mode: 'gbnf', grammar } } });
+    expect(completion.mock.calls.map(([params]) => params.grammar)).toEqual([grammar, grammar]);
+    completion.mockRejectedValueOnce(new Error('invalid grammar'));
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'C' }], generation: { output: { mode: 'gbnf', grammar: 'invalid' } } })).rejects.toThrow('invalid grammar');
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'D' }] })).resolves.toEqual({ text: 'Hello back' });
+    expect(completion.mock.calls.at(-1)?.[0].grammar).toBeUndefined();
+  });
+
+  it('rejects the unsupported llguidance directive before native completion and permits the next request', async () => {
+    await llmEngineService.load('test/model');
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'Private request' }],
+      generation: { output: { mode: 'gbnf', grammar: '%llguidance' } } })).rejects.toThrow();
+    expect(getFormattedChatMock()).not.toHaveBeenCalled();
+    expect(completion).not.toHaveBeenCalled();
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'Next request' }] }))
+      .resolves.toEqual({ text: 'Hello back' });
+    expect(completion).toHaveBeenCalledTimes(1);
+    expect(completion.mock.calls[0][0].grammar).toBeUndefined();
+    await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'Literal request' }],
+      generation: { output: { mode: 'gbnf', grammar: 'root ::= "%llguidance"' } } });
+    expect(completion.mock.calls[1][0].grammar).toBe('root ::= "%llguidance"');
+  });
+
+  it('keeps rejected llguidance grammar and prompt out of technical logs and performance exports', async () => {
+    const prompt = 'PRIVATE_GRAMMAR_PROMPT_SENTINEL';
+    const grammar = '%llguidance\nPRIVATE_GRAMMAR_BODY_SENTINEL';
+    performanceMonitor.setEnabled(true);
+    try {
+      await llmEngineService.load('test/model');
+      await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: prompt }],
+        generation: { output: { mode: 'gbnf', grammar } } })).rejects.toThrow('Invalid structured output configuration');
+      const technicalOutput = JSON.stringify([
+        consoleWarnSpy.mock.calls, consoleErrorSpy.mock.calls, buildPerformanceExportJson({ pretty: false }),
+      ]);
+      expect(technicalOutput).not.toContain(prompt);
+      expect(technicalOutput).not.toContain('PRIVATE_GRAMMAR_BODY_SENTINEL');
+    } finally {
+      performanceMonitor.setEnabled(false);
+    }
+  });
+
+  it('rejects invalid schema and conflicting EOS suppression before touching native', async () => {
+    await llmEngineService.load('test/model');
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    for (const generation of [{ output: { mode: 'json_schema' as const, schema: '{' } }, { ignoreEos: true, output: { mode: 'gbnf' as const, grammar: 'root ::= "yes"' } }]) {
+      await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }], generation })).rejects.toThrow();
+    }
+    expect(getFormattedChatMock()).not.toHaveBeenCalled();
+    expect(completion).not.toHaveBeenCalled();
+  });
+
+  it('maps patched numeric biases and EOS suppression, then resets both for the next request', async () => {
+    await llmEngineService.load('test/model');
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }], params: { n_predict: 1 },
+      generation: { ignoreEos: true, logitBias: [[5, 10], [0, 0], [5, -100]] } });
+    expect(completion.mock.calls[0][0]).toMatchObject({ n_predict: 1, ignore_eos: true, logit_bias: [[0, 0], [5, -100]] });
+    completion.mockRejectedValueOnce(new Error('logit_bias token is outside the loaded vocabulary'));
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'B' }],
+      generation: { logitBias: [[2147483647, 1]] } })).rejects.toThrow('outside the loaded vocabulary');
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'C' }] })).resolves.toEqual({ text: 'Hello back' });
+    expect(completion.mock.calls.at(-1)?.[0]).toMatchObject({ ignore_eos: false, logit_bias: [] });
+  });
+
+  it('refuses EOS suppression when the formatter introduces a grammar and then permits ordinary text', async () => {
+    await llmEngineService.load('test/model');
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    getFormattedChatMock().mockResolvedValueOnce({ type: 'jinja', prompt: 'formatted', grammar: 'root ::= "yes"' });
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }], generation: { ignoreEos: true } }))
+      .rejects.toThrow('template output grammar');
+    expect(completion).not.toHaveBeenCalled();
+    await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'B' }] })).resolves.toEqual({ text: 'Hello back' });
+  });
+
+  it('passes only a bounded opaque id to consecutive CPU turns, dropping stale or interrupted owners', async () => {
+    await llmEngineService.load('test/model', { forceReload: true,
+      loadParamsOverride: { backendPolicy: 'cpu', gpuLayers: 0 } });
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    const turn = async (assistantId: string, previousAssistantId?: string, interrupted = false) => {
+      completion.mockResolvedValueOnce({ text: 'Reply', interrupted, stopped_limit: true,
+        tokens_evaluated: 12, timings: { cache_n: previousAssistantId ? 8 : 0, prompt_n: previousAssistantId ? 4 : 12 } });
+      await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'Text' }],
+        promptTurn: { threadId: 'private-owner', assistantId, previousAssistantId } });
+      const params = completion.mock.calls.at(-1)?.[0];
+      expect(JSON.stringify(params)).not.toContain('private-owner');
+      expect(params).not.toHaveProperty('save_state_path');
+      return params.memory_session;
+    };
+    const key = await turn('first');
+    expect(key).toEqual(expect.any(Number));
+    expect(await turn('next', 'first')).toEqual(key);
+    expect(llmEngineService.getState().diagnostics?.generation?.reusedPromptTokens).toBe(8);
+    expect(await turn('stopped', 'next', true)).toEqual(key);
+    const fresh = await turn('fresh', 'stopped');
+    expect(fresh).not.toEqual(key);
+    expect(await turn('edit', 'old')).not.toEqual(fresh);
+    const context = (llmEngineService as unknown as { context: { gpu: boolean } }).context;
+    context.gpu = true;
+    try { expect(await turn('gpu', 'edit')).toBeUndefined(); } finally { context.gpu = false; }
+  });
+
+  it.each([undefined, 'removed'])('forgets formatted prompts and counts without a queued slot (%s)', async threadId => {
+    await llmEngineService.load('test/model');
+    const request = { messages: [{ role: 'user' as const, content: 'Question' }], generation: { template: { now: 0 } } };
+    getFormattedChatMock().mockResolvedValue({ type: 'jinja', prompt: 'formatted', additional_stops: [] });
+    getTokenizeMock().mockResolvedValueOnce({ tokens: [1, 2, 3] });
+    const count = exactPromptTokenCache.getOrCreate('deleted-prompt', () => llmEngineService.countPromptTokens(request));
+    await count.promise;
+    count.release('success');
+    expect(exactPromptTokenCache.has('deleted-prompt')).toBe(true);
+    await llmEngineService.countPromptTokens(request);
+    expect(getFormattedChatMock()).toHaveBeenCalledTimes(1);
+    await llmEngineService.clearLiveChatSession(threadId);
+    expect(exactPromptTokenCache.has('deleted-prompt')).toBe(false);
+    await llmEngineService.countPromptTokens(request);
+    expect(getFormattedChatMock()).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps another live turn running and clears the native sequence only for its owner', async () => {
+    await llmEngineService.load('test/model', { forceReload: true,
+      loadParamsOverride: { backendPolicy: 'cpu', gpuLayers: 0 } });
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    const { clearCache } = (llmEngineService as unknown as { context: { clearCache: jest.Mock } }).context;
+    const turn = (assistantId: string, previousAssistantId?: string) => llmEngineService.chatCompletion({
+      messages: [{ role: 'user', content: 'Text' }], promptTurn: { threadId: 'active', assistantId, previousAssistantId },
+    });
+    let finish!: () => void;
+    completion.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ text: 'First', stopped_eos: true });
+    }));
+    const pending = turn('a');
+    try {
+      await waitForMockCall(completion);
+      await llmEngineService.clearLiveChatSession('other');
+    } finally {
+      finish();
+      await pending;
+    }
+    await llmEngineService.clearLiveChatSession('other');
+    expect(clearCache).not.toHaveBeenCalled();
+    const firstKey = completion.mock.calls[0][0].memory_session;
+    expect(firstKey).toEqual(expect.any(Number));
+    completion.mockResolvedValueOnce({ text: 'Second', stopped_eos: true });
+    await turn('b', 'a');
+    expect(completion.mock.calls[1][0].memory_session).toBe(firstKey);
+    await llmEngineService.clearLiveChatSession('active');
+    await llmEngineService.clearLiveChatSession('active');
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    expect(clearCache).toHaveBeenCalledWith(true);
+    await turn('c', 'b');
+    expect(completion.mock.calls[2][0].memory_session).not.toEqual(firstKey);
+  });
+
+  it('blocks new native consumers while clearing the live chat and forgets the previous key', async () => {
+    await llmEngineService.load('test/model', { forceReload: true,
+      loadParamsOverride: { backendPolicy: 'cpu', gpuLayers: 0 } });
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    const { clearCache } = (llmEngineService as unknown as { context: { clearCache: jest.Mock } }).context;
+    const messages = [{ role: 'user' as const, content: 'User message' }];
+    completion.mockResolvedValueOnce({ text: 'Result', stopped_eos: true });
+    await llmEngineService.chatCompletion({ messages, promptTurn: { threadId: 'thread', assistantId: 'a' } });
+    let resolve!: () => void;
+    clearCache.mockReturnValueOnce(new Promise<void>(done => { resolve = done; }));
+    const pending = llmEngineService.clearLiveChatSession();
+    try {
+      await waitForMockCall(clearCache);
+      expect(clearCache).toHaveBeenCalledWith(true);
+      await expect(llmEngineService.chatCompletion({ messages })).rejects.toMatchObject({ code: 'engine_busy' });
+    } finally {
+      resolve();
+      await pending;
+    }
+    await llmEngineService.clearLiveChatSession();
+    expect(clearCache).toHaveBeenCalledTimes(1);
+    await llmEngineService.chatCompletion({ messages,
+      promptTurn: { threadId: 'thread', assistantId: 'b', previousAssistantId: 'a' } });
+    expect(completion.mock.calls[1][0].memory_session).not.toBe(completion.mock.calls[0][0].memory_session);
+  });
+
+  it('evaluates prefill with n_predict=0 without inventing an assistant response', async () => {
+    await llmEngineService.load('test/model');
+    const prefillContext = (llmEngineService as unknown as { context: import('llama.rn').LlamaContext }).context;
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    completion.mockResolvedValueOnce({ text: '', tokens_predicted: 0, tokens_evaluated: 3 });
+    await expect(llmEngineService.prefillPrompt({ messages: [{ role: 'user', content: 'A' }] }))
+      .resolves.toMatchObject({ text: '', tokens_predicted: 0 });
+    expect(completion.mock.calls[0][0].n_predict).toBe(0);
+    expect(prefillContext.parallel.enable).not.toHaveBeenCalled();
+    expect(prefillContext.parallel.completion).not.toHaveBeenCalled();
+    expect(llmEngineService.hasActiveCompletion()).toBe(false);
+    expect(llmEngineService.getState().diagnostics?.generation).toMatchObject({ prefill: true, nProbs: 0 });
+  });
+
+  it.each([0, 10])('rejects unbounded or invalid native token budgets before formatting with nProbs=%s', async nProbs => {
+    await llmEngineService.load('test/model');
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    for (const nPredict of [-2, -1, 0.5, NaN, Infinity, -Infinity, 16_385, Number.MAX_SAFE_INTEGER]) {
+      await expect(llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }],
+        params: { n_predict: nPredict }, generation: { nProbs } })).rejects.toMatchObject({ code: 'action_failed' });
+    }
+    expect(getFormattedChatMock()).not.toHaveBeenCalled();
+    expect(completion).not.toHaveBeenCalled();
+    expect(llmEngineService.hasActiveCompletion()).toBe(false);
+  });
+
+  it('preserves bounded visible-plus-reasoning and default prediction budgets', async () => {
+    await llmEngineService.load('test/model');
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }],
+      params: { n_predict: 16_384, enable_thinking: true }, generation: { nProbs: 10, thinkingBudgetTokens: 8192 } });
+    expect(completion.mock.calls[0][0]).toMatchObject({ n_predict: 16_384, n_probs: 10, thinking_budget_tokens: 8192 });
+    await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'B' }] });
+    expect(completion.mock.calls[1][0].n_predict).toBe(512);
+  });
+
+  it('bounds probabilities once at finalization and exposes their count without correctness claims', async () => {
+    await llmEngineService.load('test/model');
+    const { parallel } = (llmEngineService as unknown as { context: import('llama.rn').LlamaContext }).context;
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    const probabilities = Array.from({ length: 100 }, () => ({ content: 'token', probs: Array.from({ length: 5 }, (_, index) => ({ tok_id: index, tok_str: 'alternative', prob: 0.2 })) }));
+    completion.mockResolvedValueOnce({ text: 'reply', completion_probabilities: probabilities });
+    const result = await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'A' }], generation: { nProbs: 2 } });
+    expect(parallel.enable).not.toHaveBeenCalled();
+    expect(parallel.completion).not.toHaveBeenCalled();
+    expect(result.completion_probabilities).toHaveLength(64);
+    expect(result.completion_probabilities?.[0].probs).toHaveLength(2);
+    expect(result.probabilitiesSummary).toEqual({ requested: 2, retainedTokens: 64, totalTokens: 100, truncated: true });
+    expect(probabilities).toHaveLength(100);
+    expect(probabilities[0].probs).toHaveLength(5);
+    expect(llmEngineService.getState().diagnostics?.generation).toMatchObject({
+      outputMode: 'text', templateSource: 'model', nProbs: 2, prefill: false,
+      probabilities: { retainedTokens: 64, truncated: true },
+      timings: { tokensPredicted: 0, tokensEvaluated: 0 },
+    });
+    const diagnostics = JSON.stringify(llmEngineService.getState().diagnostics?.generation);
+    expect(diagnostics).not.toContain('reply');
+    expect(diagnostics).not.toContain('alternative');
+
+    // The queued JSI result includes an empty array even when probabilities are off.
+    completion.mockResolvedValueOnce({ text: 'B', completion_probabilities: [] });
+    const next = await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'B' }], generation: { nProbs: 0 } });
+    expect(parallel.completion).toHaveBeenCalledTimes(1);
+    expect(completion.mock.calls[1][0].n_probs).toBe(0);
+    expect(next.completion_probabilities).toEqual([]);
+    expect(next.probabilitiesSummary).toBeUndefined();
+    expect(llmEngineService.getState().diagnostics?.generation?.probabilities).toBeUndefined();
+
+    completion.mockResolvedValueOnce({ text: 'C', completion_probabilities: probabilities });
+    const ordinary = await llmEngineService.chatCompletion({ messages: [{ role: 'user', content: 'C' }] });
+    expect(ordinary.completion_probabilities).toEqual([]);
+    expect(ordinary.probabilitiesSummary).toBeUndefined();
+  });
+
+  it('formats structured messages once and forwards the resulting prompt to llama.rn completion', async () => {
+    await llmEngineService.load('test/model', { forceReload: true });
 
     expect(llmEngineService.getState().status).toBe(EngineStatus.READY);
     expect(updateSettings).toHaveBeenCalledWith({ activeModelId: 'test/model' });
@@ -475,16 +913,17 @@ describe('LLMEngineService', () => {
     expect(llamaRn.initLlama).toHaveBeenCalled();
     expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        messages: [
-          { role: 'system', content: 'Be concise.' },
-          { role: 'user', content: 'Hello' },
-        ],
+        prompt: expect.any(String),
         temperature: 0.4,
         top_p: 0.8,
         n_predict: 128,
       }),
       expect.any(Function),
     );
+    expect(getFormattedChatMock().mock.calls.at(-1)?.[0]).toEqual([
+          { role: 'system', content: 'Be concise.' },
+          { role: 'user', content: 'Hello' },
+        ]);
   });
 
   it('enters restart-required when initLlama stops reporting progress and never settles', async () => {
@@ -635,6 +1074,62 @@ describe('LLMEngineService', () => {
     expect(service.orphanedContextReleasePromise).toBeNull();
   });
 
+  it('invalidates the serial prompt cache only on return from a queued decode', async () => {
+    await llmEngineService.load('test/model', { forceReload: true });
+    const { context } = llmEngineService as unknown as { context: import('llama.rn').LlamaContext };
+    const clear = jest.fn().mockResolvedValue(undefined);
+    context.clearCache = clear;
+    const messages = [{ role: 'user' as const, content: 'Repeat the shared prefix.' }];
+    const probe = () => llmEngineService.chatCompletion({ messages, generation: { nProbs: 2 } });
+    await llmEngineService.prefillPrompt({ messages });
+    await llmEngineService.chatCompletion({ messages });
+    expect(clear).not.toHaveBeenCalled();
+    await probe();
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    expect(clear).toHaveBeenCalledWith(true);
+    expect(clear.mock.invocationCallOrder[0]).toBeLessThan(completion.mock.invocationCallOrder[2]);
+    await probe();
+    expect(clear).toHaveBeenCalledTimes(1);
+    await llmEngineService.chatCompletion({ messages });
+    await llmEngineService.prefillPrompt({ messages });
+    expect(clear).toHaveBeenCalledTimes(2);
+    expect(context.parallel.completion).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not decode or forget a pending cache reset if switching from the queue fails', async () => {
+    await llmEngineService.load('test/model', { forceReload: true });
+    const { context } = llmEngineService as unknown as { context: import('llama.rn').LlamaContext };
+    const clear = jest.fn().mockRejectedValueOnce(new Error('cache reset failed')).mockResolvedValue(undefined);
+    context.clearCache = clear;
+    const messages = [{ role: 'user' as const, content: 'Repeat the shared prefix.' }];
+    await llmEngineService.chatCompletion({ messages });
+    await expect(llmEngineService.prefillPrompt({ messages })).rejects.toThrow('cache reset failed');
+    expect(context.completion).toHaveBeenCalledTimes(1);
+    await llmEngineService.prefillPrompt({ messages });
+    expect(clear).toHaveBeenCalledTimes(2);
+    expect(context.completion).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors Stop while resetting the cache before a serial completion', async () => {
+    await llmEngineService.load('test/model', { forceReload: true });
+    const { context } = llmEngineService as unknown as { context: import('llama.rn').LlamaContext };
+    const messages = [{ role: 'user' as const, content: 'A' }];
+    await llmEngineService.chatCompletion({ messages });
+    let started!: () => void;
+    let finish!: () => void;
+    const resetStarted = new Promise<void>(resolve => { started = resolve; });
+    const resetPending = new Promise<void>(resolve => { finish = resolve; });
+    context.clearCache = jest.fn(() => { started(); return resetPending; });
+    const attempt = llmEngineService.chatCompletion({ messages, generation: { nProbs: 2 } }).catch(error => error);
+    await resetStarted;
+    const stop = llmEngineService.stopCompletion();
+    finish();
+    await stop;
+    await expect(attempt).resolves.toMatchObject({ code: 'engine_not_ready' });
+    expect(context.completion).toHaveBeenCalledTimes(1);
+    expect(llmEngineService.hasActiveCompletion()).toBe(false);
+  });
+
   it('keeps prompt state available across two normal turns without an unconditional cache clear', async () => {
     await llmEngineService.load('test/model');
     const clearCache = jest.fn().mockResolvedValue(undefined);
@@ -685,13 +1180,14 @@ describe('LLMEngineService', () => {
       (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock,
     ).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        messages: [
-          { role: 'system', content: 'Use the shared system prefix.' },
-          { role: 'user', content: 'Regenerate this turn.' },
-        ],
+        prompt: expect.any(String),
       }),
       expect.any(Function),
     );
+    expect(getFormattedChatMock().mock.calls.at(-1)?.[0]).toEqual([
+          { role: 'system', content: 'Use the shared system prefix.' },
+          { role: 'user', content: 'Regenerate this turn.' },
+        ]);
   });
 
   it('sends only the selected chat payload after switching conversations', async () => {
@@ -711,8 +1207,9 @@ describe('LLMEngineService', () => {
 
     const secondRequest = completionMock.mock.calls[1]?.[0];
     expect(secondRequest).toEqual(expect.objectContaining({
-      messages: [{ role: 'user', content: 'Independent question from chat B' }],
+      prompt: 'Formatted prompt',
     }));
+    expect(getFormattedChatMock().mock.calls[1]?.[0]).toEqual([{ role: 'user', content: 'Independent question from chat B' }]);
     expect(JSON.stringify(secondRequest)).not.toContain('Synthetic fact from chat A');
   });
 
@@ -1033,16 +1530,17 @@ describe('LLMEngineService', () => {
     expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock).toHaveBeenCalledWith(
       expect.objectContaining({
         media_paths: ['test-dir/chat-attachments/image.jpg'],
-        messages: [{
+        prompt: expect.any(String),
+      }),
+      expect.any(Function),
+    );
+    expect(getFormattedChatMock().mock.calls.at(-1)?.[0]).toEqual([{
           role: 'user',
           content: [
             { type: 'text', text: 'Describe this' },
             { type: 'image_url', image_url: { url: 'test-dir/chat-attachments/image.jpg' } },
           ],
-        }],
-      }),
-      expect.any(Function),
-    );
+        }]);
     expect(llmEngineService.getState().diagnostics?.multimodal).toEqual(expect.objectContaining({
       visionCapability: 'vision_capable',
       projectorPresence: 'downloaded',
@@ -1219,16 +1717,17 @@ describe('LLMEngineService', () => {
     expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock).toHaveBeenCalledWith(
       expect.objectContaining({
         media_paths: ['test-dir/chat-attachments/image.jpg'],
-        messages: [{
+        prompt: expect.any(String),
+      }),
+      expect.any(Function),
+    );
+    expect(getFormattedChatMock().mock.calls.at(-1)?.[0]).toEqual([{
           role: 'user',
           content: [
             { type: 'text', text: 'Describe this' },
             { type: 'image_url', image_url: { url: 'test-dir/chat-attachments/image.jpg' } },
           ],
-        }],
-      }),
-      expect.any(Function),
-    );
+        }]);
   });
 
   it('rejects explicit media paths outside app-owned chat attachment storage', async () => {
@@ -1361,7 +1860,11 @@ describe('LLMEngineService', () => {
     expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock).toHaveBeenCalledWith(
       expect.objectContaining({
         media_paths: ['test-dir/chat-attachments/first.jpg', 'test-dir/chat-attachments/latest-existing.jpg', 'test-dir/chat-attachments/top.jpg'],
-        messages: expect.arrayContaining([
+        prompt: expect.any(String),
+      }),
+      expect.any(Function),
+    );
+    expect(getFormattedChatMock().mock.calls.at(-1)?.[0]).toEqual(expect.arrayContaining([
           expect.objectContaining({
             role: 'user',
             content: [
@@ -1377,10 +1880,7 @@ describe('LLMEngineService', () => {
               { type: 'image_url', image_url: { url: 'test-dir/chat-attachments/top.jpg' } },
             ],
           }),
-        ]),
-      }),
-      expect.any(Function),
-    );
+        ]));
   });
 
   it('forwards retained historical image media paths for a latest text-only follow-up', async () => {
@@ -1424,7 +1924,11 @@ describe('LLMEngineService', () => {
     expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock).toHaveBeenCalledWith(
       expect.objectContaining({
         media_paths: ['test-dir/chat-attachments/first.jpg'],
-        messages: [
+        prompt: expect.any(String),
+      }),
+      expect.any(Function),
+    );
+    expect(getFormattedChatMock().mock.calls.at(-1)?.[0]).toEqual([
           { role: 'system', content: 'Be concise.' },
           {
             role: 'user',
@@ -1435,10 +1939,7 @@ describe('LLMEngineService', () => {
           },
           { role: 'assistant', content: 'Earlier answer' },
           { role: 'user', content: 'Continue with text only' },
-        ],
-      }),
-      expect.any(Function),
-    );
+        ]);
     const completionParams = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock.mock.calls.at(-1)?.[0];
     expect(completionParams.media_paths).toEqual(['test-dir/chat-attachments/first.jpg']);
   });
@@ -1492,6 +1993,10 @@ describe('LLMEngineService', () => {
     await llmEngineService.load('test/model');
 
     expect(llmEngineService.getState().status).toBe(EngineStatus.READY);
+    // With no RSS samples the planned projector must not count as loaded.
+    expect(llmEngineService.getActiveModelUsage('test/model')).toEqual({
+      ramIncreaseBytes: null, ramIncreasePhase: null, estimatedRamBytes: null, fileBytes: 1024,
+    });
     expect(registry.updateModel).toHaveBeenCalledWith(expect.objectContaining({
       multimodalReadiness: expect.objectContaining({
         status: 'failed',
@@ -1500,6 +2005,72 @@ describe('LLMEngineService', () => {
         requestedSupport: ['vision'],
       }),
     }));
+  });
+
+  it.each([true, false])('counts active weights and projector once in displayed RAM, without reserve (mmap=%s)', async (useMmap) => {
+    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedVisionModel());
+    await llmEngineService.load('test/model', { loadParamsOverride: { useMmap } });
+    const service = llmEngineService as unknown as {
+      activeCalibrationSession: { predictedFit: import('../../src/memory/types').MemoryFitResult };
+    };
+    const { breakdown, requiredBytes } = service.activeCalibrationSession.predictedFit;
+    const { weightsBytes, kvCacheBytes, promptStateCacheBytes, computeBytes, multimodalBytes, overheadBytes } = breakdown;
+    expect(weightsBytes).toBeGreaterThan(0);
+    expect(multimodalBytes).toBeGreaterThan(0);
+    expect(breakdown.safetyMarginBytes).toBeGreaterThan(0);
+    const estimate = weightsBytes + kvCacheBytes + promptStateCacheBytes + computeBytes + multimodalBytes + overheadBytes;
+    expect(requiredBytes).toBe(estimate + breakdown.safetyMarginBytes - (useMmap ? weightsBytes : 0));
+    const usage = llmEngineService.getActiveModelUsage('test/model');
+    expect(usage?.ramIncreaseBytes).toBeNull();
+    expect(usage?.estimatedRamBytes).toBe(estimate);
+  });
+
+  it('keeps the same displayed profile after an auxiliary restore with a different memory calibration', async () => {
+    const size = 144_811_552;
+    (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size });
+    (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValue({
+      'general.architecture': 'llama',
+      'general.type': 'model',
+      'llama.block_count': 30,
+      'llama.context_length': 8192,
+      'llama.embedding_length': 576,
+      'llama.attention.head_count': 9,
+      'llama.attention.head_count_kv': 3,
+    });
+    const lookup = jest.spyOn(registry, 'getCalibrationRecord').mockImplementation(key => ({
+      ...createEmptyCalibrationRecord(key),
+      weightsCorrectionFactor: 1.1, computeCorrectionFactor: 1.35, overheadCorrectionFactor: 1.5,
+    }));
+    const service = llmEngineService as unknown as {
+      activeCalibrationSession: { predictedFit: import('../../src/memory/types').MemoryFitResult };
+    };
+    const usage = () => llmEngineService.getActiveModelUsage('test/model');
+    try {
+      await llmEngineService.load('test/model', {
+        loadParamsOverride: { contextSize: 4096, backendPolicy: 'cpu', gpuLayers: 0, kvCacheType: 'q8_0' },
+      });
+      const profile = llmEngineService.getEffectiveLoadParameters();
+      const before = usage();
+      const initialFit = service.activeCalibrationSession.predictedFit;
+      expect(initialFit.breakdown.weightsBytes).toBe(Math.round(size * 1.1));
+      expect(before?.estimatedRamBytes).toBe(233_429_889);
+      await llmEngineService.runWithAuxiliaryContext({
+        modelId: 'test/auxiliary', isCurrent: () => true,
+        initParams: { model: '/mock/auxiliary.gguf', embedding: true, n_ctx: 512, n_gpu_layers: 0 },
+      }, async () => {
+        expect(usage()).toBeNull();
+        lookup.mockReturnValue(undefined);
+      });
+      expect(llmEngineService.getEffectiveLoadParameters()).toEqual(profile);
+      const restoredFit = service.activeCalibrationSession.predictedFit;
+      expect(restoredFit.breakdown.weightsBytes).toBe(size);
+      expect(restoredFit.requiredBytes).not.toBe(initialFit.requiredBytes);
+      expect(usage()?.estimatedRamBytes).toBe(before?.estimatedRamBytes);
+      expect(usage()?.estimatedRamBytes).toBe(estimateResidentBytes(restoredFit.breakdown));
+    } finally {
+      lookup.mockRestore();
+      await llmEngineService.unload();
+    }
   });
 
   it('sanitizes multimodal runtime failure reasons before persistence', async () => {
@@ -4149,6 +4720,7 @@ describe('LLMEngineService', () => {
     getMultimodalSupportMock().mockResolvedValue({ vision: false, audio: true });
 
     await llmEngineService.load('test/model');
+    (getFreshMemorySnapshot as jest.Mock).mockResolvedValue(audioDecodeMemory());
 
     await llmEngineService.chatCompletion({
       messages: [{
@@ -4171,16 +4743,115 @@ describe('LLMEngineService', () => {
 
     expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        messages: [{
+        prompt: expect.any(String),
+      }),
+      expect.any(Function),
+    );
+    expect(getFormattedChatMock().mock.calls.at(-1)?.[0]).toEqual([{
           role: 'user',
           content: [
             { type: 'text', text: 'Transcribe this' },
             { type: 'input_audio', input_audio: { format: 'wav', url: 'file:///document/audio.wav' } },
           ],
-        }],
-      }),
-      expect.any(Function),
-    );
+        }]);
+  });
+
+
+  function audioDecodeMemory() {
+    return { timestampMs: 1, platform: 'android' as const, totalBytes: 8 * 1024 ** 3, availableBytes: 1024 ** 3,
+      freeBytes: 1024 ** 3, usedBytes: 1024 ** 3, appUsedBytes: 128 * 1024 ** 2,
+      lowMemory: false, pressureLevel: 'normal' as const, thresholdBytes: 0 };
+  }
+  const decoderAudioMessages: LlmChatMessage[] = [{ role: 'user', content: 'Transcribe this', contentParts: [
+    { type: 'input_audio', input_audio: { format: 'wav', url: 'file:///document/audio.wav' } },
+  ] }];
+  const decoderReadiness = { modelId: 'test/model', status: 'ready' as const, projectorId: downloadedProjector.id,
+    support: ['audio' as const], requestedSupport: ['audio' as const], checkedAt: 1 };
+
+  it.each(['completion', 'count'] as const)('preserves admitted audio through real engine %s formatting', async operation => {
+    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedAudioModel());
+    getMultimodalSupportMock().mockResolvedValue({ vision: false, audio: true });
+    await llmEngineService.load('test/model');
+    (getFreshMemorySnapshot as jest.Mock).mockResolvedValue(audioDecodeMemory());
+    getFormattedChatMock().mockClear(); getTokenizeMock().mockClear();
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    completion.mockClear();
+    const request = { messages: decoderAudioMessages, multimodalReadiness: decoderReadiness };
+    if (operation === 'completion') await llmEngineService.chatCompletion(request);
+    else await llmEngineService.countPromptTokens(request);
+    expect(getFormattedChatMock().mock.calls.at(-1)?.[0]).toEqual([{ role: 'user', content: [
+      { type: 'text', text: 'Transcribe this' }, decoderAudioMessages[0].contentParts![0],
+    ] }]);
+    if (operation === 'completion') expect(completion).toHaveBeenCalledTimes(1);
+    else { expect(completion).not.toHaveBeenCalled(); expect(getTokenizeMock()).toHaveBeenCalled(); }
+  });
+
+  it.each([
+    ['completion', 'unknown'], ['count', 'unknown'], ['completion', 'insufficient'], ['count', 'insufficient'],
+    ['completion', 'oversized'], ['count', 'oversized'],
+  ] as const)('rejects %s decoder admission (%s) before native formatting without a text-only fallback', async (operation, failure) => {
+    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedAudioModel());
+    getMultimodalSupportMock().mockResolvedValue({ vision: false, audio: true });
+    await llmEngineService.load('test/model');
+    (getFreshMemorySnapshot as jest.Mock).mockResolvedValue(failure === 'unknown' ? null : {
+      ...audioDecodeMemory(), freeBytes: failure === 'insufficient' ? AUDIO_DECODER_FILE_RESERVE_PER_INPUT - 1 : 1024 ** 3,
+    });
+    if (failure === 'oversized') (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size: MAX_CHAT_AUDIO_ATTACHMENT_BYTES + 1 });
+    getFormattedChatMock().mockClear(); getTokenizeMock().mockClear();
+    const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+    completion.mockClear();
+    const request = { messages: decoderAudioMessages, multimodalReadiness: decoderReadiness };
+    await expect(operation === 'completion' ? llmEngineService.chatCompletion(request) : llmEngineService.countPromptTokens(request))
+      .rejects.toMatchObject({ code: failure === 'oversized' ? 'audio_decoder_size_limit' : 'audio_decoder_memory_insufficient' });
+    expect(getFormattedChatMock()).not.toHaveBeenCalled(); expect(getTokenizeMock()).not.toHaveBeenCalled();
+    expect(completion).not.toHaveBeenCalled();
+    expect(decoderAudioMessages[0].contentParts).toHaveLength(1);
+  });
+
+  const mockInspectOmniVideo = jest.fn();
+  it.each([
+    ['completion', 'audio-first'], ['completion', 'video-first'],
+    ['count', 'audio-first'], ['count', 'video-first'],
+  ] as const)('checks the combined decoder budget before direct %s with %s history', async (operation, order) => {
+    (registry.getModel as jest.Mock).mockReturnValue({
+      ...createDownloadedVisionModel(), chatModalities: ['text', 'vision', 'audio'],
+    });
+    getMultimodalSupportMock().mockResolvedValue({ vision: true, audio: true });
+    await llmEngineService.load('test/model');
+    const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    mockInspectOmniVideo.mockResolvedValue(videoClipInfo);
+    jest.doMock('expo-modules-core', () => ({
+      requireOptionalNativeModule: () => ({ prepareVideo: jest.fn(), inspectVideo: mockInspectOmniVideo }),
+    }));
+    try {
+      Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
+      // Each decoder fits independently. Their retained inputs cannot fit together.
+      (getFreshMemorySnapshot as jest.Mock).mockResolvedValue({
+        ...audioDecodeMemory(), processAvailableBytes: AUDIO_DECODER_FILE_RESERVE_PER_INPUT,
+      });
+      const messages: LlmChatMessage[] = [
+        decoderAudioMessages[0], { role: 'assistant', content: 'Reply' },
+        { role: 'user', content: 'Describe the clip', attachments: materializeMediaDraftsForMessage({
+          threadId: 'thread', messageId: 'video', drafts: [copiedVideoDraft()],
+        }) },
+      ];
+      if (order === 'video-first') messages.reverse();
+      const support = ['vision' as const, 'audio' as const];
+      const request = { messages, multimodalReadiness: { ...decoderReadiness, support, requestedSupport: support } };
+      const completion = (llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock;
+      getFormattedChatMock().mockClear();
+      getTokenizeMock().mockClear();
+      completion.mockClear();
+      await expect(operation === 'completion' ? llmEngineService.chatCompletion(request) : llmEngineService.countPromptTokens(request))
+        .rejects.toMatchObject({ code: 'video_decoder_memory_insufficient' });
+      expect(mockInspectOmniVideo).toHaveBeenCalledTimes(1);
+      expect(getFormattedChatMock()).not.toHaveBeenCalled();
+      expect(getTokenizeMock()).not.toHaveBeenCalled();
+      expect(completion).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(Platform, 'OS', originalPlatform);
+      jest.dontMock('expo-modules-core');
+    }
   });
 
   it('rejects requests with more than the supported image attachment limit before native completion', async () => {
@@ -4861,7 +5532,7 @@ describe('LLMEngineService', () => {
     );
     expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        stop: expect.arrayContaining(['</s>', '<|custom_stop|>']),
+        stop: expect.arrayContaining(['</s>', '  <|custom_stop|>  ']),
       }),
       expect.any(Function),
     );
@@ -4879,19 +5550,19 @@ describe('LLMEngineService', () => {
     try {
       await llmEngineService.load('test/model');
 
-      await llmEngineService.chatCompletion({
+      await expect(llmEngineService.chatCompletion({
         messages: [{ role: 'user', content: 'Hello' }],
         params: { n_predict: 32 },
-      });
+      })).rejects.toBe(sensitiveFormatterError);
     } finally {
       (process.env as any).NODE_ENV = previousNodeEnv;
     }
 
     const formatterWarning = consoleWarnSpy.mock.calls.find(
-      (call) => call[0] === '[LLMEngine] Failed to resolve template stop tokens',
+      (call) => call[0] === '[LLMEngine] Failed to prepare chat template',
     );
     expect(formatterWarning).toEqual([
-      '[LLMEngine] Failed to resolve template stop tokens',
+      '[LLMEngine] Failed to prepare chat template',
       {
         errorType: 'Error',
         hasMessage: true,
@@ -5040,7 +5711,7 @@ describe('LLMEngineService', () => {
 
     expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        stop: ['<|jinja_stop|>'],
+        stop: ['  <|jinja_stop|>  '],
       }),
       expect.any(Function),
     );
@@ -5053,7 +5724,7 @@ describe('LLMEngineService', () => {
       templateType: 'jinja',
       templateStopCount: 1,
       fallbackStopCount: 0,
-      resolvedStops: ['<|jinja_stop|>'],
+      stopCount: 1,
     }));
   });
 
@@ -5204,6 +5875,54 @@ describe('LLMEngineService', () => {
     );
   });
 
+  it('persists layer limits without rolling back a newer probe or replacing another GGUF', () => {
+    const original = { id: 'test/model', localPath: 'a.gguf', size: 1024, sha256: 'a'.repeat(64) } as ModelMetadata;
+    const probed = bindThinkingCapability(original, { detectedAt: 3, supportsThinking: true, canDisableThinking: true });
+    const current = { ...original, thinkingCapability: probed, name: 'Newer model data' };
+    (registry.getModel as jest.Mock).mockReturnValue(current);
+    llmEngineService.ensurePersistedCapabilitySnapshot(original);
+    expect(registry.updateModel).toHaveBeenCalledWith(expect.objectContaining({
+      ...current, capabilitySnapshot: expect.anything(),
+    }));
+    const measured = { gguf: { totalBytes: 1024 }, metadataTrust: 'verified_local' as const, size: 1024 };
+    llmEngineService.ensurePersistedCapabilitySnapshot(original, measured);
+    expect(registry.updateModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      ...current, ...measured, capabilitySnapshot: expect.anything(),
+    }));
+    (registry.updateModel as jest.Mock).mockClear();
+    (registry.getModel as jest.Mock).mockReturnValue({ ...current, sha256: 'b'.repeat(64) });
+    llmEngineService.ensurePersistedCapabilitySnapshot(original);
+    expect(registry.updateModel).not.toHaveBeenCalled();
+  });
+
+  it('ignores late probe results if another GGUF replaces the file under the same model ID', async () => {
+    const previousEnv = process.env.NODE_ENV;
+    (process.env as any).NODE_ENV = 'development';
+    const initial = { id: 'test/model', lifecycleStatus: LifecycleStatus.DOWNLOADED, localPath: 'model.gguf', size: 1024 };
+    (registry.getModel as jest.Mock).mockReturnValue(initial);
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    try {
+      getFormattedChatMock().mockImplementation(async (_messages, _tools, options) => {
+        await pending;
+        return options?.enable_thinking
+          ? { prompt: 'Prompt <think>', thinking_start_tag: '<think>', thinking_end_tag: '</think>' }
+          : { prompt: 'Prompt', thinking_forced_open: false };
+      });
+      await llmEngineService.load(initial.id, { forceReload: true });
+      await waitForMockCall(getFormattedChatMock());
+      expect(llmEngineService.hasActiveContextOperation()).toBe(true);
+      (registry.getModel as jest.Mock).mockReturnValue({ ...initial, localPath: 'other.gguf' });
+      finish();
+      await waitForCondition(() => !llmEngineService.hasActiveContextOperation(), 'late probe drain');
+      expect(getFormattedChatMock()).toHaveBeenCalledTimes(2);
+      expect(registry.updateModel).not.toHaveBeenCalledWith(expect.objectContaining({ thinkingCapability: expect.anything() }));
+    } finally {
+      finish();
+      (process.env as any).NODE_ENV = previousEnv;
+    }
+  });
+
   it('persists thinking capability snapshot during load when probe succeeds', async () => {
     const previousEnv = process.env.NODE_ENV;
     (process.env as any).NODE_ENV = 'development';
@@ -5268,6 +5987,8 @@ describe('LLMEngineService', () => {
           canDisableThinking: false,
           thinkingStartTag: '<|channel>thought',
           thinkingEndTag: '<channel|>',
+          fileIdentity: expect.any(String),
+          runtimeVersion: expect.any(String),
         }),
       }));
     } finally {
@@ -6049,17 +6770,18 @@ describe('LLMEngineService', () => {
 
     expect((llamaRn as unknown as { __completionMock: jest.Mock }).__completionMock).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        messages: [
-          { role: 'system', content: 'Frozen system prompt.' },
-          { role: 'user', content: 'Use thread snapshot params.' },
-          { role: 'assistant', content: 'Prior answer.' },
-        ],
+        prompt: expect.any(String),
         temperature: 1.1,
         top_p: 0.55,
         n_predict: 333,
       }),
       expect.any(Function),
     );
+    expect(getFormattedChatMock().mock.calls.at(-1)?.[0]).toEqual([
+          { role: 'system', content: 'Frozen system prompt.' },
+          { role: 'user', content: 'Use thread snapshot params.' },
+          { role: 'assistant', content: 'Prior answer.' },
+        ]);
   });
 
   it('retries strict alternation failures with normalized chat history', async () => {
@@ -6095,7 +6817,13 @@ describe('LLMEngineService', () => {
     expect(completionMock).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        messages: [
+        prompt: expect.any(String),
+        temperature: 0.25,
+        n_predict: 64,
+      }),
+      expect.any(Function),
+    );
+    expect(getFormattedChatMock().mock.calls[1]?.[0]).toEqual([
           {
             role: 'user',
             content: '<<SYS>>\nBe concise.\n\nConversation summary:\nEarlier context.\n<</SYS>>\n\nFirst user question.',
@@ -6108,12 +6836,7 @@ describe('LLMEngineService', () => {
             role: 'user',
             content: 'Latest user question.',
           },
-        ],
-        temperature: 0.25,
-        n_predict: 64,
-      }),
-      expect.any(Function),
-    );
+        ]);
   });
 
   it('retries strict alternation without Llama system wrappers for non-Llama templates', async () => {
@@ -6146,7 +6869,11 @@ describe('LLMEngineService', () => {
     expect(completionMock).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        messages: [
+        prompt: expect.any(String),
+      }),
+      expect.any(Function),
+    );
+    expect(getFormattedChatMock().mock.calls[1]?.[0]).toEqual([
           {
             role: 'user',
             content: 'Be concise. Literal <<SYS>> marker <</SYS>>.\n\nFirst user question.',
@@ -6155,10 +6882,7 @@ describe('LLMEngineService', () => {
             role: 'assistant',
             content: 'First assistant reply.\n\nExtra assistant details.',
           },
-        ],
-      }),
-      expect.any(Function),
-    );
+        ]);
   });
 
   it('preserves document text content parts when retrying strict alternation normalization', async () => {
@@ -6191,7 +6915,11 @@ describe('LLMEngineService', () => {
     expect(completionMock).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        messages: [
+        prompt: expect.any(String),
+      }),
+      expect.any(Function),
+    );
+    expect(getFormattedChatMock().mock.calls[1]?.[0]).toEqual([
           expect.objectContaining({
             role: 'user',
             content: expect.arrayContaining([
@@ -6199,10 +6927,7 @@ describe('LLMEngineService', () => {
               { type: 'text', text: 'Document attachment text\n\nImportant notes' },
             ]),
           }),
-        ],
-      }),
-      expect.any(Function),
-    );
+        ]);
   });
 
   it('falls back to Llama system wrapping for legacy formatted payloads without type metadata', async () => {
@@ -6228,15 +6953,16 @@ describe('LLMEngineService', () => {
     expect(completionMock).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        messages: [
+        prompt: expect.any(String),
+      }),
+      expect.any(Function),
+    );
+    expect(getFormattedChatMock().mock.calls[1]?.[0]).toEqual([
           {
             role: 'user',
             content: '<<SYS>>\nBe concise.\n<</SYS>>\n\nFirst user question.',
           },
-        ],
-      }),
-      expect.any(Function),
-    );
+        ]);
   });
 
   it('loads the model with saved context and gpu preferences', async () => {
@@ -6275,6 +7001,82 @@ describe('LLMEngineService', () => {
     }));
   });
 
+  it('keeps the MTP resident delta when Android PSS has not changed', async () => {
+    await llmEngineService.unload();
+    jest.clearAllMocks();
+    const before = { timestampMs: 100, platform: 'android', totalBytes: 8_000_000_000, availableBytes: 6_000_000_000,
+      freeBytes: 4_000_000_000, usedBytes: 2_000_000_000, appUsedBytes: 450_000_000, appPssBytes: 450_000_000,
+      appResidentBytes: 500_000_000, pressureLevel: 'normal', lowMemory: false, thresholdBytes: 0 };
+    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
+    (getFreshMemorySnapshot as jest.Mock)
+      .mockResolvedValueOnce(before)
+      .mockResolvedValue({ ...before, timestampMs: 900, appResidentBytes: 1_600_000_000 });
+    await llmEngineService.load('test/model', { forceReload: true });
+    expect(llmEngineService.getState().diagnostics?.speculativeDecoding?.memory).toMatchObject({
+      modelInitResidentDeltaBytes: 1_100_000_000,
+      modelInitPssDeltaBytes: 0,
+    });
+    expect(getFreshMemorySnapshot).toHaveBeenCalledWith(0, { afterInFlight: true });
+  });
+
+  it.each([
+    ['implicit defaults', {}, 2048],
+    ['explicit f16', { specDraftCacheTypeK: 'f16' }, 2048],
+    ['reduced context', { specDraftCacheTypeV: 'f16' }, 8192],
+  ] as const)('estimates the same active draft across restores with %s, excluding its reserve', async (_, params, contextSize) => {
+    (registry.getModel as jest.Mock).mockReturnValue({ ...createDownloadedGemmaMtpModel(), maxContextTokens: 2048 });
+    const ggufMetadata = {
+      'general.architecture': 'llama',
+      'general.type': 'model',
+      'llama.block_count': 4,
+      'llama.attention.head_count': 4,
+      'llama.embedding_length': 128,
+    };
+    (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValue(ggufMetadata);
+    await llmEngineService.load('test/model', {
+      forceReload: true,
+      loadParamsOverride: {
+        backendPolicy: 'cpu', contextSize, kvCacheType: 'f16', ...params,
+      },
+    });
+    expect(llamaRn.initLlama).toHaveBeenCalledWith(expect.objectContaining({
+      model_draft: 'test-dir/models/gemma-mtp-draft.gguf',
+      n_ctx: 2048,
+      spec_draft_cache_type_k: 'f16',
+      spec_draft_cache_type_v: 'f16',
+    }), expect.any(Function));
+    // The fixture uses the same file size and attention dimensions for both contexts.
+    const profile = {
+      modelSizeBytes: 1024, metadataTrust: 'verified_local' as const, ggufMetadata,
+      runtimeParams: { contextTokens: 2048, gpuLayers: 0, cacheTypeK: 'f16', cacheTypeV: 'f16' },
+    };
+    const draft = estimateLoadedProfileBytes(profile);
+    const expected = estimateLoadedProfileBytes({ ...profile, multimodalSizeBytes: draft });
+    const usage = () => llmEngineService.getActiveModelUsage('test/model');
+    const before = usage();
+    await llmEngineService.runWithAuxiliaryContext({
+      modelId: 'test/auxiliary', isCurrent: () => true,
+      initParams: { model: '/mock/auxiliary.gguf', embedding: true, n_ctx: 512, n_gpu_layers: 0 },
+    }, async () => { expect(usage()).toBeNull(); });
+    expect(usage()?.estimatedRamBytes).toBe(expected);
+    expect(before?.estimatedRamBytes).toBe(expected);
+  });
+
+  it('keeps the base model available when metadata for a default draft cannot be read', async () => {
+    (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
+    (llamaRn.loadLlamaModelInfo as jest.Mock).mockImplementation(async (path: string) => {
+      if (path.endsWith('gemma-mtp-draft.gguf')) throw new Error('Unreadable draft');
+      return { 'general.architecture': 'llama' };
+    });
+    await llmEngineService.load('test/model', { forceReload: true });
+    expect(llamaRn.initLlama).toHaveBeenCalledTimes(1);
+    expect((llamaRn.initLlama as jest.Mock).mock.calls[0][0]).not.toHaveProperty('model_draft');
+    expect(llmEngineService.getState().diagnostics?.speculativeDecoding).toEqual(expect.objectContaining({
+      active: false, fallbackReason: 'draft_artifact_unavailable',
+    }));
+    expect(llmEngineService.getActiveModelUsage('test/model')?.estimatedRamBytes).toBeGreaterThan(0);
+  });
+
   it('loads a Gemma MTP companion as model_draft and enables text speculative decoding', async () => {
     (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
 
@@ -6308,6 +7110,8 @@ describe('LLMEngineService', () => {
   it.each([
     ['CPU policy', { contextSize: 2048, backendPolicy: 'cpu', gpuLayers: null }, 0],
     ['reduced GPU profile', { contextSize: 2048, backendPolicy: 'gpu', gpuLayers: 4 }, 4],
+    ['draft limit', { contextSize: 2048, backendPolicy: 'gpu', gpuLayers: 4, specDraftNGpuLayers: 2 }, 2],
+    ['CPU draft', { contextSize: 2048, backendPolicy: 'gpu', gpuLayers: 4, specDraftNGpuLayers: 0 }, 0],
   ] as const)('pins Gemma MTP draft layers to the %s target profile', async (_label, loadParams, expectedLayers) => {
     (registry.getModel as jest.Mock).mockReturnValue(createDownloadedGemmaMtpModel());
     (getModelLoadParametersForModel as jest.Mock).mockReturnValueOnce(loadParams);
@@ -6316,13 +7120,14 @@ describe('LLMEngineService', () => {
 
     expect(llamaRn.initLlama).toHaveBeenCalledWith(
       expect.objectContaining({
-        n_gpu_layers: expectedLayers,
+        n_gpu_layers: loadParams.gpuLayers ?? 0,
         spec_draft_n_gpu_layers: expectedLayers,
         spec_draft_cache_type_k: 'f16',
         spec_draft_cache_type_v: 'f16',
       }),
       expect.any(Function),
     );
+    expect(llmEngineService.getEffectiveLoadParameters()?.specDraftNGpuLayers).toBe(expectedLayers);
   });
 
   it('reloads an active base-only context when its Gemma MTP draft becomes installed', async () => {
@@ -8097,6 +8902,12 @@ describe('LLMEngineService', () => {
     expect((calls[0][0]?.n_gpu_layers ?? 0)).toBeGreaterThan(0);
     expect(calls[1][0]?.n_gpu_layers ?? 0).toBe(0);
     expect(llmEngineService.getLoadedGpuLayers()).toBe(0);
+    const finalFit = (llmEngineService as unknown as {
+      activeCalibrationSession: { predictedFit: import('../../src/memory/types').MemoryFitResult };
+    }).activeCalibrationSession.predictedFit;
+    expect(llmEngineService.getActiveModelUsage('test/model')?.estimatedRamBytes).toBe(
+      estimateResidentBytes(finalFit.breakdown),
+    );
     expect(llmEngineService.getState().diagnostics).toEqual(expect.objectContaining({
       backendMode: 'cpu',
       requestedGpuLayers: 12,
@@ -9354,6 +10165,17 @@ describe('LLMEngineService', () => {
     expect(updateSettings).toHaveBeenCalledWith({ activeModelId: 'test/model' });
   });
 
+  it.each([{ 'general.type': 'adapter' }, { 'adapter.type': 'LoRA' }])(
+    'rejects renamed adapters as primary models before native initialization (%#)', async metadata => {
+      (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValueOnce({
+        'general.architecture': 'llama', ...metadata,
+      });
+
+      await expect(llmEngineService.load('test/model', { forceReload: true }))
+        .rejects.toMatchObject({ code: 'model_incompatible' });
+      expect(llamaRn.initLlama).not.toHaveBeenCalled();
+    });
+
   it('rejects mmproj / CLIP projector GGUF files before initializing the engine', async () => {
     (llamaRn.loadLlamaModelInfo as jest.Mock).mockResolvedValueOnce({
       'general.type': 'mmproj',
@@ -9507,8 +10329,60 @@ describe('LLMEngineService', () => {
         }
       });
     expect(lowMemoryCalibrationLookup).toBeDefined();
+    expect(JSON.parse(JSON.parse(lowMemoryCalibrationLookup!).allocationIdentity).noExtraBufts).toBe(true);
 
     getCalibrationRecordSpy.mockRestore();
+  });
+
+  it('does not reuse a forced no-extra-buffer calibration for an otherwise identical ordinary allocation', async () => {
+    const originalPolicy = safeLoadPolicy.resolveSafeLoadPolicyOrThrow;
+    let useLowMemoryBuffers = true;
+    const safeCandidateKeys: string[] = [];
+    const policySpy = jest.spyOn(safeLoadPolicy, 'resolveSafeLoadPolicyOrThrow').mockImplementation(input => {
+      if (useLowMemoryBuffers) {
+        const beforeSafeProfile = lookup.mock.calls.length;
+        input.computeSafeProfile();
+        safeCandidateKeys.push(...lookup.mock.calls.slice(beforeSafeProfile).map(([key]) => key));
+      }
+      return { ...originalPolicy(input), shouldUseLowMemoryContextParams: useLowMemoryBuffers };
+    });
+    const lookup = jest.spyOn(registry, 'getCalibrationRecord');
+    const service = llmEngineService as unknown as { activeCalibrationSession: { calibrationKey: string } | null };
+    (FileSystem.getInfoAsync as jest.Mock).mockResolvedValue({ exists: true, size: 1_000_000_000 });
+    (DeviceInfo.getTotalMemory as jest.Mock).mockResolvedValue(8_000_000_000);
+    (getFreshMemorySnapshot as jest.Mock).mockResolvedValue({
+      timestampMs: Date.now(), platform: 'android', totalBytes: 8_000_000_000,
+      availableBytes: 4_000_000_000, freeBytes: 4_000_000_000, usedBytes: 4_000_000_000,
+      appUsedBytes: 250_000_000, lowMemory: false, pressureLevel: 'normal', thresholdBytes: 0,
+    });
+    try {
+      const requested = { contextSize: 2048, backendPolicy: 'cpu' as const, gpuLayers: 0, noExtraBufts: false };
+      await llmEngineService.load('test/model', { forceReload: true, allowUnsafeMemoryLoad: true, loadParamsOverride: requested });
+      const firstInit = (llamaRn.initLlama as jest.Mock).mock.calls.at(-1)?.[0] as { n_batch: number; n_ubatch: number; no_extra_bufts: boolean };
+      expect(firstInit.no_extra_bufts).toBe(true);
+      expect(safeCandidateKeys.length).toBeGreaterThan(0);
+      expect(safeCandidateKeys.every(key => JSON.parse(JSON.parse(key).allocationIdentity).noExtraBufts === true)).toBe(true);
+      const forcedKey = service.activeCalibrationSession?.calibrationKey;
+      expect(forcedKey).toBeDefined();
+      expect(JSON.parse(JSON.parse(forcedKey!).allocationIdentity).noExtraBufts).toBe(true);
+      // Unload legitimately updates the old record; observe only the next load.
+      await llmEngineService.unload();
+      useLowMemoryBuffers = false;
+      lookup.mockClear();
+      await llmEngineService.load('test/model', { forceReload: true, allowUnsafeMemoryLoad: true,
+        loadParamsOverride: { ...requested, nBatch: firstInit.n_batch, nUbatch: firstInit.n_ubatch } });
+      expect((llamaRn.initLlama as jest.Mock).mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({
+        no_extra_bufts: false, n_batch: firstInit.n_batch, n_ubatch: firstInit.n_ubatch,
+      }));
+      const ordinaryKey = service.activeCalibrationSession?.calibrationKey;
+      expect(ordinaryKey).toBeDefined();
+      expect(ordinaryKey).not.toBe(forcedKey);
+      expect(JSON.parse(JSON.parse(ordinaryKey!).allocationIdentity).noExtraBufts).toBe(false);
+      expect(lookup.mock.calls.some(([key]) => key === forcedKey)).toBe(false);
+    } finally {
+      lookup.mockRestore();
+      policySpy.mockRestore();
+    }
   });
 
   it('separates load-time memory calibration keys for downloaded multimodal projectors', async () => {
@@ -9622,13 +10496,26 @@ describe('LLMEngineService', () => {
     });
     (getFreshMemorySnapshot as jest.Mock)
       .mockResolvedValueOnce(beforeOldLoadSnapshot)
-      .mockResolvedValueOnce(afterOldLoadSnapshot)
+      .mockResolvedValueOnce({ ...afterOldLoadSnapshot, timestampMs: beforeOldLoadSnapshot.timestampMs + 50 })
       .mockResolvedValueOnce(afterOldLoadSnapshot)
       .mockResolvedValueOnce(afterOldLoadSnapshot)
       .mockResolvedValueOnce(afterOldLoadSnapshot);
 
     await expect(llmEngineService.load('test/old-model', { forceReload: true })).resolves.toBeUndefined();
+    const initialUsage = llmEngineService.getActiveModelUsage('test/old-model');
+    expect(initialUsage).toMatchObject({
+      ramIncreaseBytes: 2_000_000_000, ramIncreasePhase: 'load', fileBytes: oldModelSizeBytes,
+    });
+    expect(initialUsage?.estimatedRamBytes).toBeGreaterThan(oldModelSizeBytes);
+    expect(initialUsage?.estimatedRamBytes).not.toBe(initialUsage?.ramIncreaseBytes);
+    expect(llmEngineService.getActiveModelUsage('test/new-model')).toBeNull();
     await expect(llmEngineService.load('test/new-model')).resolves.toBeUndefined();
+    expect(llmEngineService.getActiveModelUsage('test/old-model')).toBeNull();
+    const nextUsage = llmEngineService.getActiveModelUsage('test/new-model');
+    expect(nextUsage?.fileBytes).toBe(newModelSizeBytes);
+    expect(nextUsage?.ramIncreaseBytes).toBeNull();
+    expect(nextUsage?.ramIncreasePhase).toBeNull();
+    expect(nextUsage?.estimatedRamBytes).toBeGreaterThan(newModelSizeBytes);
 
     expect(llamaRn.releaseAllLlama).toHaveBeenCalledTimes(1);
     expect(llamaRn.initLlama).toHaveBeenLastCalledWith(
@@ -9639,6 +10526,7 @@ describe('LLMEngineService', () => {
     );
 
     await llmEngineService.unload();
+    expect(llmEngineService.getActiveModelUsage('test/new-model')).toBeNull();
 
     const newModelCalibrationRecord = saveCalibrationRecordSpy.mock.calls
       .map(([record]) => record)
@@ -9895,6 +10783,11 @@ describe('LLMEngineService', () => {
       }),
     });
     expect(thrown.details.memoryFit.breakdown.kvCacheBytes).toBeGreaterThan(0);
+    expect(llmEngineService.getState()).toMatchObject({
+      status: EngineStatus.IDLE, blockedLoadModelId: 'test/model',
+    });
+    await llmEngineService.unload();
+    expect(llmEngineService.getState().blockedLoadModelId).toBeUndefined();
   });
 
   it('keeps model-load diagnostics free of raw paths and full memory snapshots', async () => {

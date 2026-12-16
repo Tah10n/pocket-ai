@@ -9,7 +9,9 @@ import React, {
 } from 'react';
 import {
   Alert,
+  Keyboard,
   StyleSheet,
+  type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   type View,
@@ -23,11 +25,11 @@ import { ModelVariantPickerSheet } from '@/components/ui/ModelVariantPickerSheet
 import { MODEL_WARMUP_BANNER_RESERVED_HEIGHT, ModelWarmupBanner } from '@/components/ui/ModelWarmupBanner';
 import { ModelParametersSheet } from '@/components/ui/ModelParametersSheet';
 import { ProjectorChoiceSheet } from '@/components/ui/ProjectorChoiceSheet';
-import { ScreenAndroidContentBlurTarget, ScreenBanner, ScreenCard, ScreenStack, useAndroidLiquidGlassSceneRefresh } from '@/components/ui/ScreenShell';
+import { ScreenAndroidContentBlurTarget, ScreenBanner, ScreenCard, ScreenStack, useAndroidLiquidGlassSceneRefresh, useScrollUnderCatalogControls } from '@/components/ui/ScreenShell';
 import { Spinner } from '@/components/ui/spinner';
 import { Text } from '@/components/ui/text';
 import { useErrorReportSheetController, type ErrorReportContext } from '@/hooks/useErrorReportSheetController';
-import { useFloatingScrollInsets } from '@/hooks/useTabBarContentInset';
+import { useTabListInsets } from '@/hooks/useTabBarContentInset';
 import { useLLMEngine } from '@/hooks/useLLMEngine';
 import { useModelParametersSheetController } from '@/hooks/useModelParametersSheetController';
 import { useModelDownload } from '@/hooks/useModelDownload';
@@ -53,6 +55,8 @@ import {
   type ModelVariant,
 } from '@/types/models';
 import { mergeModelWithRuntimeState } from '@/utils/modelRuntimeState';
+import { getChatCatalogModel } from '@/utils/chatCatalog';
+import { getModelDiscovery } from '@/utils/modelDiscovery';
 import {
   getEffectiveActiveVariantProjectorCandidates,
   getEffectiveActiveVariantSelectedProjectorId,
@@ -77,14 +81,17 @@ import { type ModelsCatalogTab } from '@/store/modelsCatalogTabs';
 import { useTranslation } from 'react-i18next';
 import { useModelsCatalogData } from '@/hooks/useModelsCatalogData';
 import { useModelActions } from '@/hooks/useModelActions';
+import { commitProjectorChoice, useProjectorChoice } from '@/hooks/useProjectorChoice';
 import type { AndroidBlurTargetRef } from '@/utils/androidBlur';
 import {
   MODEL_CATALOG_FILTER_TOP_OFFSET,
   MODEL_CATALOG_LIST_TOP_OFFSET,
+  modelCatalogFloatingChrome,
 } from './modelCatalogLayout';
 
 interface ModelsListProps {
   activeTab: ModelsCatalogTab;
+  onOpenFeatureSettings?: (path: '/document-search' | '/speech') => void;
   searchQuery: string;
   searchSessionKey?: number | string;
   androidContentBlurTargetRef?: AndroidBlurTargetRef | null;
@@ -108,6 +115,18 @@ export type ModelsCatalogScrollSnapshot = {
   sessionIdentity: string;
   offset: number;
 };
+
+// A file picker should open on the first tap, but the tap that dismisses search
+// must not also leave the app, start a download or change a model's lifecycle.
+function useCatalogModelAction<Args extends unknown[]>(action: (...args: Args) => void) {
+  return useCallback((...args: Args) => {
+    if (Keyboard.isVisible()) {
+      Keyboard.dismiss();
+      return;
+    }
+    action(...args);
+  }, [action]);
+}
 
 function CatalogFlashList({
   initialScrollOffset,
@@ -235,10 +254,13 @@ const ModelCardWithRuntimeState = React.memo(({
     localModel,
     queuedItem: queuedItem?.id === model.id ? queuedItem : undefined,
   });
-  const displayModel = getModelForCardDisplay(runtimeModel, activeTab, selectedVariantId);
+  const chatModel = getChatCatalogModel(runtimeModel);
+  const displayModel = chatModel && getModelForCardDisplay(chatModel, activeTab, selectedVariantId);
   const handleOpenDetails = React.useCallback((modelId: string) => {
     onOpenDetails(modelId, displayModel);
   }, [displayModel, onOpenDetails]);
+
+  if (!displayModel) return null;
 
   return (
     <ModelCard
@@ -374,6 +396,7 @@ function sortModels(models: ModelMetadata[], sort: ModelSortPreference): ModelMe
 
 export const ModelsList = ({
   activeTab,
+  onOpenFeatureSettings,
   searchQuery,
   searchSessionKey,
   androidContentBlurTargetRef,
@@ -384,7 +407,36 @@ export const ModelsList = ({
   const { t } = useTranslation();
   const requestAndroidLiquidGlassSceneRefresh = useAndroidLiquidGlassSceneRefresh();
   const { startDownload, cancelDownload } = useModelDownload();
-  const { paddingTop: headerInset, paddingBottom: tabBarInset } = useFloatingScrollInsets();
+  const { paddingTop: headerInset, paddingBottom, marginBottom, tabBarInset } = useTabListInsets();
+  const [extraFilterHeight, setExtraFilterHeight] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState<number>();
+  const handleViewportLayout = useCallback((event: LayoutChangeEvent) => {
+    const { height } = event.nativeEvent.layout;
+    if (Number.isFinite(height) && height >= 0) {
+      setViewportHeight(Math.floor(height));
+    }
+  }, []);
+  const handleTriggerRowLayout = useCallback((event: LayoutChangeEvent) => {
+    const { height } = event.nativeEvent.layout;
+    if (!Number.isFinite(height) || height <= 0) {
+      return;
+    }
+    // Both catalog layouts already reserve one row. Only wrapped buttons, never the popover,
+    // should increase the inset above the first model.
+    setExtraFilterHeight(Math.max(0, Math.ceil(height - modelCatalogFloatingChrome.filterHeight)));
+  }, []);
+  // Only let cards pass behind controls that actually sample a backdrop.
+  // Otherwise clip the viewport and keep the same first-card position.
+  const topOffset = headerInset + catalogContentTopOffset + extraFilterHeight;
+  const listTopInset = useScrollUnderCatalogControls()
+    ? topOffset
+    : Math.min(topOffset, modelCatalogFloatingChrome.filterToContentGap / 2);
+  const viewportTop = topOffset - listTopInset;
+  // The measured viewport already excludes solid chrome. Only subtract the
+  // insets still inside the list, including a floating bar with a live backdrop.
+  const availablePanelHeight = viewportHeight === undefined
+    ? undefined
+    : Math.max(0, viewportHeight - listTopInset - paddingBottom);
   const modelsRegistryRevision = useModelRegistryRevision();
   const queueLifecycleSignature = useDownloadStore((state) => state.queue
     .map((model) => `${model.id}:${model.lifecycleStatus}`)
@@ -417,7 +469,10 @@ export const ModelsList = ({
   const warmupContentBlurTargetRef = androidContentBlurTargetRef ?? localContentBlurTargetRef;
   const [selectedVariantIds, setSelectedVariantIds] = useState<Record<string, string>>({});
   const [variantPickerModelId, setVariantPickerModelId] = useState<string | null>(null);
-  const [projectorChoiceModel, setProjectorChoiceModel] = useState<ModelMetadata | null>(null);
+  const {
+    choice: projectorChoice, open: showProjectorChoice, close: closeProjectorChoice, isCurrent: isCurrentProjectorChoice,
+  } = useProjectorChoice(activeTab, searchQuery);
+  const projectorChoiceModel = projectorChoice?.model ?? null;
   const [projectorSelectionOverrides, setProjectorSelectionOverrides] = useState<Record<string, ModelMetadata>>({});
   const catalogFilterVariantProjectionCacheRef = useRef(createCatalogFilterVariantProjectionCache());
 
@@ -451,7 +506,7 @@ export const ModelsList = ({
     syncDiscoveryTokenState,
   });
 
-  const { displayModels, localModelsById } = useMemo(() => {
+  const { displayModels, localModelsById, hiddenResources } = useMemo(() => {
     void modelsRegistryRevision;
 
     const registryModels = typeof registry.getModels === 'function'
@@ -483,8 +538,16 @@ export const ModelsList = ({
       });
     });
 
+    const chatModels: ModelMetadata[] = [];
+    const resources: ModelMetadata[] = [];
+    for (const model of projectedModels) {
+      const chat = getChatCatalogModel(model);
+      if (chat) chatModels.push(chat);
+      else resources.push(model);
+    }
     return {
-      displayModels: projectedModels,
+      displayModels: chatModels,
+      hiddenResources: resources,
       localModelsById,
     };
   }, [activeTab, engineState.activeModelId, models, modelsRegistryRevision, projectorSelectionOverrides, queueLifecycleSignature]);
@@ -525,7 +588,12 @@ export const ModelsList = ({
   }, [displayModels]);
 
   const filteredModels = useMemo(() => {
+    const localQuery = activeTab === 'downloaded' ? searchQuery.trim().toLowerCase() : '';
     const filtered = displayModels.filter((model) => {
+      if (localQuery && !model.name.toLowerCase().includes(localQuery) && !model.id.toLowerCase().includes(localQuery)) {
+        return false;
+      }
+
       const filterModel = getCatalogFilterModelForVariantState(
         model,
         activeTab,
@@ -568,7 +636,7 @@ export const ModelsList = ({
     }
 
     return sortModels(filtered, sort);
-  }, [activeTab, displayModels, filters, selectedVariantIds, serverSort, sort]);
+  }, [activeTab, displayModels, filters, searchQuery, selectedVariantIds, serverSort, sort]);
 
   const handleCatalogScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (activeTab !== 'all' || dataSessionIdentity !== sessionIdentity) {
@@ -617,9 +685,10 @@ export const ModelsList = ({
     });
   }, [handleLoadMore]);
 
+  const hasHiddenResources = hiddenResources.length > 0;
   const handleLoadMorePress = useCallback(() => {
     const shouldBatchFilteredResults = activeTab === 'all'
-      && (filters.fitsInRamOnly || filters.noTokenRequiredOnly);
+      && (hasHiddenResources || filters.fitsInRamOnly || filters.noTokenRequiredOnly);
 
     if (!shouldBatchFilteredResults) {
       handleLoadMore('manual');
@@ -646,6 +715,7 @@ export const ModelsList = ({
     filters.fitsInRamOnly,
     filters.noTokenRequiredOnly,
     handleLoadMore,
+    hasHiddenResources,
     hasMore,
     isFetchingMore,
     loading,
@@ -784,16 +854,12 @@ export const ModelsList = ({
   });
 
   const openProjectorChoice = useCallback((targetModel: ModelMetadata) => {
+    if (!showProjectorChoice(targetModel, {})) return;
     setProjectorSelectionOverrides((current) => ({
       ...current,
       [targetModel.id]: targetModel,
     }));
-    setProjectorChoiceModel(targetModel);
-  }, []);
-
-  const closeProjectorChoice = useCallback(() => {
-    setProjectorChoiceModel(null);
-  }, []);
+  }, [showProjectorChoice]);
 
   const {
     cancelDownload: cancelModelDownload,
@@ -821,10 +887,7 @@ export const ModelsList = ({
   });
 
   const handleSelectProjector = useCallback((projectorId: string) => {
-    if (!projectorChoiceModel) {
-      setProjectorChoiceModel(null);
-      return;
-    }
+    if (!projectorChoiceModel || !isCurrentProjectorChoice()) return;
 
     const selection = projectorArtifactService.selectProjectorForModel(projectorChoiceModel, projectorId);
     if (!selection.model) {
@@ -832,30 +895,36 @@ export const ModelsList = ({
       return;
     }
 
+    closeProjectorChoice();
     const persistedModel = registry.getModel(projectorChoiceModel.id);
-    let nextModel = selection.model;
+    let selectedModel = selection.model;
     if (persistedModel) {
-      const persistedSelection = projectorArtifactService.selectProjector(projectorChoiceModel.id, projectorId);
-      const persistedAfterSelection = registry.getModel(projectorChoiceModel.id);
+      const persistedSelection = projectorArtifactService.selectProjectorForModel(persistedModel, projectorId);
+      const persistedAfterSelection = persistedSelection.model;
       const persistedAfterCandidates = persistedAfterSelection
         ? getEffectiveActiveVariantProjectorCandidates(persistedAfterSelection)
         : [];
       if (
-        persistedSelection.status !== 'failed'
+        persistedSelection.resolution.status !== 'failed'
         && persistedAfterSelection
         && getEffectiveActiveVariantSelectedProjectorId(
           persistedAfterSelection,
           persistedAfterCandidates,
         ) === projectorId
       ) {
-        nextModel = persistedAfterSelection;
+        // A local candidate may still have an unknown size even with the same
+        // canonical ID. Merge its download state into the fresh catalog files.
+        selectedModel = mergeModelWithRuntimeState(selection.model, {
+          activeModelId: engineState.activeModelId,
+          localModel: persistedAfterSelection,
+        });
       } else {
         const selectionCandidates = getEffectiveActiveVariantProjectorCandidates(selection.model);
         const selectionProjectorId = getEffectiveActiveVariantSelectedProjectorId(
           selection.model,
           selectionCandidates,
         );
-        const mergedPersistedModel = applyEffectiveProjectorState({
+        selectedModel = applyEffectiveProjectorState({
           ...selection.model,
           ...persistedModel,
           activeVariantId: selection.model.activeVariantId ?? persistedModel.activeVariantId,
@@ -870,25 +939,23 @@ export const ModelsList = ({
           projectorCandidates: selectionCandidates,
           selectedProjectorId: selectionProjectorId,
         });
-        registry.updateModel(mergedPersistedModel);
-        nextModel = registry.getModel(projectorChoiceModel.id) ?? mergedPersistedModel;
       }
     }
 
+    const nextModel = commitProjectorChoice(projectorChoiceModel, selectedModel, persistedModel);
     setProjectorSelectionOverrides((current) => ({
       ...current,
       [projectorChoiceModel.id]: nextModel,
     }));
-    setProjectorChoiceModel(null);
     handleDownload(nextModel);
-  }, [handleDownload, projectorChoiceModel, t]);
+  }, [closeProjectorChoice, engineState.activeModelId, handleDownload, isCurrentProjectorChoice, projectorChoiceModel, t]);
 
   useEffect(() => {
     if (activeTab !== 'all') {
       return;
     }
 
-    const needsAutoFill = filters.fitsInRamOnly || filters.noTokenRequiredOnly;
+    const needsAutoFill = hasHiddenResources || filters.fitsInRamOnly || filters.noTokenRequiredOnly;
     if (!needsAutoFill || isFilteredLoadMoreBatching) {
       return;
     }
@@ -928,6 +995,7 @@ export const ModelsList = ({
     filters.noTokenRequiredOnly,
     filteredModels.length,
     handleLoadMore,
+    hasHiddenResources,
     hasMore,
     isFilteredLoadMoreBatching,
     isFetchingMore,
@@ -1000,55 +1068,17 @@ export const ModelsList = ({
     && !hasFilters
     && searchQuery.trim().length === 0;
 
-  const emptyState = useMemo(() => (
-    <Box className="flex-1 justify-center py-6">
-      <ScreenCard dashed padding="compact" className="items-center">
-        <Text colorRole="secondary" className="text-center text-base font-semibold  ">
-          {isEmptyDownloadedCatalog
-            ? t('models.emptyDownloadedTitle')
-            : t('models.noResults', 'No models found')}
-        </Text>
-        <Text colorRole="tertiary" className="mt-2 text-center text-sm  ">
-          {hasFilters
-            ? t('models.emptyFiltered')
-            : isEmptyDownloadedCatalog
-              ? t('models.emptyDownloadedHint')
-              : t('models.emptySearchHint')}
-        </Text>
-        {hasFilters ? (
-          <Button size="sm" className="mt-4" onPress={() => clearFilters(activeTab)}>
-            <ButtonText>{t('models.clearFilters')}</ButtonText>
-          </Button>
-        ) : null}
-      </ScreenCard>
-    </Box>
-  ), [activeTab, clearFilters, hasFilters, isEmptyDownloadedCatalog, t]);
+  const hasEmptyWarning = Boolean(warningMessage) && !hasHiddenResources && displayModels.length === 0;
+  const checkingCompatibility = activeTab === 'all'
+    && filteredModels.length === 0
+    && (filters.fitsInRamOnly || filters.sizeRanges.length > 0)
+    && displayModels.some((model) => model.sizeResolutionState === 'resolving');
+  const hasMorePages = activeTab === 'all' && hasMore && Boolean(nextCursor);
+  const isSearchingPages = loading || isRefreshing || isFetchingMore || isFilteredLoadMoreBatching;
 
-  const discoveryBanner = useMemo(() => {
-    if (activeTab !== 'all' || discoveryMode !== 'guided') {
-      return null;
-    }
-
-    return (
-      <ScreenCard padding="compact" tone="accent">
-        <Text colorRole="accent" className="text-sm font-semibold  ">
-          {t('models.guidedDiscoveryTitle')}
-        </Text>
-        <Text colorRole="accent" className="mt-1 text-sm leading-5  ">
-          {hasTokenConfigured
-            ? t('models.guidedDiscoveryWithToken')
-            : t('models.guidedDiscoveryWithoutToken')}
-        </Text>
-        <Button action="secondary" size="sm" className="mt-2 self-start" onPress={showFullCatalog}>
-          <ButtonText>
-            {t('models.showFullCatalog')}
-          </ButtonText>
-        </Button>
-      </ScreenCard>
-    );
-  }, [activeTab, discoveryMode, hasTokenConfigured, showFullCatalog, t]);
-
-  const footer = useMemo(() => (activeTab === 'all' ? (
+  const isGuided = activeTab === 'all' && discoveryMode === 'guided';
+  const paginateInCard = filteredModels.length === 0 && !hasEmptyWarning && !isSearchingPages && !checkingCompatibility;
+  const pagination = useMemo(() => (activeTab === 'all' && (filteredModels.length > 0 || loadMoreError || hasMorePages) ? (
     <Box className="pt-1">
       {loadMoreError ? (
         <ScreenBanner tone="error" className="mb-2.5">
@@ -1056,7 +1086,7 @@ export const ModelsList = ({
         </ScreenBanner>
       ) : null}
 
-      {!shouldAutoLoadMore && hasMore && nextCursor ? (
+      {filteredModels.length > 0 && !shouldAutoLoadMore && hasMorePages ? (
         <Text colorRole="tertiary" className="mb-2 text-xs  ">
           {t(
             'models.paginationLocalSortHint',
@@ -1065,20 +1095,20 @@ export const ModelsList = ({
         </Text>
       ) : null}
 
-      {hasMore && nextCursor ? (
+      {hasMorePages ? (
         <Button
-          action="secondary"
+          action={filteredModels.length ? 'secondary' : 'primary'}
           size="sm"
           testID="models-load-more"
           onPress={handleLoadMorePress}
-          disabled={isFetchingMore || isFilteredLoadMoreBatching}
+          disabled={isSearchingPages || checkingCompatibility}
         >
           <ButtonText>
-            {isFetchingMore || isFilteredLoadMoreBatching
+            {isSearchingPages || checkingCompatibility
               ? t('common.loading')
               : loadMoreError
                 ? t('common.retry', 'Retry')
-                : t('common.more')}
+                : filteredModels.length ? t('common.more') : t('models.findMore')}
           </ButtonText>
         </Button>
       ) : filteredModels.length > 0 ? (
@@ -1087,7 +1117,109 @@ export const ModelsList = ({
         </Text>
       ) : null}
     </Box>
-  ) : null), [activeTab, filteredModels.length, handleLoadMorePress, hasMore, isFetchingMore, isFilteredLoadMoreBatching, loadMoreError, nextCursor, shouldAutoLoadMore, t]);
+  ) : null), [activeTab, checkingCompatibility, filteredModels.length, handleLoadMorePress, hasMorePages,
+    isSearchingPages, loadMoreError, shouldAutoLoadMore, t]);
+  const footer = paginateInCard ? null : pagination;
+  const emptyState = useMemo(() => {
+    if (hasEmptyWarning) {
+      return null;
+    }
+
+    if (checkingCompatibility || isSearchingPages) {
+      return (
+        <Box className="items-center justify-center gap-2 py-6">
+          <Spinner size="small" />
+          <Text colorRole="secondary" accessibilityLiveRegion="polite" className="text-center text-sm">
+            {checkingCompatibility ? t('models.checkingCompatibility') : t('common.loading')}
+          </Text>
+        </Box>
+      );
+    }
+
+    const destinations = new Set<'/document-search' | '/speech'>();
+    if (!filteredModels.length && onOpenFeatureSettings && (displayModels.length === 0
+      || (activeTab === 'downloaded' && searchQuery.trim()))) {
+      const query = searchQuery.trim().toLowerCase();
+      for (const model of hiddenResources) {
+        if (activeTab === 'downloaded' && (!matchesActiveTab(model, activeTab)
+          || (query && !model.name.toLowerCase().includes(query) && !model.id.toLowerCase().includes(query)))) continue;
+        for (const role of getModelDiscovery(model).roles) {
+          destinations.add(role === 'tts' ? '/speech' : '/document-search');
+        }
+      }
+    }
+
+    return (
+      <Box className="flex-1 justify-center py-6">
+        <ScreenCard dashed padding="compact" className="items-center">
+          {destinations.size > 0 ? (
+            <Box className="w-full gap-3">
+              <Text colorRole="secondary" textRole="body" className="text-center">
+                {t('models.chatCatalogHint')}
+              </Text>
+              {[...destinations].map(path => (
+                <Button key={path} action="secondary" testID={`models-settings-${path.slice(1)}`}
+                  onPress={() => onOpenFeatureSettings?.(path)}>
+                  <ButtonText>{t(path === '/speech' ? 'tts.title' : 'chat.retrieval.title')}</ButtonText>
+                </Button>
+              ))}
+            </Box>
+          ) : (
+            <>
+              <Text colorRole="secondary" className="text-center text-base font-semibold">
+                {hasMorePages
+                  ? t('models.noMatchesOnLoadedPages')
+                  : isEmptyDownloadedCatalog
+                    ? t('models.emptyDownloadedTitle')
+                    : t('models.noResults', 'No models found')}
+              </Text>
+              {!hasMorePages ? (
+                <Text colorRole="tertiary" className="mt-2 text-center text-sm">
+                  {hasFilters
+                    ? t('models.emptyFiltered')
+                    : isEmptyDownloadedCatalog
+                      ? t('models.emptyDownloadedHint')
+                      : t('models.emptySearchHint')}
+                </Text>
+              ) : null}
+            </>
+          )}
+          {paginateInCard && pagination ? (
+            <Box className="mt-3 w-full">{pagination}</Box>
+          ) : null}
+          {hasFilters && !isGuided ? (
+            <Button action={hasMorePages ? 'secondary' : 'primary'} size="sm"
+              className="mt-3" onPress={() => clearFilters(activeTab)}>
+              <ButtonText>{t('models.clearFilters')}</ButtonText>
+            </Button>
+          ) : null}
+        </ScreenCard>
+      </Box>
+    );
+  }, [activeTab, checkingCompatibility, clearFilters, displayModels.length, filteredModels.length, hasEmptyWarning,
+    hasFilters, hasMorePages, hiddenResources, isEmptyDownloadedCatalog, isGuided, isSearchingPages,
+    onOpenFeatureSettings, paginateInCard, pagination, searchQuery, t]);
+
+  const discoveryBanner = useMemo(() => {
+    if (!isGuided) {
+      return null;
+    }
+
+    return (
+      <ScreenCard padding="compact">
+        <Box className="flex-row flex-wrap items-center gap-2">
+          <Text colorRole="secondary" className="flex-1 min-w-[132px] text-sm leading-5">
+            {hasTokenConfigured
+              ? t('models.guidedDiscoveryWithToken')
+              : t('models.guidedDiscoveryWithoutToken')}
+          </Text>
+          <Button action="secondary" size="sm" onPress={showFullCatalog} testID="models-clear-guided-filters">
+            <ButtonText>{t('models.showFullCatalog')}</ButtonText>
+          </Button>
+        </Box>
+      </ScreenCard>
+    );
+  }, [isGuided, hasTokenConfigured, showFullCatalog, t]);
 
   const openVariantPicker = useCallback((modelId: string) => {
     const model = filteredModels.find((item) => item.id === modelId);
@@ -1095,8 +1227,16 @@ export const ModelsList = ({
       return;
     }
 
+    Keyboard.dismiss();
     setVariantPickerModelId(modelId);
   }, [filteredModels]);
+
+  const downloadFromCard = useCatalogModelAction(handleDownload);
+  const openPageFromCard = useCatalogModelAction(openModelPage);
+  const loadFromCard = useCatalogModelAction(handleLoad);
+  const unloadFromCard = useCatalogModelAction(handleUnload);
+  const deleteFromCard = useCatalogModelAction(handleDelete);
+  const cancelFromCard = useCatalogModelAction(cancelModelDownload);
 
   const renderModelItem = useCallback<ListRenderItem<ModelMetadata>>(({ item }) => (
     <ModelCardWithRuntimeState
@@ -1104,31 +1244,31 @@ export const ModelsList = ({
       localModel={localModelsById.get(item.id)}
       activeModelId={engineState.activeModelId}
       onOpenDetails={openModelDetails}
-      onDownload={handleDownload}
+      onDownload={downloadFromCard}
       onConfigureToken={openTokenSettings}
-      onOpenModelPage={openModelPage}
+      onOpenModelPage={openPageFromCard}
       selectedVariantId={selectedVariantIds[item.id]}
       activeTab={activeTab}
       onOpenVariantSelector={openVariantPicker}
-      onLoad={handleLoad}
+      onLoad={loadFromCard}
       onOpenSettings={openModelParameters}
-      onUnload={handleUnload}
-      onDelete={handleDelete}
-      onCancel={cancelModelDownload}
+      onUnload={unloadFromCard}
+      onDelete={deleteFromCard}
+      onCancel={cancelFromCard}
       onChat={openChat}
     />
   ), [
-    cancelModelDownload,
+    cancelFromCard,
     engineState.activeModelId,
     activeTab,
-    handleDelete,
-    handleDownload,
-    handleLoad,
-    handleUnload,
+    deleteFromCard,
+    downloadFromCard,
+    loadFromCard,
+    unloadFromCard,
     localModelsById,
     openChat,
     openModelDetails,
-    openModelPage,
+    openPageFromCard,
     openVariantPicker,
     selectedVariantIds,
     openModelParameters,
@@ -1179,12 +1319,12 @@ export const ModelsList = ({
   }, [variantPickerModel, variantPickerModelId]);
   const listBottomInset = screenLayoutMetrics.contentBottomInset
     + (isModelWarmingUp ? MODEL_WARMUP_BANNER_RESERVED_HEIGHT : 0)
-    + tabBarInset;
+    + paddingBottom;
   const listContentContainerStyle = useMemo(() => ({
     flexGrow: 1,
-    paddingTop: headerInset + catalogContentTopOffset,
+    paddingTop: listTopInset,
     paddingBottom: listBottomInset,
-  }), [catalogContentTopOffset, headerInset, listBottomInset]);
+  }), [listTopInset, listBottomInset]);
   const listHeader = (
     discoveryBanner
     || (engineState.status === EngineStatus.ERROR && engineState.lastError)
@@ -1199,7 +1339,7 @@ export const ModelsList = ({
             {t('common.errors.modelLoadFailed')}
           </Text>
           <Text colorRole="danger" selectable className="mt-1 text-sm  ">
-            {engineState.lastError}
+            {engineState.auxiliaryRestoreError ? t('resources.errors.restore_failed') : engineState.lastError}
           </Text>
           <Box className="mt-3 flex-row gap-2">
             <Button action="secondary" size="sm" onPress={handleDismissEngineError} className="flex-1">
@@ -1215,52 +1355,65 @@ export const ModelsList = ({
       {warningMessage ? (
         <ScreenCard padding="compact" tone="warning">
           <Text colorRole="warning" className="text-sm  ">{warningMessage}</Text>
+          {hasEmptyWarning ? (
+            <Button action="secondary" size="sm" className="mt-2 self-start" onPress={handlePullToRefresh}>
+              <ButtonText>{t('common.retry')}</ButtonText>
+            </Button>
+          ) : null}
         </ScreenCard>
       ) : null}
     </ScreenStack>
   ) : null;
 
   const catalogListContent = (
-    <ScreenStack className="flex-1" gap="compact">
-        {isShowingCatalogLoading ? (
-          <Box
-            className="flex-1 items-center justify-center pb-8 pt-6"
-            style={{ paddingTop: headerInset + catalogContentTopOffset }}
-          >
-            <Spinner size="large" />
-            <Text colorRole="tertiary" className="mt-2 ">{t('models.searching', 'Searching Hugging Face...')}</Text>
-          </Box>
-        ) : (
-          <CatalogFlashList
-            key={dataSessionIdentity}
-            initialScrollOffset={restoredCatalogScrollOffset}
-            data={filteredModels}
-            extraData={selectedVariantIds}
-            keyExtractor={(item) => item.id}
-            renderItem={renderModelItem}
-            ItemSeparatorComponent={renderItemSeparator}
-            ListHeaderComponent={listHeader}
-            ListEmptyComponent={renderEmptyState}
-            ListFooterComponent={renderFooter}
-            contentContainerStyle={listContentContainerStyle}
-            progressViewOffset={headerInset + catalogContentTopOffset}
-            refreshing={isRefreshing}
-            onRefresh={handlePullToRefresh}
-            onScrollBeginDrag={handleCatalogScrollBeginDrag}
-            onScroll={handleCatalogScroll}
-            onLoad={requestAndroidLiquidGlassSceneRefresh}
-            scrollEventThrottle={100}
-            onEndReached={() => handleLoadMore('auto')}
-            onEndReachedThreshold={0.6}
-            showsVerticalScrollIndicator={false}
-          />
-        )}
-    </ScreenStack>
+    <Box
+      testID="models-list-viewport"
+      onLayout={handleViewportLayout}
+      className="flex-1 overflow-hidden"
+      style={{ marginTop: viewportTop, marginBottom }}
+    >
+      {isShowingCatalogLoading ? (
+        <Box
+          className="flex-1 items-center justify-center pb-8 pt-6"
+          style={{ paddingTop: listTopInset }}
+        >
+          <Spinner size="large" />
+          <Text colorRole="tertiary" className="mt-2 ">{t('models.searching', 'Searching Hugging Face...')}</Text>
+        </Box>
+      ) : (
+        <CatalogFlashList
+          key={dataSessionIdentity}
+          initialScrollOffset={restoredCatalogScrollOffset}
+          data={filteredModels}
+          extraData={selectedVariantIds}
+          keyExtractor={(item) => item.id}
+          renderItem={renderModelItem}
+          keyboardShouldPersistTaps="handled"
+          ItemSeparatorComponent={renderItemSeparator}
+          ListHeaderComponent={listHeader}
+          ListEmptyComponent={renderEmptyState}
+          ListFooterComponent={renderFooter}
+          contentContainerStyle={listContentContainerStyle}
+          progressViewOffset={listTopInset}
+          refreshing={isRefreshing}
+          onRefresh={handlePullToRefresh}
+          onScrollBeginDrag={handleCatalogScrollBeginDrag}
+          onScroll={handleCatalogScroll}
+          onLoad={requestAndroidLiquidGlassSceneRefresh}
+          scrollEventThrottle={100}
+          onEndReached={() => handleLoadMore('auto')}
+          onEndReachedThreshold={0.6}
+          showsVerticalScrollIndicator={false}
+        />
+      )}
+    </Box>
   );
   const floatingFilterControls = (
     <Box testID="models-floating-filter-row" className="min-h-9">
       <ModelsFilter
         androidContentBlurTargetRef={warmupContentBlurTargetRef}
+        onTriggerRowLayout={handleTriggerRowLayout}
+        availableHeight={availablePanelHeight}
         filters={filters}
         sort={sort}
         onFitsInRamToggle={(enabled) => setFitsInRamOnly(activeTab, enabled)}
@@ -1323,6 +1476,7 @@ export const ModelsList = ({
       <ProjectorChoiceSheet
         visible={projectorChoiceModel !== null}
         model={projectorChoiceModel}
+        downloadRequested={Boolean(projectorChoice?.pendingDownload)}
         androidContentBlurTargetRef={warmupContentBlurTargetRef}
         onSelectProjector={handleSelectProjector}
         onClose={closeProjectorChoice}

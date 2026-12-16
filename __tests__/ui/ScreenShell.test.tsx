@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
 import { StyleSheet, Text, View } from 'react-native';
+import * as keyboard from '../../src/components/ui/ModalKeyboardBoundary';
 import { resolveTheme } from '../../src/design-system/themes/resolver';
 import { createMaterialEnvironment } from '../../src/design-system/materials/environment';
 import {
@@ -8,9 +9,11 @@ import {
   ScreenAndroidContentBlurTarget,
   ScreenBadge,
   ScreenCard,
+  ScreenChip,
   ScreenContent,
   ScreenHeaderShell,
   ScreenIconButton,
+  ScreenIconTile,
   ScreenModalOverlay,
   ScreenRoot,
   ScreenSegmentedControl,
@@ -147,6 +150,13 @@ describe('ScreenShell semantic material contracts', () => {
     mockMaterialSymbols.mockClear();
   });
 
+  it('opts a full-screen form into keyboard avoidance without adding a second boundary to other screens', () => {
+    const screen = render(<ScreenRoot><Text>plain</Text></ScreenRoot>);
+    expect(screen.queryByTestId('screen-keyboard-boundary')).toBeNull();
+    screen.rerender(<ScreenRoot avoidKeyboard><Text>form</Text></ScreenRoot>);
+    expect(screen.getByTestId('screen-keyboard-boundary')).toContainElement(screen.getByText('form'));
+  });
+
   it('keeps the default root plain and applies its resolved canvas color', () => {
     const screen = render(<ScreenRoot testID="root">content</ScreenRoot>);
 
@@ -174,6 +184,26 @@ describe('ScreenShell semantic material contracts', () => {
     expect(screen.getByTestId('screen-decoration-dim')).toBeTruthy();
     expect(screen.getByTestId('screen-material-blur-target')).toBeTruthy();
     expect(screen.getByTestId('screen-material-scene-blur-target').findByProps({ children: 'scene' })).toBeTruthy();
+  });
+
+  it('keeps the scene mounted without capturing while a compatible Android renderer is unconfirmed', () => {
+    const resolvedTheme = resolveTheme('glass', 'light');
+    mockThemeContext = { colors: resolvedTheme.colors, resolvedMode: 'light', resolvedTheme, themeId: 'glass' };
+    mockEnvironment = createMaterialEnvironment('android', {
+      androidSdkVersion: 36,
+      androidLiquidGlassAvailable: true,
+      androidTargetBlurSupported: true,
+      transparencyState: 'unknown',
+    });
+    const scene = () => <ScreenRoot><Text testID="stable-scene">content</Text></ScreenRoot>;
+    const screen = render(scene());
+    const child = screen.getByTestId('stable-scene');
+    for (const state of ['unknown', 'reduced', 'allowed'] as const) {
+      mockEnvironment = { ...mockEnvironment, transparencyState: state };
+      screen.rerender(scene());
+      expect(screen.getByTestId('stable-scene')).toBe(child);
+      expect(screen.getByTestId('screen-material-liquid-glass-scene').props.active).toBe(state === 'allowed');
+    }
   });
 
   it('records the complete Android Liquid Glass scene from the ScreenRoot boundary', () => {
@@ -334,6 +364,27 @@ describe('ScreenShell semantic material contracts', () => {
     });
   });
 
+  it('keeps tone foregrounds and explicit roles when labels and icons have layout classes', () => {
+    const screen = render(
+      <>
+        <ScreenBadge tone="success" textClassName="text-xs" iconName="check" iconClassName="mr-1">
+          Ready
+        </ScreenBadge>
+        <ScreenBadge textColorRole="secondary" textClassName="font-bold">Custom</ScreenBadge>
+        <ScreenChip tone="accent" textClassName="shrink" label="Filter" />
+        <ScreenIconButton iconName="delete" tone="danger" iconClassName="ml-1" accessibilityLabel="Delete" />
+        <ScreenIconTile iconName="info" tone="info" iconClassName="mt-1" />
+      </>,
+    );
+
+    expect(screen.getByText('Ready').props.colorRole).toBe('success');
+    expect(screen.getByText('Custom').props.colorRole).toBe('secondary');
+    expect(screen.getByText('Filter').props.colorRole).toBe('toneAccent');
+    for (const [name, colorRole] of [['check', 'toneIconSuccess'], ['delete', 'danger'], ['info', 'toneIconInfo']]) {
+      expect(mockMaterialSymbols).toHaveBeenCalledWith(expect.objectContaining({ name, colorRole }));
+    }
+  });
+
   it('exposes a labelled badge as one semantic text element', () => {
     const screen = render(
       <ScreenBadge accessibilityLabel="Vision supported" iconName="visibility" testID="vision-badge">
@@ -346,6 +397,23 @@ describe('ScreenShell semantic material contracts', () => {
       accessible: true,
       accessibilityRole: 'text',
     });
+  });
+
+  it('keeps a full-height docked sheet below the status bar without a second bottom inset', () => {
+    mockSafeAreaInsets = { top: 34, right: 0, bottom: 18, left: 0 };
+    const docked = jest.spyOn(keyboard, 'useDockedModalKeyboard').mockReturnValue(true);
+    try {
+      const ui = <ScreenModalOverlay testID="overlay"><ScreenSheet testID="sheet">body</ScreenSheet></ScreenModalOverlay>;
+      const view = render(ui);
+      expect(StyleSheet.flatten(view.getByTestId('overlay').props.style)).toMatchObject({ paddingTop: 34 });
+      expect(StyleSheet.flatten(view.getByTestId('sheet').props.style)).toMatchObject({ maxHeight: '100%' });
+      expect(StyleSheet.flatten(view.getByTestId('sheet').children[0].props.style)).toMatchObject({ paddingBottom: 10 });
+      docked.mockReturnValue(false);
+      view.rerender(<ScreenModalOverlay testID="overlay">closed</ScreenModalOverlay>);
+      expect(StyleSheet.flatten(view.getByTestId('overlay').props.style)?.paddingTop).toBeUndefined();
+    } finally {
+      docked.mockRestore();
+    }
   });
 
   it('maps header, sheet, and modal boundaries to semantic chrome and overlay recipes', () => {
@@ -467,6 +535,35 @@ describe('ScreenShell semantic material contracts', () => {
     expect(screen.getByText('Second').props.colorRole).toBe('onAccent');
     fireEvent.press(screen.getByText('First').parent as any);
     expect(onChange).toHaveBeenCalledWith('first');
+  });
+
+  it('wraps complete segment labels with independent touch targets when requested', () => {
+    const onChange = jest.fn();
+    const screen = render(<ScreenSegmentedControl wrap testID="options" activeKey="a" onChange={onChange}
+      options={[{ key: 'a', label: 'Высокий', testID: 'high' }, { key: 'b', label: 'Средний', testID: 'medium' }]}
+    />);
+    expect(StyleSheet.flatten(screen.getByTestId('options').props.style)).toMatchObject({ flexWrap: 'wrap' });
+    const high = screen.getByTestId('high');
+    const style = StyleSheet.flatten(high.props.style);
+    expect(style.minHeight).toBeGreaterThanOrEqual(44);
+    expect(style.flex).toBeUndefined();
+    expect(style.flexBasis).toBeUndefined();
+    expect(high.props.accessibilityState.selected).toBe(true);
+    expect(screen.getByText('Высокий').props.adjustsFontSizeToFit).toBe(false);
+    expect(screen.getByText('Высокий').props.numberOfLines).toBeUndefined();
+    fireEvent.press(screen.getByTestId('medium'));
+    expect(onChange).toHaveBeenCalledWith('b');
+  });
+
+  it.each([[4, 104], [5, 76]])('balances %i options without shrinking the touch targets', (count, width) => {
+    const screen = render(<ScreenSegmentedControl wrap activeKey="0" onChange={jest.fn()}
+      options={Array.from({ length: count }, (_, i) => ({ key: String(i), label: String(i), testID: `choice-${i}` }))}
+    />);
+    for (let i = 0; i < count; i += 1) {
+      expect(StyleSheet.flatten(screen.getByTestId(`choice-${i}`).props.style)).toMatchObject({
+        minHeight: 44, minWidth: width, flexGrow: 1,
+      });
+    }
   });
 
   it('supports compact embedded segmented controls inside effect chrome', () => {

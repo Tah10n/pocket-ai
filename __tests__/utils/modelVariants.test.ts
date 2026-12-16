@@ -10,6 +10,7 @@ import { dedupeModelVariantsByIdentity } from '../../src/utils/modelVariantIdent
 import { LifecycleStatus, ModelAccessState, type ModelMetadata } from '../../src/types/models';
 import { resolveEffectiveActiveVariantNativeSupport } from '../../src/utils/modelCapabilities';
 import { buildProjectorArtifactId } from '../../src/utils/modelProjectors';
+import { bindThinkingCapability } from '../../src/utils/modelThinkingProbe';
 
 function createModel(overrides: Partial<ModelMetadata> = {}): ModelMetadata {
   return {
@@ -56,6 +57,36 @@ function createModel(overrides: Partial<ModelMetadata> = {}): ModelMetadata {
 }
 
 describe('modelVariants', () => {
+  it('does not carry a native thinking result to another GGUF or a replacement digest', () => {
+    const model = createModel({ sha256: 'a'.repeat(64), localPath: 'model.gguf' });
+    model.thinkingCapability = bindThinkingCapability(model, { detectedAt: 1, supportsThinking: true, canDisableThinking: false });
+    expect(applyModelVariantSelection(model, 'model.Q4_K_M.gguf').thinkingCapability).toEqual(model.thinkingCapability);
+    expect(applyModelVariantSelection(model, 'model.Q8_0.gguf').thinkingCapability).toBeUndefined();
+    const replacement = { ...model, variants: model.variants?.map(v => ({ ...v, sha256: 'd'.repeat(64) })) };
+    expect(applyModelVariantSelection(replacement, 'model.Q4_K_M.gguf').thinkingCapability).toBeUndefined();
+    const fallback = applyModelVariantSelectionIfAvailable(model, {
+      activeVariantId: 'other.Q6_K.gguf', resolvedFileName: 'other.Q6_K.gguf',
+      localPath: 'other.gguf', size: 6_000_000_000, lifecycleStatus: LifecycleStatus.DOWNLOADED,
+    });
+    expect(fallback.resolvedFileName).toBe('other.Q6_K.gguf');
+    expect(fallback.thinkingCapability).toBeUndefined();
+  });
+
+  it('preserves a pinned source on same-file reselect but honors changed revision and file', () => {
+    const source = 'https://huggingface.co/actual/base/resolve/pinned/model.Q4_K_M.gguf';
+    const base = createModel({ id: 'local/alias', downloadUrl: source, hfRevision: undefined });
+    expect(applyModelVariantSelection(base, 'model.Q4_K_M.gguf').downloadUrl).toBe(source);
+    expect(applyModelVariantSelection({ ...base, hfRevision: 'pinned' }, 'model.Q4_K_M.gguf').downloadUrl).toBe(source);
+    expect(applyModelVariantSelection({ ...base, hfRevision: 'new-revision' }, 'model.Q4_K_M.gguf').downloadUrl)
+      .toBe('https://huggingface.co/local/alias/resolve/new-revision/model.Q4_K_M.gguf');
+    expect(applyModelVariantSelection(base, 'model.Q8_0.gguf').downloadUrl)
+      .toBe('https://huggingface.co/local/alias/resolve/main/model.Q8_0.gguf');
+    expect(applyModelVariantSelection({ ...base, downloadUrl: 'https://huggingface.co/actual/base/resolve/pinned/unrelated.gguf' }, 'model.Q4_K_M.gguf').downloadUrl)
+      .toBe('https://huggingface.co/local/alias/resolve/main/model.Q4_K_M.gguf');
+    const fallback = { ...base, variants: undefined };
+    expect(applyModelVariantSelectionIfAvailable(fallback, fallback).downloadUrl).toBe(source);
+  });
+
   it('resolves the active variant from explicit selection or current file', () => {
     const model = createModel({ activeVariantId: undefined });
 

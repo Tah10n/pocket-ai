@@ -20,15 +20,22 @@ const {
   assertDocumentSentinelsStayAbsent,
   buildDocumentFailureFields,
   buildScenarios,
+  createDocumentUiSnapshot,
   describeDocumentScenarioConsoleError,
+  dumpStreamingUiHierarchy,
   enterDocumentQaPickerDirectory,
+  matchesPreparedDocumentTurn,
   parseUiSnapshot,
   parseCliOptions,
   readAndroidProcessRssBytes,
+  resolveDocumentQaDeleteConfirmation,
+  resolveDocumentQaDeleteTarget,
+  resolveDocumentQaErrorConfirmation,
   resolveDocumentQaPickerSearchToken,
   restoreDocumentQaAppForCleanup,
   selectScenarios,
   serializeReportResults,
+  stageDocumentQaFixtures,
   summarizePocketAnydocSessionQaLog,
 } = require('../../scripts/android-scenarios');
 const {
@@ -144,6 +151,85 @@ describe('document Android scenario packs', () => {
     expect(allIds).not.toEqual(expect.arrayContaining(DOCUMENT_BENCHMARK_SCENARIOS));
   });
 
+  it('lets a busy document dump finish and retries a failed automation connection with a fresh stream', () => {
+    const xml = '<hierarchy><node resource-id="complete" /></hierarchy>';
+    const spawnSync = jest.fn()
+      .mockReturnValueOnce({ status: 1, stderr: 'java.lang.IllegalStateException: UiAutomation' })
+      .mockReturnValueOnce({ status: 0, stdout: xml });
+    const sleepSync = jest.fn();
+    expect(dumpStreamingUiHierarchy('adb', 'device-1', { spawnSync, sleepSync })).toBe(xml);
+    expect(spawnSync.mock.calls.map(([, args]) => args)).toEqual([
+      ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'],
+      ['-s', 'device-1', 'exec-out', 'uiautomator', 'dump', '/dev/tty'],
+    ]);
+    expect(spawnSync.mock.calls.map(([, , options]) => options.timeout)).toEqual([15_000, 15_000]);
+    expect(sleepSync).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { status: 0, stdout: '<hierarchy><node resource-id="stale" />' },
+    { status: 0, stdout: 'ERROR: could not get idle state.' },
+    { error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }), stdout: '<hierarchy></hierarchy>' },
+  ])('does not turn an unavailable document snapshot into a negative assertion %#', failure => {
+    const spawnSync = jest.fn(() => failure);
+    expect(() => dumpStreamingUiHierarchy('adb', 'device-1', { spawnSync, sleepSync: jest.fn() }))
+      .toThrow(/Failed to dump Android UI hierarchy/);
+    expect(spawnSync).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['', '<node package="other" bounds="[0,0][100,100]" />',
+    '<node package="com.github.tah10n.pocketai" bounds="[0,0][0,0]" />',
+  ])('rejects a snapshot without a visible application surface %#', node => {
+    expect(() => createDocumentUiSnapshot('adb', 'device-1', {
+      dumpUiHierarchy: () => `<hierarchy>${node}</hierarchy>`,
+    })).toThrow('Document QA could not observe the app.');
+  });
+
+  it('requires a fresh prepared generation, its own attachments and all sentinels in one snapshot', () => {
+    const generation = 'chat-prepared-generation-user1-assistant1';
+    const markers = [
+      generation, 'chat-prepared-attachment-assistant1-document-file1',
+      'chat-prepared-attachment-assistant1-document-file2',
+      'chat-prepared-document-sentinel-orchid-742', 'chat-prepared-document-sentinel-zebra-end-991',
+    ];
+    const read = ids => parseUiSnapshot(`<hierarchy>
+      <node package="com.github.tah10n.pocketai" bounds="[0,0][1080,2400]" />
+      ${ids.map(id => `<node package="com.github.tah10n.pocketai" resource-id="${id}" bounds="[0,0][1,1]" />`).join('')}
+    </hierarchy>`);
+    const expected = {
+      previousGenerationIds: new Set(['chat-prepared-generation-old-older']),
+      attachmentCount: 2, sentinelIds: ['orchid-742', 'zebra-end-991'],
+    };
+    expect(matchesPreparedDocumentTurn(read(markers), expected)).toBe(true);
+    expect(matchesPreparedDocumentTurn(read(markers.slice(0, -1)), expected)).toBe(false);
+    expect(matchesPreparedDocumentTurn(read(markers.filter((_, i) => i !== 3)), expected)).toBe(false);
+    expect(matchesPreparedDocumentTurn(read(markers.map(id => id.replace('assistant1-document-file2', 'other-document-file2'))), expected)).toBe(false);
+    expect(matchesPreparedDocumentTurn(read(markers.map(id => id.replace('file2', 'file1'))), expected)).toBe(false);
+    expect(matchesPreparedDocumentTurn(read([...markers, 'chat-prepared-generation-user2-assistant2']), expected)).toBe(false);
+    expected.previousGenerationIds.add(generation);
+    expect(matchesPreparedDocumentTurn(read(markers), expected)).toBe(false);
+  });
+
+  it.each(['bottom-tab-home', 'chat-message-input', 'chat-qa-document-draft-count-invalid'])(
+    'rejects a missing QA panel during the post-cancel window even with %s visible',
+    async id => {
+      const screen = resource => parseUiSnapshot(`<hierarchy>
+        <node package="com.github.tah10n.pocketai" bounds="[0,0][1080,2400]" />
+        <node package="com.github.tah10n.pocketai" resource-id="${resource}" bounds="[10,10][80,80]" />
+      </hierarchy>`);
+      const createSnapshot = jest.fn().mockReturnValueOnce(screen('chat-qa-document-draft-count-4'))
+        .mockReturnValue(screen(id));
+      const reportFailure = jest.fn();
+      let elapsed = 0;
+      await expect(assertDocumentSentinelsStayAbsent('adb', 'device-1', ['orchid-742'], {
+        createSnapshot, reportFailure, now: () => elapsed,
+        durationMs: 500, delayFn: async ms => { elapsed += ms; },
+      })).rejects.toThrow('Document QA panel is no longer visible.');
+      expect(createSnapshot).toHaveBeenCalledTimes(2);
+      expect(reportFailure).toHaveBeenCalledWith('evidence_surface_unavailable');
+    },
+  );
+
   it('rejects a stale document sentinel that arrives after the old five-second window', async () => {
     let elapsedMs = 0;
     const lateSentinelAtMs = 6_000;
@@ -151,6 +237,7 @@ describe('document Android scenario packs', () => {
     const createSnapshot = jest.fn(() => parseUiSnapshot(`
       <hierarchy>
         <node resource-id="" bounds="[0,0][1080,2400]" />
+        <node package="com.github.tah10n.pocketai" resource-id="chat-qa-document-draft-count-0" bounds="[1,1][2,2]" />
         ${elapsedMs >= lateSentinelAtMs
     ? `<node resource-id="chat-prepared-document-sentinel-${sentinelId}" bounds="[0,0][1,1]" />`
     : ''}
@@ -285,13 +372,182 @@ describe('document Android scenario packs', () => {
     expect(ctx.ensureAppVisible).not.toHaveBeenCalled();
   });
 
+  it('cleans staged files without touching either existing chat when no model is loaded', async () => {
+    const xml = `<hierarchy>
+      <node package="com.github.tah10n.pocketai" bounds="[0,0][1080,2400]" />
+      <node package="com.github.tah10n.pocketai" text="Recent Conversations" bounds="[0,0][800,120]" />
+      <node resource-id="recent-conversation-old" content-desc="Old" bounds="[0,120][600,240]" />
+      <node resource-id="delete-conversation-old" clickable="true" bounds="[600,120][800,240]" />
+      <node resource-id="recent-conversation-other" content-desc="Other" bounds="[0,240][600,360]" />
+      <node resource-id="delete-conversation-other" clickable="true" bounds="[600,240][800,360]" />
+      <node text="NO MODEL LOADED" bounds="[0,360][800,480]" />
+    </hierarchy>`;
+    const spawnSync = jest.fn((_command, args) => {
+      if (args.includes('tap')) throw new Error('Unexpected tap during cleanup');
+      return { status: 0, stdout: args.includes('exec-out') ? xml : '', stderr: '' };
+    });
+    const originalHome = process.env.ANDROID_HOME;
+    const exists = fs.existsSync;
+    const fileCheck = jest.spyOn(fs, 'existsSync').mockImplementation(
+      file => /platform-tools[/\\]adb(?:\.exe)?$/.test(String(file)) || exists(file),
+    );
+    process.env.ANDROID_HOME = path.resolve('mock-android-sdk');
+    try {
+      let scenario;
+      jest.isolateModules(() => {
+        jest.doMock('child_process', () => ({ spawnSync }));
+        scenario = require('../../scripts/android-scenarios').buildScenarios()
+          .find(item => item.id === 'document-docx-send');
+      });
+      const ctx = {
+        serial: 'device-1', ensureAppVisible: jest.fn(), dismissDebuggerBanner: jest.fn(),
+        expectAnyText: jest.fn(), tapAnyText: jest.fn(), expectResourceId: jest.fn(),
+      };
+      await expect(scenario.run(ctx)).rejects.toThrow(/loaded local model/);
+      expect(ctx.ensureAppVisible).toHaveBeenCalledTimes(1);
+      const calls = spawnSync.mock.calls.map(([, args]) => args.slice(2));
+      expect(calls.some(args => args.includes('tap'))).toBe(false);
+      const file = calls.find(([cmd]) => cmd === 'push')[2];
+      expect(calls.slice(-2)).toEqual([
+        ['shell', 'rm', '-f', file], ['shell', 'rmdir', path.posix.dirname(file)],
+      ]);
+    } finally {
+      jest.dontMock('child_process');
+      fileCheck.mockRestore();
+      if (originalHome === undefined) delete process.env.ANDROID_HOME;
+      else process.env.ANDROID_HOME = originalHome;
+    }
+  });
+
+  it('uses an exclusive staging directory and never removes an existing directory', () => {
+    const runCommand = jest.fn(() => { throw new Error('already exists'); });
+    const capture = jest.fn();
+    expect(() => stageDocumentQaFixtures('adb', 'device-1', ['typical-docx'], {
+      runCommand, capture,
+    })).toThrow();
+    expect(runCommand).toHaveBeenCalledTimes(1);
+    expect(runCommand.mock.calls[0][1]).toEqual([
+      '-s', 'device-1', 'shell', 'mkdir', expect.stringMatching(/^\/sdcard\/Download\/PQA-[a-f0-9]{12}$/),
+    ]);
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('removes only the registered fixture paths, even after a partial push', () => {
+    const runCommand = jest.fn((_adb, args) => {
+      if (args[2] === 'push' && args[4].endsWith('.pdf')) throw new Error('short write');
+    });
+    expect(() => stageDocumentQaFixtures('adb', 'device-1', ['typical-docx', 'typical-pdf'], {
+      runCommand, capture: jest.fn(),
+    })).toThrow(/stage/);
+    const commands = runCommand.mock.calls.map(([, args]) => args.slice(2));
+    const folder = commands[0][2];
+    const [first, second] = commands.filter(([cmd]) => cmd === 'push').map(([, , target]) => target);
+    expect(first).toMatch(/^\/sdcard\/Download\/PQA-[a-f0-9]{12}\/pqa-typical-docx-[a-f0-9]{8}\.docx$/);
+    expect(second).toMatch(/\.pdf$/);
+    expect(commands.slice(-3)).toEqual([
+      ['shell', 'rm', '-f', first], ['shell', 'rm', '-f', second], ['shell', 'rmdir', folder],
+    ]);
+  });
+
+  describe('document error alerts', () => {
+    const en = require('../../src/i18n/locales/en.json');
+    const ru = require('../../src/i18n/locales/ru.json');
+    const dialog = (locale, reason, button = 'OK') => {
+      const body = locale.chat.attachments.documentPartialFailure + '&#10;&#10;sample.docx: ' + reason;
+      return '<node bounds="[0,0][1080,2400]" />'
+        + '<node package="com.github.tah10n.pocketai" resource-id="android:id/message" text="' + body
+        + '" bounds="[45,400][625,670]" />'
+        + '<node package="com.github.tah10n.pocketai" resource-id="android:id/button1" text="' + button
+        + '" clickable="true" enabled="true" bounds="[478,700][600,810]" />';
+    };
+
+    it.each([
+      ['corrupt_document', 'chatAttachmentDocumentCorrupt'],
+      ['encrypted_document', 'chatAttachmentDocumentEncrypted'],
+      ['resource_limit', 'chatAttachmentDocumentResourceLimit'],
+    ])('matches the current English and Russian alerts for %s', (code, key) => {
+      for (const locale of [en, ru]) {
+        const snapshot = parseUiSnapshot(dialog(locale, locale.common.errors[key]));
+        expect(resolveDocumentQaErrorConfirmation(snapshot, code)?.text).toBe('OK');
+        expect(resolveDocumentQaErrorConfirmation(snapshot, 'unknown')).toBeNull();
+      }
+    });
+
+    it('rejects stale errors, mixed translations, chat text and unrelated buttons', () => {
+      const reason = ru.common.errors.chatAttachmentDocumentCorrupt;
+      for (const xml of [
+        dialog(ru, ru.common.errors.chatAttachmentCorrupt),
+        dialog(ru, ru.common.errors.chatAttachmentDocumentEncrypted),
+        dialog(en, reason),
+        dialog(ru, reason).replace('android:id/message', 'chat-message'),
+        dialog(ru, reason).replace('com.github.tah10n.pocketai', 'other.package'),
+        dialog(ru, reason).replace('enabled="true"', 'enabled="false"'),
+        dialog(ru, reason).replace('[478,700][600,810]', '[478,2500][600,2610]'),
+        dialog(ru, reason, 'Удалить'),
+      ]) {
+        expect(resolveDocumentQaErrorConfirmation(parseUiSnapshot(xml), 'corrupt_document')).toBeNull();
+      }
+    });
+  });
+
+  describe('cleanup of a document test chat', () => {
+    const marker = 'a1b2c3d4e5f6';
+    const title = 'pqa a1b2c3d4e5f6 document docx send orchid 742';
+    const node = (id, label, text = '') => (
+      '<node package="com.github.tah10n.pocketai" resource-id="' + id + '" content-desc="' + label
+        + '" text="' + text + '" clickable="true" bounds="[0,0][600,120]" />'
+    );
+    const row = (id, name, buttonName = name) => (
+      node('recent-conversation-' + id, name) + node('delete-conversation-' + id, 'Delete ' + buttonName)
+    );
+    const existing = row('previous', 'An existing chat') + row('another', 'PQA 000000000000 test');
+
+    it('does not delete either old chat on a failed precondition or an empty initial list', () => {
+      for (const baseline of [null, []]) {
+        expect(resolveDocumentQaDeleteTarget(parseUiSnapshot(existing), baseline, marker)).toBeNull();
+      }
+      expect(resolveDocumentQaDeleteTarget(parseUiSnapshot(row('test', title)), null, marker)).toBeNull();
+    });
+
+    it('matches only the current run, with a new ID, unique title marker and matching action', () => {
+      const candidate = parseUiSnapshot(existing + row('test', title));
+      const target = resolveDocumentQaDeleteTarget(candidate, ['previous'], marker);
+      expect(target.threadId).toBe('test');
+      expect(target.button.resourceId).toBe('delete-conversation-test');
+      expect(target.title).toBe(title);
+      expect(() => resolveDocumentQaDeleteTarget(candidate, ['test'], marker)).toThrow(/ownership/);
+      expect(() => resolveDocumentQaDeleteTarget(
+        parseUiSnapshot(row('test', title) + row('second', title)), [], marker,
+      )).toThrow(/ownership/);
+      expect(() => resolveDocumentQaDeleteTarget(
+        parseUiSnapshot(row('test', title, 'different')), [], marker,
+      )).toThrow(/ownership/);
+    });
+
+    it.each([
+      ['Delete', 'Delete &quot;' + title + '&quot; from your recent chats?'],
+      ['Удалить', 'Удалить &quot;' + title + '&quot; из недавних чатов?'],
+    ])('confirms %s only in a dialog naming the same synthetic chat', (label, message) => {
+      const confirmation = node('android:id/button1', '', label);
+      const text = node('android:id/message', '', message);
+      expect(resolveDocumentQaDeleteConfirmation(parseUiSnapshot(text + confirmation), title).text).toBe(label);
+      expect(() => resolveDocumentQaDeleteConfirmation(parseUiSnapshot(confirmation), title)).toThrow(/ownership/);
+      expect(() => resolveDocumentQaDeleteConfirmation(
+        parseUiSnapshot(text + confirmation), title + ' other',
+      )).toThrow(/ownership/);
+      expect(() => resolveDocumentQaDeleteConfirmation(
+        parseUiSnapshot(text + node('android:id/button1', '', 'OK')), title,
+      )).toThrow(/ownership/);
+    });
+  });
+
   it('enters the isolated QA directory before searching DocumentsUI', async () => {
     const initialSnapshot = {
       nodes: [{
         bounds: { left: 0, top: 0, right: 100, bottom: 40 },
         contentDesc: '',
         resourceId: 'com.google.android.documentsui:id/breadcrumb_text',
-        text: 'PocketAI-Document-QA',
+        text: 'PQA-a1b2c3d4e5f6',
       }],
       viewportBounds: null,
     };
@@ -300,7 +556,7 @@ describe('document Android scenario packs', () => {
         bounds: { left: 0, top: 0, right: 100, bottom: 40 },
         contentDesc: '',
         resourceId: 'com.google.android.documentsui:id/breadcrumb_text',
-        text: 'PocketAI-Document-QA',
+        text: 'PQA-a1b2c3d4e5f6',
       }],
       viewportBounds: null,
     };
@@ -318,6 +574,7 @@ describe('document Android scenario packs', () => {
     const tapNode = jest.fn();
 
     await enterDocumentQaPickerDirectory('adb', 'device-1', 'pqa-typical-json-0d3cb2d2.json', {
+      directoryName: 'PQA-a1b2c3d4e5f6',
       createSnapshot,
       delayFn: jest.fn(async () => undefined),
       runCommand: jest.fn(),
@@ -331,7 +588,7 @@ describe('document Android scenario packs', () => {
     ]);
     expect(waitForTitleNode.mock.calls.map((call) => call[2])).toEqual([
       ['Download', 'Downloads', 'Загрузки'],
-      ['PocketAI-Document-QA'],
+      ['PQA-a1b2c3d4e5f6'],
     ]);
     expect(tapNode).toHaveBeenCalledTimes(3);
   });

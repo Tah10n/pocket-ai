@@ -1,4 +1,5 @@
 import DeviceInfo from 'react-native-device-info';
+import { getModelFileIdentity, inferModelRoleEvidence, mergeModelRoleEvidence } from '../utils/modelRoles';
 import { LifecycleStatus, ModelAccessState, type ModelMetadata, type ModelVariant } from '../types/models';
 import type {
   ModelChatModality,
@@ -65,7 +66,8 @@ import {
   getHuggingFaceModelUrl,
   HF_BASE_URL,
 } from '../utils/huggingFaceUrls';
-import { applyModelVariantSelectionIfAvailable } from '../utils/modelVariants';
+import { applyDefaultCatalogModelVariantSelection, applyModelVariantSelectionIfAvailable } from '../utils/modelVariants';
+import { hasSplitOrManagedGgufSelection, isSplitOrManagedGgufFileName } from '../utils/ggufSelection';
 import { resolveActiveModelVariant } from '../utils/activeModelVariant';
 import { dedupeModelVariantsByIdentity } from '../utils/modelVariantIdentity';
 import {
@@ -93,7 +95,7 @@ import {
 } from '../utils/multimodalReadiness';
 import { mergeProjectorCandidatesWithRuntimeStateAndIdMap } from '../utils/projectorRuntimeState';
 import { canonicalizeProjectorCandidateAliases } from '../utils/projectorIdentity';
-import { mergeModelArtifacts } from '../utils/modelArtifacts';
+import { isManagedCompanionArtifact, mergeModelArtifacts } from '../utils/modelArtifacts';
 import {
   getConfiguredMtpDraftArtifact,
   resolveEffectiveSpeculativeDecoding,
@@ -152,6 +154,12 @@ const DEFERRED_METADATA_TREE_MAX_PAGES = 1;
 
 export const HUGGING_FACE_TOKEN_SETTINGS_URL = `${HF_BASE_URL}/settings/tokens`;
 export { getHuggingFaceModelUrl };
+
+function hasNewLocalFile(before: ModelMetadata | undefined, current: ModelMetadata | undefined): boolean {
+  if (!current?.localPath) return false;
+  return !before || current.localPath !== before.localPath
+    || getModelFileIdentity(current) !== getModelFileIdentity(before);
+}
 
 class StaleCatalogAuthError extends Error {
   constructor() {
@@ -1240,6 +1248,18 @@ export class ModelCatalogService {
     model: ModelMetadata,
     fallbackModel?: ModelMetadata,
   ): ModelMetadata {
+    if (model.variants?.some(variant => isSplitOrManagedGgufFileName(variant.fileName))) {
+      model = normalizePersistedModelMetadata(model);
+    }
+    const rejectedSelection = hasSplitOrManagedGgufSelection(model);
+    if (rejectedSelection && (model.localPath || model.lifecycleStatus !== LifecycleStatus.AVAILABLE)) return model;
+    if (rejectedSelection
+      && !this.isSupportedResolvedCatalogFileName(model.resolvedFileName)
+      && !this.isSupportedResolvedCatalogFileName(fallbackModel?.resolvedFileName)) {
+      // Preserve registry ownership of installed files. A cached remote choice
+      // can switch only to a real standalone sibling, never a fabricated path.
+      return applyDefaultCatalogModelVariantSelection(model);
+    }
     const resolvedFileName = model.resolvedFileName?.trim();
     const downloadFileName = this.extractResolvedFileNameFromDownloadUrl(model.downloadUrl);
     const fallbackFileName = this.isSupportedResolvedCatalogFileName(fallbackModel?.resolvedFileName)
@@ -1993,6 +2013,7 @@ export class ModelCatalogService {
       this.assertRequestContextIsCurrent(requestContext);
       this.assertCacheOperationIsCurrent(cacheOperationGeneration);
       this.assertRequestSignalIsCurrent(signal);
+      const localAtStart = registry.getModel(modelId);
       const cachedModel = this.getCachedModel(modelId);
       const fallbackModel = cachedModel ?? createFallbackModel(modelId);
       const requiresAuthHint = fallbackModel.isGated
@@ -2051,6 +2072,10 @@ export class ModelCatalogService {
           this.assertRequestContextIsCurrent(requestContext);
           this.assertCacheOperationIsCurrent(cacheOperationGeneration);
           this.assertRequestSignalIsCurrent(signal);
+          const current = registry.getModel(modelId);
+          if (current && hasNewLocalFile(localAtStart, current)) {
+            return this.withResolvedMemoryFit(current, memoryFitContext);
+          }
           return this.finalizeUnresolvedTreeProbeMissModel(detailedModel);
         }
 
@@ -2102,6 +2127,8 @@ export class ModelCatalogService {
         detailedModel = normalizePersistedModelMetadata({
           ...detailedModel,
           description: readmeData.description ?? detailedModel.description,
+          roleEvidence: mergeModelRoleEvidence(detailedModel.roleEvidence,
+            inferModelRoleEvidence(detailedModel, { cardData: readmeData.cardData })),
           maxContextTokens: resolveMergedMaxContextTokens(
             detailedModel.maxContextTokens,
             readmeData.maxContextTokens,
@@ -2149,6 +2176,17 @@ export class ModelCatalogService {
       this.assertRequestContextIsCurrent(requestContext);
       this.assertCacheOperationIsCurrent(cacheOperationGeneration);
       this.assertRequestSignalIsCurrent(signal);
+      // A denied request or a response for a replaced file can only tell us
+      // about repository access. Keep the current file and its companions.
+      const currentLocal = registry.getModel(modelId);
+      if (currentLocal && (!response.ok || hasNewLocalFile(localAtStart, currentLocal))) {
+        detailedModel = {
+          ...currentLocal,
+          accessState: detailedModel.accessState,
+          isPrivate: currentLocal.isPrivate || detailedModel.isPrivate,
+          isGated: currentLocal.isGated || detailedModel.isGated,
+        };
+      }
       if (detailsAuthToken) {
         this.upsertModelSnapshots([detailedModel], 'auth');
         this.reconcileAnonymousModelVisibility([detailedModel]);
@@ -2230,6 +2268,7 @@ export class ModelCatalogService {
       this.assertRequestContextIsCurrent(requestContext);
       this.assertCacheOperationIsCurrent(cacheOperationGeneration);
       this.assertRequestSignalIsCurrent(options.signal);
+      const localAtStart = registry.getModel(model.id);
       const [resolved] = await this.resolveMissingModelMetadata([model], memoryFitContext, requestContext, {
         treeProbeMode: options.includeDetails ? 'full' : 'bounded',
         signal: options.signal,
@@ -2237,6 +2276,11 @@ export class ModelCatalogService {
       this.assertRequestContextIsCurrent(requestContext);
       this.assertCacheOperationIsCurrent(cacheOperationGeneration);
       this.assertRequestSignalIsCurrent(options.signal);
+      // The caller may enqueue a transfer. Never redirect it to a different
+      // file that was installed while the repository tree was being read.
+      if (hasNewLocalFile(localAtStart, registry.getModel(model.id))) {
+        throw new StaleCatalogRequestError();
+      }
       if (!resolved && model.requiresTreeProbe === true) {
         return this.finalizeUnresolvedTreeProbeMissModel(model);
       }
@@ -2340,6 +2384,38 @@ export class ModelCatalogService {
 
   private getRememberedMemoryFitContext(): CatalogMemoryFitContext | null {
     return this.lastMemoryFitContext;
+  }
+
+  // A manual companion change invalidates the old estimates for the whole picker.
+  // Resolve the new selection before a pending download can pass its RAM warning.
+  public reestimateSelection(model: ModelMetadata): ModelMetadata {
+    let context = this.getRememberedMemoryFitContext();
+    if (!context?.totalMemoryBytes) {
+      // A cached card can be actionable before the first catalog request completes.
+      try {
+        const totalMemoryBytes = DeviceInfo.getTotalMemorySync();
+        if (!Number.isFinite(totalMemoryBytes) || totalMemoryBytes <= 0) return model;
+        context = { totalMemoryBytes, systemMemorySnapshot: null };
+      } catch {
+        return model;
+      }
+    }
+
+    if (!model.variants?.length) return this.withResolvedMemoryFit(model, context);
+    const enabledOverride = getModelLoadParametersForModel(model.id).mtpEnabled;
+    const forVariant = (variant: ModelVariant) => ({
+      ...model,
+      activeVariantId: variant.variantId,
+      resolvedFileName: variant.fileName,
+      speculativeDecoding: variant.speculativeDecoding,
+    });
+    const variants = attachMemoryFitToVariants(model.variants, context, {
+      resolveProjectorSizeBytes: variant => this.resolveActiveVariantProjectorMemoryFitSizeBytes(forVariant(variant)),
+      resolveSpeculativeDraftSizeBytes: variant => getSpeculativeDraftMemoryFitSizeBytes(forVariant(variant), {
+        enabledOverride,
+      }),
+    });
+    return this.withResolvedMemoryFit({ ...model, variants }, context);
   }
 
   private resolveVariantProjectorMemoryFitSizeBytes(
@@ -2690,12 +2766,12 @@ export class ModelCatalogService {
           ? this.clearAudioProjectorArtifactsAfterAuthoritativeTreeMiss(model.artifacts)
           : model.artifacts;
         const persistedSpeculativeDrafts = projectorAwareArtifacts?.filter((artifact) => (
-          artifact.kind === 'speculative_draft'
-          && (
+          isManagedCompanionArtifact(artifact)
+          && (artifact.kind !== 'speculative_draft' || (
             discoveredSpeculativeDraft
               ? artifact.id === discoveredSpeculativeDraft.id
               : !treeResponse.isComplete
-          )
+          ))
         ));
         const speculativeDraftArtifacts = mergeModelArtifacts(
           discoveredSpeculativeDraft ? [discoveredSpeculativeDraft] : [],
@@ -2703,7 +2779,7 @@ export class ModelCatalogService {
           { preferDerivedRuntimeState: true },
         );
         const artifacts = [
-          ...(projectorAwareArtifacts?.filter((artifact) => artifact.kind !== 'speculative_draft') ?? []),
+          ...(projectorAwareArtifacts?.filter((artifact) => !isManagedCompanionArtifact(artifact)) ?? []),
           ...speculativeDraftArtifacts,
         ];
         const hasRefreshedVisionSupport = chatModalities.includes('vision');
@@ -4487,6 +4563,8 @@ export class ModelCatalogService {
         || typeof remoteModel.localPath === 'string'
         || typeof remoteModel.downloadedAt === 'number'
         || typeof remoteModel.downloadIntegrity === 'object'
+        || remoteModel.thinkingCapability !== undefined
+        || remoteModel.thinkingProbeBlocked !== undefined
         || remoteModel.downloadProgress > 0
         || typeof remoteModel.resumeData === 'string'
         || typeof remoteModel.downloadErrorAt === 'number'
@@ -4507,6 +4585,23 @@ export class ModelCatalogService {
         : remoteModel;
 
       return this.withResolvedMemoryFit(sanitized, memoryFitContext);
+    }
+
+    // Anonymous snapshots of restricted repositories have no file metadata.
+    // Their placeholder URL must never replace a downloaded file's identity:
+    // doing so detaches its adapters and invalidates native receipts on restart.
+    const redacted = remoteModel.accessState === ModelAccessState.AUTH_REQUIRED
+      && !remoteModel.resolvedFileName && !remoteModel.hfRevision && !remoteModel.activeVariantId
+      && !remoteModel.sha256 && remoteModel.size === null && !remoteModel.variants?.length
+      && remoteModel.downloadUrl === buildHuggingFaceResolveUrl(remoteModel.id, 'model.gguf', undefined);
+    if (redacted && localModel.localPath
+      && (localModel.lifecycleStatus === LifecycleStatus.DOWNLOADED
+        || localModel.lifecycleStatus === LifecycleStatus.ACTIVE)) {
+      return this.withResolvedMemoryFit({
+        ...localModel,
+        accessState: remoteModel.accessState,
+        isGated: remoteModel.isGated || localModel.isGated,
+      }, memoryFitContext);
     }
 
     remoteModel = applyModelVariantSelectionIfAvailable(remoteModel, localModel, {
@@ -4603,7 +4698,7 @@ export class ModelCatalogService {
       .map((projector) => projector.id)
       .filter((projectorId) => !remoteProjectorIds.has(projectorId)));
     const remoteSpeculativeDrafts = remoteModel.artifacts?.filter((artifact) => (
-      artifact.kind === 'speculative_draft'
+      isManagedCompanionArtifact(artifact)
     )) ?? [];
     const remoteSpeculativeDraftIds = new Set(
       remoteSpeculativeDrafts.map((artifact) => artifact.id),
@@ -4611,21 +4706,21 @@ export class ModelCatalogService {
     const localSpeculativeDrafts = shouldResetLocalDownloadState
       ? undefined
       : localModel.artifacts?.filter((artifact) => (
-          artifact.kind === 'speculative_draft'
-          && (remoteSpeculativeDraftIds.size === 0 || remoteSpeculativeDraftIds.has(artifact.id))
+          isManagedCompanionArtifact(artifact)
+          && (artifact.kind !== 'speculative_draft' || remoteSpeculativeDraftIds.size === 0 || remoteSpeculativeDraftIds.has(artifact.id))
         ));
     const speculativeDraftArtifacts = mergeModelArtifacts(
       remoteSpeculativeDrafts,
       localSpeculativeDrafts,
-      { preferDerivedRuntimeState: true },
+      { preservePersistedRuntimeState: true, preservePersistedCompanionSelection: true },
     );
     const mergedCatalogArtifacts = [
-      ...(remoteModel.artifacts?.filter((artifact) => artifact.kind !== 'speculative_draft') ?? []),
+      ...(remoteModel.artifacts?.filter((artifact) => !isManagedCompanionArtifact(artifact)) ?? []),
       ...speculativeDraftArtifacts,
     ];
     const artifactRequirements = [
-      ...(remoteModel.artifacts?.filter((artifact) => artifact.kind !== 'speculative_draft') ?? []),
-      ...(localModel.artifacts?.filter((artifact) => artifact.kind !== 'speculative_draft') ?? []),
+      ...(remoteModel.artifacts?.filter((artifact) => !isManagedCompanionArtifact(artifact)) ?? []),
+      ...(localModel.artifacts?.filter((artifact) => !isManagedCompanionArtifact(artifact)) ?? []),
       ...speculativeDraftArtifacts,
     ];
     const filteredProjectorMetadataPatch = this.filterProjectorMetadataMergeForChatModalities(
@@ -4702,6 +4797,13 @@ export class ModelCatalogService {
     return normalizePersistedModelMetadata({
       ...remoteModel,
       ...localDownloadStatePatch,
+      roleEvidence: mergeModelRoleEvidence(remoteModel.roleEvidence, localModel.roleEvidence),
+      // Native receipts belong to the current registry record, never a catalog
+      // snapshot. The normalizer below retains only the final exact file identity.
+      roleValidation: localModel.roleValidation,
+      thinkingCapability: shouldResetLocalDownloadState ? undefined : localModel.thinkingCapability,
+      thinkingProbeBlocked: shouldResetLocalDownloadState ? undefined : localModel.thinkingProbeBlocked,
+      decisionOnly: remoteModel.decisionOnly?.source === 'gguf' ? remoteModel.decisionOnly : localModel.decisionOnly,
       size: resolvedSize,
       hfRevision: remoteModel.hfRevision ?? localModel.hfRevision,
       resolvedFileName: remoteModel.resolvedFileName ?? localModel.resolvedFileName,
@@ -4731,6 +4833,7 @@ export class ModelCatalogService {
       maxContextTokens,
       hasVerifiedContextWindow,
       parameterSizeLabel: remoteModel.parameterSizeLabel ?? localModel.parameterSizeLabel,
+      pipelineTag: remoteModel.pipelineTag ?? localModel.pipelineTag,
       modelType: remoteModel.modelType ?? localModel.modelType,
       architectures: remoteModel.architectures ?? localModel.architectures,
       baseModels: remoteModel.baseModels ?? localModel.baseModels,

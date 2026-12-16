@@ -1,5 +1,5 @@
 import { AccessibilityInfo } from 'react-native';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as Device from 'expo-device';
 import DeviceInfo from 'react-native-device-info';
 import { resolveConservativeAvailableMemoryBudget } from '../memory/budget';
@@ -12,15 +12,15 @@ import { motionTokens } from '../utils/themeTokens';
 export interface DeviceMetrics {
   storage: {
     totalBytes: number;
-    usedBytes: number;
-    freeBytes: number;
+    usedBytes: number | null;
+    freeBytes: number | null;
     downloadedModelsBytes: number;
     totalGB: number;
-    usedGB: number;
-    freeGB: number;
+    usedGB: number | null;
+    freeGB: number | null;
     downloadedModelsGB: number;
     downloadedModelsCount: number;
-    usedPercentage: number;
+    usedPercentage: number | null;
   };
   ram: {
     totalBytes: number;
@@ -41,6 +41,7 @@ export interface DeviceMetrics {
 interface UseDeviceMetricsOptions {
   enabled?: boolean;
   refreshIntervalMs?: number;
+  loadedModelId?: string;
 }
 
 export interface MotionPreferences {
@@ -81,29 +82,33 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
   const {
     enabled = true,
     refreshIntervalMs = 15000,
+    loadedModelId,
   } = options;
   const [metrics, setMetrics] = useState<DeviceMetrics | null>(null);
-  const isMountedRef = useRef(true);
-  const isLoadingRef = useRef(false);
+  const activeRequest = useRef<'disabled' | symbol | null>('disabled');
 
   const loadMetrics = useCallback(async () => {
-    if (isLoadingRef.current) {
+    if (activeRequest.current !== null) {
       return;
     }
 
-    isLoadingRef.current = true;
+    const request = Symbol();
+    activeRequest.current = request;
     try {
-      const systemMemorySnapshot = await getFreshMemorySnapshot(5000).catch(() => null);
+      // The shared cache may still describe the previous model or a short-lived
+      // allocation during loading. The visible meter already throttles its own polls.
+      const systemMemorySnapshot = await getFreshMemorySnapshot(0, { afterInFlight: true }).catch(() => null);
+      if (activeRequest.current !== request) return;
       const [
         totalMemoryBytes,
         usedMemoryBytes,
-        totalDiskBytes,
-        freeDiskBytes,
+        reportedTotalDiskBytes,
+        reportedFreeDiskBytes,
       ] = await Promise.all([
         DeviceInfo.getTotalMemory().catch(() => Device.totalMemory ?? 0),
         DeviceInfo.getUsedMemory().catch(() => 0),
         DeviceInfo.getTotalDiskCapacity().catch(() => 0),
-        DeviceInfo.getFreeDiskStorage().catch(() => 0),
+        DeviceInfo.getFreeDiskStorage().catch(() => null),
       ]);
 
       const isSystemMemoryAvailable = systemMemorySnapshot !== null;
@@ -123,9 +128,13 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
       const usedMemoryGB = resolvedUsedMemoryBytes === null ? null : bytesToGb(resolvedUsedMemoryBytes);
       const freeMemoryGB = resolvedFreeMemoryBytes === null ? null : bytesToGb(resolvedFreeMemoryBytes);
       const appUsedMemoryGB = bytesToGb(appUsedMemoryBytes);
-      const totalStorageGB = bytesToGb(totalDiskBytes);
-      const freeStorageGB = bytesToGb(freeDiskBytes);
-      const usedStorageGB = Math.max(totalStorageGB - freeStorageGB, 0);
+      const totalDiskBytes = Number.isFinite(reportedTotalDiskBytes) && reportedTotalDiskBytes > 0
+        ? reportedTotalDiskBytes : 0;
+      // An unavailable reading (including DeviceInfo's -1 sentinel) cannot imply a full disk.
+      const freeDiskBytes = totalDiskBytes > 0 && typeof reportedFreeDiskBytes === 'number'
+        && reportedFreeDiskBytes >= 0 && reportedFreeDiskBytes <= totalDiskBytes
+        ? reportedFreeDiskBytes : null;
+      const usedDiskBytes = freeDiskBytes === null ? null : totalDiskBytes - freeDiskBytes;
       const downloadedModels = registry.getModels().filter((model) => (
         model.lifecycleStatus === LifecycleStatus.DOWNLOADED
         || model.lifecycleStatus === LifecycleStatus.ACTIVE
@@ -134,22 +143,22 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
         sum + Math.max(model.size ?? 0, 0)
       ), 0);
 
-      if (!isMountedRef.current) {
+      if (activeRequest.current !== request) {
         return;
       }
 
       setMetrics({
         storage: {
           totalBytes: totalDiskBytes,
-          usedBytes: Math.max(totalDiskBytes - freeDiskBytes, 0),
+          usedBytes: usedDiskBytes,
           freeBytes: freeDiskBytes,
           downloadedModelsBytes,
-          totalGB: totalStorageGB,
-          usedGB: usedStorageGB,
-          freeGB: freeStorageGB,
+          totalGB: bytesToGb(totalDiskBytes),
+          usedGB: usedDiskBytes === null ? null : bytesToGb(usedDiskBytes),
+          freeGB: freeDiskBytes === null ? null : bytesToGb(freeDiskBytes),
           downloadedModelsGB: bytesToGb(downloadedModelsBytes),
           downloadedModelsCount: downloadedModels.length,
-          usedPercentage: totalStorageGB > 0 ? (usedStorageGB / totalStorageGB) * 100 : 0,
+          usedPercentage: usedDiskBytes === null ? null : (usedDiskBytes / totalDiskBytes) * 100,
         },
         ram: {
           totalBytes: resolvedTotalMemoryBytes,
@@ -171,22 +180,22 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
     } catch (error) {
       console.warn('[useDeviceMetrics] Failed to load device metrics', error);
 
-      if (!isMountedRef.current) {
+      if (activeRequest.current !== request) {
         return;
       }
 
       setMetrics({
         storage: {
           totalBytes: 0,
-          usedBytes: 0,
-          freeBytes: 0,
+          usedBytes: null,
+          freeBytes: null,
           downloadedModelsBytes: 0,
           totalGB: 0,
-          usedGB: 0,
-          freeGB: 0,
+          usedGB: null,
+          freeGB: null,
           downloadedModelsGB: 0,
           downloadedModelsCount: 0,
-          usedPercentage: 0,
+          usedPercentage: null,
         },
         ram: {
           totalBytes: 0,
@@ -204,28 +213,26 @@ export const useDeviceMetrics = (options: UseDeviceMetricsOptions = {}) => {
         },
       });
     } finally {
-      isLoadingRef.current = false;
+      if (activeRequest.current === request) activeRequest.current = null;
     }
   }, []);
 
-  useEffect(() => {
-    isMountedRef.current = true;
-    if (!enabled) {
-      return () => {
-        isMountedRef.current = false;
-      };
-    }
+  useLayoutEffect(() => {
+    // Invalidate the previous reading before painting another model's name.
+    setMetrics(null);
+    if (!enabled) return;
 
+    activeRequest.current = null;
     void loadMetrics();
     const intervalId = setInterval(() => {
       void loadMetrics();
     }, refreshIntervalMs);
 
     return () => {
-      isMountedRef.current = false;
+      activeRequest.current = 'disabled';
       clearInterval(intervalId);
     };
-  }, [enabled, loadMetrics, refreshIntervalMs]);
+  }, [enabled, loadedModelId, loadMetrics, refreshIntervalMs]);
 
   return { metrics, refresh: loadMetrics };
 };

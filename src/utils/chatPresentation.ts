@@ -1,4 +1,16 @@
-import type { ChatMessageRole } from '../types/chat';
+import type { ChatMessageRole, LlmChatCompletionOptions } from '../types/chat';
+
+// GBNF and JSON may contain literal reasoning markers. Preserve every byte of
+// visible output, ignoring raw template text on reasoning-only callbacks.
+export function nextStructuredContent(
+  current: string,
+  token: Parameters<NonNullable<LlmChatCompletionOptions['onToken']>>[0],
+): string {
+  if (typeof token === 'string') return current + token;
+  if (token.content !== undefined) return token.content;
+  if (token.reasoningContent !== undefined) return current;
+  return token.accumulatedText ?? current + token.token;
+}
 
 const HTML_REASONING_OPEN_TAG_REGEX = /^\s*<(think|thinking)\b[^>]*>/i;
 const BRACKET_REASONING_OPEN_TAG_REGEX = /^\s*\[think\]/i;
@@ -607,6 +619,7 @@ export function getCopyableAssistantContent(content: string) {
   return presentation.hasThought ? presentation.finalContent : content;
 }
 
-export function getVisibleMessageContent(role: ChatMessageRole, content: string) {
+export function getVisibleMessageContent(role: ChatMessageRole, content: string, structuredMode?: string) {
+  if (structuredMode && structuredMode !== 'text') return content;
   return role === 'assistant' ? getVisibleAssistantContent(content) : content;
 }

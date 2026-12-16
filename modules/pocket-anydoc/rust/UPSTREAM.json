@@ -3,8 +3,9 @@
   "repository": "https://github.com/firecrawl/anydoc",
   "version": "0.1.7",
   "exactCommit": "4a45addbd607e8b59f0c263bca26aab228e10370",
-  "patchRevision": "pocket-mobile-3",
+  "patchRevision": "pocket-mobile-4",
   "patches": [
+    "anydoc-calamine-zip-9-archive-validation",
     "anydoc-mobile-resource-profile",
     "anydoc-runtime-cancellation-deadline-work-checkpoints",
     "anydoc-package-archive-xml-binary-expansion-guards",

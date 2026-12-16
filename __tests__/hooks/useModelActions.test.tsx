@@ -5,6 +5,11 @@ import { useModelActions } from '../../src/hooks/useModelActions';
 import { EngineStatus, type EngineState, type ModelMetadata } from '../../src/types/models';
 
 const mockStartModelDownloadFlow = jest.fn();
+const mockPrepareChat = jest.fn();
+
+jest.mock('../../src/services/ChatThreadActivationService', () => ({
+  prepareChatForActiveModel: (modelId: string) => mockPrepareChat(modelId),
+}));
 
 jest.mock('../../src/utils/modelDownloadFlow', () => ({
   startModelDownloadFlow: (...args: any[]) => mockStartModelDownloadFlow(...args),
@@ -64,6 +69,25 @@ describe('useModelActions', () => {
     jest.clearAllMocks();
   });
 
+  it('prepares only the explicitly opened active card before navigating to chat', () => {
+    const showError = jest.fn();
+    const { getCurrentValue } = renderHookHarness([], {
+      engineState: { status: EngineStatus.READY, loadProgress: 1, activeModelId: 'org/ready-b' },
+      showError,
+    });
+    expect(mockPrepareChat).not.toHaveBeenCalled();
+
+    const error = new Error('busy');
+    mockPrepareChat.mockImplementationOnce(() => { throw error; });
+    act(() => { getCurrentValue()?.openChat(); });
+    expect(mockPrepareChat).toHaveBeenCalledWith('org/ready-b');
+    expect(showError).toHaveBeenCalledWith('ModelsList.openChat', error);
+    expect(router.push).not.toHaveBeenCalled();
+
+    act(() => { getCurrentValue()?.openChat(); });
+    expect(router.push).toHaveBeenCalledWith('/chat');
+  });
+
   it('passes the active variant id to the model details route', () => {
     const { getCurrentValue } = renderHookHarness();
 
@@ -77,6 +101,7 @@ describe('useModelActions', () => {
       pathname: '/model-details',
       params: {
         modelId: 'org/model',
+        catalog: 'chat',
         variantId: 'model.Q8_0.gguf',
       },
     });
@@ -91,7 +116,7 @@ describe('useModelActions', () => {
 
     expect(router.push).toHaveBeenCalledWith({
       pathname: '/model-details',
-      params: { modelId: 'org/model' },
+      params: { modelId: 'org/model', catalog: 'chat' },
     });
   });
 
@@ -106,7 +131,7 @@ describe('useModelActions', () => {
 
     expect(router.push).toHaveBeenCalledWith({
       pathname: '/model-details',
-      params: { modelId: 'org/model' },
+      params: { modelId: 'org/model', catalog: 'chat' },
     });
   });
 
@@ -119,6 +144,7 @@ describe('useModelActions', () => {
     });
 
     expect(mockStartModelDownloadFlow).toHaveBeenCalledWith(expect.objectContaining({
+      chatOnly: true,
       model,
       startDownload,
       onProjectorChoiceRequired: openProjectorChoice,

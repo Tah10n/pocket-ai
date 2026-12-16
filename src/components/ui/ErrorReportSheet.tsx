@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Modal, Platform, Share } from 'react-native';
+import { Alert, Platform, Share } from 'react-native';
+import { KeyboardAwareModal } from './ModalKeyboardBoundary';
 import DeviceInfo from 'react-native-device-info';
 import { useTranslation } from 'react-i18next';
 import * as Clipboard from 'expo-clipboard';
@@ -553,7 +554,7 @@ export function ErrorReportSheet({
   }, []);
 
   return (
-    <Modal visible={visible} animationType="fade" transparent onRequestClose={handleClose}>
+    <KeyboardAwareModal visible={visible} animationType="fade" transparent onRequestClose={handleClose}>
       <ScreenModalOverlay>
         <Pressable testID="error-report-sheet-backdrop" className="flex-1" onPress={handleClose} />
         <ScreenSheet
@@ -578,7 +579,7 @@ export function ErrorReportSheet({
             />
           </Box>
 
-          <ScrollView showsVerticalScrollIndicator={false}>
+          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             <ScreenStack gap="default" className="pb-2">
               <ScreenCard tone="accent" variant="inset">
                 <Text colorRole="accent" className="text-xs font-semibold uppercase tracking-wider ">
@@ -712,6 +713,6 @@ export function ErrorReportSheet({
           </Box>
         </ScreenSheet>
       </ScreenModalOverlay>
-    </Modal>
+    </KeyboardAwareModal>
   );
 }

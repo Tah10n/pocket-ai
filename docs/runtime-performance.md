@@ -44,6 +44,14 @@ invalidation, or diagnostics privacy.
 
 ## Pipeline ownership
 
+Eligible text uses the official one-slot queue. Explicit [two-answer
+comparison](parallel-requests.md) keeps one outer generation owner and two
+individually cancellable request records. Both prompts are prepared before native
+decode; terminal result plus native slot release retains the aggregate owner.
+Comparison remains ephemeral until one result enters the existing history
+transaction. Reload/deletion/private reset cannot treat a free slot as a free
+context.
+
 | Concern | Primary owner | Enforced boundary |
 |---|---|---|
 | Prompt-window display | [`useTruncationTracking.ts`](../src/hooks/useTruncationTracking.ts) | Reuse the last idle result while a thread is generating |
@@ -211,22 +219,17 @@ callbacks are generation-guarded and cannot recreate cleared messages.
 
 ### Cross-turn prompt state cache
 
-Pocket AI integrates the prompt state cache exposed by `llama.rn` 0.12.7. This cache
-is separate from the ordinary KV cache:
+Pocket AI uses two separate mechanisms in `llama.rn` 0.13.0.
 
-- the KV cache is the model's token-generation state for the active context;
-- the prompt state cache may keep native checkpoints that avoid reprocessing a matching
-  prompt prefix across turns.
-
-Pocket AI does not implement a second JavaScript or native checkpoint format and does not
-construct media cache keys. Each native context receives both
-`state_cache_budget_mb` and `state_cache_max_checkpoints` explicitly, so the upstream
-default can never enable optional memory silently. Ordinary turns and regeneration do not
-call `clearCache`; this preserves the native lifecycle without claiming that the current
-0 MiB profile reuses prefixes. Every completion still receives the full current request
-payload. Changing conversations cannot inject another chat's messages, changing models
-releases the old context, and changing or removing media changes the request payload and
-prompt identity.
+- [Live prompt reuse](parallel-requests.md#live-prompt-reuse) can reuse the
+  evaluated prefix of the current CPU sequence for a follow-up in the same
+  chat. Each request still includes its full prompt. Native code verifies the
+  token prefix and available KV positions. Changing chat, model or adapter
+  invalidates eligibility. Media and tool requests skip this path.
+- Optional prompt state checkpoints retain extra native memory for later
+  restoration. Each context explicitly receives `state_cache_budget_mb` and
+  `state_cache_max_checkpoints`, so an upstream default cannot allocate these
+  checkpoints silently.
 
 Production uses `state_cache_budget_mb: 0` and `state_cache_max_checkpoints: 8` on every
 context initialization. A compile-time gate keeps the 64/128/160 MiB candidate-selection
@@ -250,9 +253,8 @@ non-zero safety.
 Current production makes no prompt state-cache performance claim. Enabling a non-zero
 tier requires a corrected or upgraded native runtime with a verifiable strict memory
 bound, followed by physical-device correctness, peak-memory, and performance validation.
-Current llama.rn APIs also do not expose authoritative hit count, restored-token count,
-checkpoint count, or actual allocated cache bytes, so Pocket AI does not synthesize those
-metrics.
+The native `timings.cache_n` counter covers the live sequence. It cannot establish
+a checkpoint hit, a checkpoint count or allocated checkpoint bytes.
 
 ### Streaming persistence and recovery
 
@@ -500,16 +502,17 @@ sharing.
 
 ## Verification
 
-Run the deterministic gates after changing these paths:
+For changes to the runtime paths described here, run one deterministic gate:
 
 ```bash
-npm run typecheck
-npm run lint
-npm test
-npm run coverage
 npm run verify:mobile-change
 ```
 
-When an Android environment is available, also run the relevant runtime/storage scenario
-pack. Keep hard wall-clock thresholds out of required CI; use manual device traces for
-timing comparisons.
+This already includes typecheck, lint, and Jest. Follow [Quality checks](../CONTRIBUTING.md#quality-checks)
+for focused changes, coverage collection, and reuse of completed checks. Documentation-only
+edits do not require this runtime gate.
+
+Runtime/storage behavior changes also require the relevant device scenarios. Run them directly
+after a successful base gate, or select the Android aggregate instead of the base gate when its
+runtime pack covers the change. Record unavailable or unauthorized device checks as unverified.
+Keep hard wall-clock thresholds out of required CI; use manual device traces for timing comparisons.

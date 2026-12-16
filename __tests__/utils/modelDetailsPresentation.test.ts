@@ -42,6 +42,40 @@ function createProjectorArtifact(
 }
 
 describe('modelDetailsPresentation', () => {
+  it.each([
+    ['ru', '11\u00a0152\u00a0849', '3\u00a0552'],
+    ['ru_RU', '11\u00a0152\u00a0849', '3\u00a0552'],
+    ['en', '11,152,849', '3,552'],
+  ])('uses the app language for downloads and likes (%s)', (language, downloads, likes) => {
+    const model = createModel({ downloads: 11_152_849, likes: 3_552 });
+    const metrics = buildModelDetailsHeroMetrics(model, t, language);
+    expect(metrics.find(item => item.label === 'models.downloadsLabel')?.value).toBe(downloads);
+    expect(metrics.find(item => item.label === 'models.likesLabel')?.value).toBe(likes);
+  });
+
+  it('distinguishes missing counts from zero after switching languages', () => {
+    const model = createModel({ downloads: 0, likes: undefined });
+    for (const language of ['ru', 'en']) {
+      const metrics = buildModelDetailsHeroMetrics(model, t, language);
+      expect(metrics.find(item => item.label === 'models.downloadsLabel')?.value).toBe('0');
+      expect(metrics.find(item => item.label === 'models.likesLabel')?.value).toBe('models.metricUnavailable');
+    }
+  });
+
+  it('includes the installed voice decoder in the details total', () => {
+    const model = createModel({
+      size: 304_406_976, localPath: 'voice.gguf', lifecycleStatus: LifecycleStatus.DOWNLOADED,
+      artifacts: [{
+        id: 'voice-codec', kind: 'tts_codec', installState: 'installed', requiredFor: ['audio'],
+        localPath: 'codec.gguf', remoteFileName: 'codec.gguf', sizeBytes: 191_850_368,
+        downloadUrl: 'https://example.com/codec.gguf',
+      }],
+    });
+    expect(buildModelDetailsHeroMetrics(model, t, 'ru')[0]).toMatchObject({
+      label: 'models.totalSizeLabel', value: '496 МБ',
+    });
+  });
+
   it('keeps readable model prose while removing a collapsed Markdown table', () => {
     expect(formatModelDetailsDescription(
       'Fine tune [Qwen3](https://example.com) in our docs. | Model | Notebook | Speed | | Qwen3 | [Start](https://example.com) | 3x |',
@@ -98,6 +132,28 @@ describe('modelDetailsPresentation', () => {
     ].join('\n'))).toBe('Optimized for local chat.');
   });
 
+  it('hides truncated HTML from older saved summaries and retains preceding prose', () => {
+    expect(formatModelDetailsDescription(
+      'An efficient local assistant. <img width="600" alt="demo" src="https://example.org/abc...',
+    )).toBe('An efficient local assistant.');
+    expect(formatModelDetailsDescription(
+      'An example of the desktop interface: <img src="https://example.org/abc...',
+    )).toBeUndefined();
+  });
+
+  it.each(['<img data src="https://example.org/abc...', '<img src...', '<IMG...'])(
+    'hides cached image tags cut before a complete attribute (case %#)',
+    (fragment) => {
+      expect(formatModelDetailsDescription('Local assistant. ' + fragment)).toBe('Local assistant.');
+    },
+  );
+
+  it('handles quoted angle brackets and attributes in plain-text model details', () => {
+    expect(formatModelDetailsDescription(
+      'Try <a href="https://example.org" title="A > B">Model-2.1</a> on phones. <img alt="1 > 0" src="image.png">',
+    )).toBe('Try Model-2.1 on phones.');
+  });
+
   it('returns no description for blank remote metadata', () => {
     expect(formatModelDetailsDescription('   ')).toBeUndefined();
   });
@@ -114,7 +170,7 @@ describe('modelDetailsPresentation', () => {
     }));
   });
 
-  it('includes active variant projector bytes in hero file size metrics', () => {
+  it('labels the size including active variant projector bytes as a total', () => {
     const metrics = buildModelDetailsHeroMetrics({
       id: 'org/model',
       name: 'Model',
@@ -148,7 +204,7 @@ describe('modelDetailsPresentation', () => {
     }, (key) => (key === 'models.sizeUnknown' ? 'Unknown' : key));
 
     expect(metrics[0]).toEqual(expect.objectContaining({
-      label: 'models.fileSizeLabel',
+      label: 'models.totalSizeLabel',
       value: '4.00 GB',
     }));
   });

@@ -17,8 +17,9 @@ import { useModelRegistryRevision } from '@/hooks/useModelRegistryRevision';
 import { registry } from '@/services/LocalStorageRegistry';
 import { performanceMonitor } from '@/services/PerformanceMonitor';
 import { getReportedErrorMessage } from '../../services/AppError';
+import { createModelsCatalogRoute } from '@/store/modelsCatalogTabs';
 import { useBootstrapStore } from '@/store/bootstrapStore';
-import { useFloatingScrollInsets } from '../../hooks/useTabBarContentInset';
+import { useTabListInsets } from '../../hooks/useTabBarContentInset';
 import { screenLayoutMetrics } from '../../utils/themeTokens';
 
 let hasMarkedFirstUsableScreen = false;
@@ -36,7 +37,7 @@ const HomeScreenContent = () => {
   } = useChatSession();
   const isGenerationBusy = isGenerating || isStoppingGeneration || isPreparingDocuments;
   const { state: engineState } = useLLMEngine();
-  const { paddingTop: headerInset, paddingBottom: tabBarInset } = useFloatingScrollInsets();
+  const { paddingTop: headerInset, paddingBottom, marginBottom } = useTabListInsets();
   const floatingBannerTopStyle = headerInset > 0 ? { marginTop: headerInset + 8 } : undefined;
   useModelRegistryRevision();
   const bootstrapBackgroundState = useBootstrapStore((state) => state.backgroundState);
@@ -50,13 +51,8 @@ const HomeScreenContent = () => {
   }, []);
 
   const handleOpenModelPicker = () => {
-    const hasDownloadedModels = registry.hasAnyDownloadedModels();
-    if (!engineState.activeModelId && hasDownloadedModels) {
-      router.navigate({ pathname: '/(tabs)/models', params: { initialTab: 'downloaded' } });
-      return;
-    }
-
-    router.navigate('/(tabs)/models');
+    const showDownloads = !engineState.activeModelId && registry.getDownloadedChatModelsCount() > 0;
+    router.navigate(createModelsCatalogRoute(showDownloads ? 'downloaded' : 'all'));
   };
 
   const handleOpenConversation = (conversation: ConversationIndexItem) => {
@@ -138,9 +134,10 @@ const HomeScreenContent = () => {
         <ScrollView
           testID="home-scroll-view"
           className="flex-1"
+          style={{ marginBottom }}
           contentContainerStyle={{
             paddingTop: headerInset,
-            paddingBottom: screenLayoutMetrics.contentBottomInset + tabBarInset,
+            paddingBottom: screenLayoutMetrics.contentBottomInset + paddingBottom,
           }}
           showsVerticalScrollIndicator={false}
         >

@@ -2,6 +2,52 @@ const withAndroidSystemMetrics = require('../../plugins/withAndroidSystemMetrics
 const withIosSystemMetrics = require('../../plugins/withIosSystemMetrics');
 
 describe('SystemMetrics config plugins', () => {
+  it('registers the keyboard observer and measures the IME relative to the React root', () => {
+    const plugin = withAndroidSystemMetrics._internal;
+    const source = plugin.createKeyboardInsetsSource('com.example.app');
+    expect(plugin.createSystemMetricsPackageSource('com.example.app')).toContain('PocketKeyboardInsets(reactContext)');
+    expect(source).toContain('package com.example.app');
+    expect(source).toContain('WindowInsetsCompat.Type.ime()');
+    expect(source).toContain('decor.getLocationInWindow(location)');
+    expect(source).toContain('root.getLocationInWindow(location)');
+    expect(source).toContain('removeOnGlobalLayoutListener(this)');
+    expect(source).not.toContain('setOnApplyWindowInsetsListener');
+  });
+
+  it('bounds pending Fabric mount retries and cancels them with the keyboard session', () => {
+    const source = withAndroidSystemMetrics._internal.createKeyboardInsetsSource('com.example.app');
+    expect(source).toContain('if (session != id) return');
+    expect(source).toContain('if (retriesLeft > 0)');
+    expect(source).toContain('resolveAnchor(tag, id, retriesLeft - 1)');
+    expect(source).toContain('postFrameCallback(');
+    expect(source).toContain('removeFrameCallback(');
+    expect(source).toMatch(/fun dispose\(\) \{[\s\S]*?session = 0[\s\S]*?pendingMount = null/);
+  });
+
+  it('keeps independent subscriptions for the activity and every open modal', () => {
+    const source = withAndroidSystemMetrics._internal.createKeyboardInsetsSource('com.example.app');
+    expect(source).toContain('sessions[id] = observer');
+    expect(source).toContain('sessions.remove(id)?.dispose()');
+    expect(source).toContain('sessions.values.forEach { it.dispose() }');
+    expect(source).toContain('sessions.clear()');
+  });
+
+  it('observes keyboard frame changes between layouts without taking over window listeners', () => {
+    const source = withAndroidSystemMetrics._internal.createKeyboardInsetsSource('com.example.app');
+    expect(source).toContain('addOnPreDrawListener(this)');
+    expect(source).toContain('removeOnPreDrawListener(this)');
+    expect(source).toContain('imeVisible = insets.isVisible(ime)');
+    expect(source).toMatch(/override fun onPreDraw\(\): Boolean \{[^}]*updateKeyboardTop\(\)[^}]*return true/);
+  });
+
+  it('distinguishes hidden and floating IMEs even when neither has a bottom edge', () => {
+    const source = withAndroidSystemMetrics._internal.createKeyboardInsetsSource('com.example.app');
+    expect(source).toContain('visibleWithoutBottomInset = imeVisible && bottom == 0');
+    expect(source).toContain('previousTop == top && previousVisibleWithoutBottomInset == visibleWithoutBottomInset');
+    expect(source).toContain('putBoolean("visibleWithoutBottomInset", visibleWithoutBottomInset)');
+    expect(source).not.toContain('frameChanged = imeVisible &&');
+  });
+
   it('generates Android metrics code with budgetable total memory and separate advertised memory', () => {
     const source = withAndroidSystemMetrics._internal.createSystemMetricsModuleSource('com.example.app');
 

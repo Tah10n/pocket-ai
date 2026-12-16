@@ -277,7 +277,9 @@ mod tests {
 
     #[test]
     fn real_corpus_prepare_select_release_accepts_verified_sha_identity() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        // Cargo runs tests in the package root. Cached binaries can come from
+        // another checkout, so resolve fixtures at run time.
+        let root = std::env::current_dir().unwrap().join("fixtures");
         let source = root.join("pocket-ai/multilingual.csv");
         let bytes = fs::read(&source).unwrap();
         let sha = encode_hex(&Sha256::digest(&bytes));

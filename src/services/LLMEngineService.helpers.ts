@@ -1,5 +1,33 @@
 import type { MemoryFitResult } from '../memory/types';
+import type { SystemMemorySnapshot } from './SystemMetricsService';
 import type { ModelThinkingCapabilitySnapshot } from '../types/models';
+
+type LoadRamSample = Pick<SystemMemorySnapshot, 'timestampMs' | 'appResidentBytes' | 'appPssBytes'>;
+
+/** A measured change for display only. The process also owns non-model memory.
+ * Prefer RSS because Android can throttle PSS, and never subtract unlike counters. */
+export function getModelLoadRamIncrease(
+  before: LoadRamSample | null,
+  afterInit: LoadRamSample | null,
+  afterFirstToken?: LoadRamSample | null,
+): { bytes: number; phase: 'load' | 'firstToken' } | null {
+  if (!before) return null;
+  const latest = afterFirstToken && (!afterInit || afterFirstToken.timestampMs > afterInit.timestampMs)
+    ? afterFirstToken : null;
+  const valid = (n: number | undefined): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+  for (const key of ['appResidentBytes', 'appPssBytes'] as const) {
+    const start = before[key];
+    if (!valid(start)) continue;
+    for (const after of [latest, afterInit]) {
+      if (!after || !(after.timestampMs > before.timestampMs)) continue;
+      const end = after[key];
+      if (valid(end)) {
+        return end > start ? { bytes: end - start, phase: after === latest ? 'firstToken' : 'load' } : null;
+      }
+    }
+  }
+  return null;
+}
 
 export function getErrorMessageText(error: unknown): string {
   if (error instanceof Error) {

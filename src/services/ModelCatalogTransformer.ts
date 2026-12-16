@@ -1,4 +1,6 @@
 import { estimateFastMemoryFit } from '../memory/estimator';
+import { getAdapterGguf, hasNonStandaloneGgufSelection, isSplitGgufFileName, isUnsupportedMtpDraft } from '../utils/ggufSelection';
+import { filterModelRoleEvidenceForFile, getDecisionOnlyGguf, getModelFileIdentity, hasStaleModelGgufRoleEvidence, inferModelRoleEvidence, mergeModelRoleEvidence, withoutModelGgufRoleMetadata } from '../utils/modelRoles';
 import {
   LifecycleStatus,
   ModelAccessState,
@@ -25,6 +27,7 @@ import { buildHuggingFaceResolveUrl } from '../utils/huggingFaceUrls';
 import { getShortModelLabel } from '../utils/modelLabel';
 import {
   buildProjectorArtifactId,
+  isManagedCompanionFileName,
   resolveDeterministicProjectorCandidate,
 } from '../utils/modelProjectors';
 import { normalizeSha256Digest } from '../utils/sha256';
@@ -49,6 +52,7 @@ import {
   getMtpDraftCompanionEntries,
   getProjectorCompanionEntries,
   isMtpDraftCompanionEntry,
+  isMtpDraftCompanionFileName,
   isMtpFileName,
   isProjectorFileName,
   isCatalogSummarySupported,
@@ -628,12 +632,18 @@ function getInputCapabilityMetadataPatch(options: {
   item: HuggingFaceModelSummary;
   entries?: (HuggingFaceSibling | HuggingFaceTreeEntry)[];
   detectedAt?: number;
-}): Partial<Pick<ModelMetadata, 'inputCapabilities'>> {
+}): Partial<Pick<ModelMetadata, 'inputCapabilities' | 'pipelineTag'>> {
+  // The cache can discard input evidence without a matching projector. Keep
+  // the repository task independent so a transcriber stays out of chat.
+  const pipelineTag = resolveStringMetadata(options.item.pipeline_tag, options.item.cardData?.pipeline_tag)?.toLowerCase();
   const inputCapabilities = inferDeclaredInputCapabilities(options.item, options.entries ?? [], {
     detectedAt: options.detectedAt ?? 0,
   });
 
-  return inputCapabilities.evidence.length > 0 ? { inputCapabilities } : {};
+  return {
+    ...(pipelineTag ? { pipelineTag } : {}),
+    ...(inputCapabilities.evidence.length > 0 ? { inputCapabilities } : {}),
+  };
 }
 
 function buildArtifactMetadataPatch(options: {
@@ -675,7 +685,7 @@ function buildArtifactMetadataPatch(options: {
     size: options.size,
   }, { includeRemoteMain: true });
   const persistedArtifacts = options.persistedArtifacts?.filter((artifact) => (
-    artifact.kind === 'speculative_draft'
+    artifact.kind === 'tts_codec' || artifact.kind === 'lora_adapter' || artifact.kind === 'speculative_draft'
     && (
       options.speculativeDraftArtifact === undefined
       || artifact.id === options.speculativeDraftArtifact.id
@@ -779,6 +789,7 @@ function createTreeProbeCandidate(
     lifecycleStatus: LifecycleStatus.AVAILABLE,
     downloadProgress: 0,
     requiresTreeProbe: true,
+    roleEvidence: inferModelRoleEvidence({}, item),
     hfRevision: item.sha ?? undefined,
     maxContextTokens,
     downloads: item.downloads ?? null,
@@ -788,13 +799,29 @@ function createTreeProbeCandidate(
   };
 }
 
-function hasOnlyCompanionGgufSiblings(
+function makesSummaryAmbiguous(entry: HuggingFaceSibling | HuggingFaceTreeEntry): boolean {
+  const name = getFileName(entry);
+  return isManagedCompanionFileName(name)
+    || (isSplitGgufFileName(name) && !isProjectorFileName(name) && !isMtpDraftCompanionFileName(name));
+}
+
+function getSingleFileDeclaration(item: HuggingFaceModelSummary) {
+  const adapter = getAdapterGguf(item.gguf);
+  if (adapter && item.siblings?.filter(entry => /\.gguf$/iu.test(getFileName(entry).trim())).length === 1) {
+    return adapter;
+  }
+  return getDecisionOnlyGguf(item.gguf);
+}
+
+function hasOnlyCompanionsOrSplitParts(
   siblings: (HuggingFaceSibling | HuggingFaceTreeEntry)[],
 ): boolean {
   const ggufEntries = siblings.filter((entry) => getFileName(entry).trim().toLowerCase().endsWith('.gguf'));
 
   return ggufEntries.length > 0 && ggufEntries.every((entry) => (
     isProjectorFileName(getFileName(entry)) || isMtpDraftCompanionEntry(entry, siblings)
+      || isManagedCompanionFileName(getFileName(entry))
+      || isSplitGgufFileName(getFileName(entry))
   ));
 }
 
@@ -830,7 +857,7 @@ export function transformHFResponse(
       hfRevision,
     });
     const rankedGgufSiblings = rankCatalogGgufEntries(siblings);
-    const hasOnlyCompanionSiblings = hasOnlyCompanionGgufSiblings(siblings);
+    const hasOnlyCompanionSiblings = hasOnlyCompanionsOrSplitParts(siblings);
     const variants = attachMemoryFitToVariants(attachSpeculativeDecodingToVariants(
       buildCatalogModelVariantsFromRankedEntries(rankedGgufSiblings, {
         limit: CATALOG_SEARCH_VARIANT_LIMIT,
@@ -859,10 +886,11 @@ export function transformHFResponse(
     }
 
     const selectedEntrySize = getFileSize(ggufSibling);
-    const size = selectedEntrySize ?? item.gguf?.total ?? null;
+    const ambiguousSummary = siblings.some(makesSummaryAmbiguous);
+    const size = selectedEntrySize ?? (ambiguousSummary ? null : item.gguf?.total ?? null);
     const metadataTrust = typeof selectedEntrySize === 'number' && Number.isFinite(selectedEntrySize) && selectedEntrySize > 0
       ? 'trusted_remote' as const
-      : typeof item.gguf?.total === 'number' && Number.isFinite(item.gguf.total) && item.gguf.total > 0
+      : !ambiguousSummary && typeof item.gguf?.total === 'number' && Number.isFinite(item.gguf.total) && item.gguf.total > 0
         ? 'inferred' as const
         : undefined;
     const maxContextTokens = resolveSummaryMaxContextTokens(item);
@@ -872,6 +900,8 @@ export function transformHFResponse(
       item.config?.text_config?.sliding_window,
     ]);
     const gguf = {
+      // A repository summary does not identify a particular file in a mixed repository.
+      ...(rankedGgufSiblings.length === 1 && !ambiguousSummary ? getSingleFileDeclaration(item) : undefined),
       ...(typeof size === 'number' && Number.isFinite(size) && size > 0 ? { totalBytes: Math.round(size) } : {}),
       ...(typeof item.gguf?.context_length === 'number' && Number.isFinite(item.gguf.context_length) && item.gguf.context_length > 0
         ? { contextLengthTokens: Math.round(item.gguf.context_length) }
@@ -945,6 +975,10 @@ export function transformHFResponse(
     // boundaries; running its migration and projector-repair passes here made
     // a 20-card cold catalog render block the JS thread for more than 10s.
     results.push({
+      roleEvidence: inferModelRoleEvidence({
+        id: repoId, downloadUrl, hfRevision, resolvedFileName: fileName,
+        sha256: getFileSha(ggufSibling), size, gguf,
+      }, item),
       id: repoId,
       name: getShortModelLabel(repoId) || repoId,
       author: item.author || repoId.split('/')[0],
@@ -1001,6 +1035,23 @@ export function buildModelMetadataFromPayload(
     hfRevision,
   });
   const rankedGgufSiblings = rankCatalogGgufEntries(siblings);
+  const ambiguousSummary = siblings.some(makesSummaryAmbiguous);
+  if (!rankedGgufSiblings.length && ambiguousSummary && hasOnlyCompanionsOrSplitParts(siblings)
+    && !fallbackModel.localPath && fallbackModel.lifecycleStatus === LifecycleStatus.AVAILABLE) {
+    // A stale detail snapshot must not reintroduce a file the repository no longer offers.
+    return normalizePersistedModelMetadata({
+      ...fallbackModel, id: repoId, hfRevision, size: null, fitsInRam: null,
+      isGated: Boolean(payload.gated), isPrivate: payload.private === true,
+      accessState: resolveDetailAccessState(Boolean(payload.gated) || payload.private === true, authToken),
+      resolvedFileName: undefined, activeVariantId: undefined, variants: undefined,
+      downloadUrl: buildHuggingFaceResolveUrl(repoId, 'model.gguf', hfRevision),
+      metadataTrust: undefined, sha256: undefined, gguf: undefined,
+      maxContextTokens: undefined, hasVerifiedContextWindow: false, capabilitySnapshot: undefined,
+      roleEvidence: undefined, decisionOnly: undefined, multimodalReadiness: undefined,
+      artifacts: undefined, speculativeDecoding: undefined, requiresTreeProbe: true,
+      allowUnknownSizeDownload: false, projectorCandidates: undefined, selectedProjectorId: undefined,
+    });
+  }
   const variants = attachMemoryFitToVariants(attachSpeculativeDecodingToVariants(
     buildCatalogModelVariantsFromRankedEntries(rankedGgufSiblings, {
       limit: CATALOG_SEARCH_VARIANT_LIMIT,
@@ -1056,22 +1107,39 @@ export function buildModelMetadataFromPayload(
     }
     : {});
   const shouldPreserveFallbackVerifiedLocal = fallbackShaCompatibility.canUseLocalVerifiedMetadata;
-  const canUseFallbackVerifiedDerivedMetadata = !fallbackShaCompatibility.shouldResetLocalDownloadState
+  const replacingCompanion = selectedEntryFileName !== undefined
+    && selectedEntryFileName !== fallbackModel.resolvedFileName && hasNonStandaloneGgufSelection(fallbackModel);
+  const canUseFallbackVerifiedDerivedMetadata = !replacingCompanion
+    && !fallbackShaCompatibility.shouldResetLocalDownloadState
     && (fallbackModel.metadataTrust !== 'verified_local' || shouldPreserveFallbackVerifiedLocal);
   const localDownloadStatePatch = getCompatibleLocalDownloadStatePatch(fallbackModel, fallbackShaCompatibility);
   const fallbackMetadataTrust = canUseFallbackVerifiedDerivedMetadata
     ? fallbackModel.metadataTrust
     : undefined;
   const resolvedFileName = selectedEntryFileName ?? fallbackModel.resolvedFileName;
-  const remotePayloadSize = selectedEntrySize ?? payload.gguf?.total;
+  const remotePayloadSize = selectedEntrySize ?? (ambiguousSummary ? undefined : payload.gguf?.total);
   const size = shouldPreserveFallbackVerifiedLocal
     ? fallbackModel.size ?? remotePayloadSize ?? null
     : remotePayloadSize ?? (canUseFallbackVerifiedDerivedMetadata ? fallbackModel.size : null);
+  const downloadUrl = resolvedFileName
+    ? buildHuggingFaceResolveUrl(repoId, resolvedFileName, hfRevision)
+    : fallbackModel.downloadUrl;
+  const sha256 = selectedEntry
+    ? selectedEntrySha256 ?? (shouldPreserveFallbackVerifiedLocal ? fallbackShaCompatibility.localVerifiedSha256 : undefined)
+    : canUseFallbackVerifiedDerivedMetadata ? fallbackSha256 : undefined;
+  const fileIdentity = { id: repoId, downloadUrl, hfRevision, resolvedFileName, sha256, size };
+  // Raw GGUF declarations describe the previous bytes too. Dropping only their
+  // derived evidence would let normalization recreate them for a new revision.
+  const canPreserveFallbackGguf = canUseFallbackVerifiedDerivedMetadata
+    && getModelFileIdentity(fileIdentity) === getModelFileIdentity(fallbackModel)
+    && !hasStaleModelGgufRoleEvidence(fallbackModel.roleEvidence, fileIdentity);
+  const fallbackGguf = canPreserveFallbackGguf
+    ? fallbackModel.gguf : withoutModelGgufRoleMetadata(fallbackModel.gguf);
   const metadataTrustFromPayload = shouldPreserveFallbackVerifiedLocal
     ? 'verified_local' as const
     : typeof selectedEntrySize === 'number' && Number.isFinite(selectedEntrySize) && selectedEntrySize > 0
       ? 'trusted_remote' as const
-      : typeof payload.gguf?.total === 'number' && Number.isFinite(payload.gguf.total) && payload.gguf.total > 0
+      : !ambiguousSummary && typeof payload.gguf?.total === 'number' && Number.isFinite(payload.gguf.total) && payload.gguf.total > 0
         ? 'inferred' as const
         : fallbackMetadataTrust;
   const slidingWindowTokens = resolveLargestContextTokenValue([
@@ -1080,6 +1148,7 @@ export function buildModelMetadataFromPayload(
     payload.config?.text_config?.sliding_window,
   ]);
   const ggufFromPayload = {
+    ...(rankedGgufSiblings.length === 1 && !ambiguousSummary ? getSingleFileDeclaration(payload) : undefined),
     ...(typeof size === 'number' && Number.isFinite(size) && size > 0 ? { totalBytes: Math.round(size) } : {}),
     ...(typeof payload.gguf?.context_length === 'number' && Number.isFinite(payload.gguf.context_length) && payload.gguf.context_length > 0
       ? { contextLengthTokens: Math.round(payload.gguf.context_length) }
@@ -1098,13 +1167,13 @@ export function buildModelMetadataFromPayload(
     ? shouldPreserveFallbackVerifiedLocal
       ? {
         ...ggufFromPayload,
-        ...(fallbackModel.gguf ?? {}),
+        ...(fallbackGguf ?? {}),
       }
       : {
-        ...(canUseFallbackVerifiedDerivedMetadata ? (fallbackModel.gguf ?? {}) : {}),
+        ...(canUseFallbackVerifiedDerivedMetadata ? (fallbackGguf ?? {}) : {}),
         ...ggufFromPayload,
       }
-    : canUseFallbackVerifiedDerivedMetadata ? fallbackModel.gguf : undefined;
+    : canUseFallbackVerifiedDerivedMetadata ? fallbackGguf : undefined;
   const speculativeDecoding = resolveSelectedSpeculativeDecoding(
     variants,
     resolvedFileName ?? fallbackModel.activeVariantId,
@@ -1114,6 +1183,7 @@ export function buildModelMetadataFromPayload(
     ?? (canPreserveFallbackSpeculativeDecoding ? fallbackModel.artifacts?.find((artifact) => (
       artifact.kind === 'speculative_draft'
       && artifact.id === speculativeDecoding?.draftArtifactId
+      && !isUnsupportedMtpDraft(artifact)
     )) : undefined);
   const speculativeDraftSizeBytes = resolveMtpDraftSizeForConfig(
     speculativeDecoding,
@@ -1136,9 +1206,6 @@ export function buildModelMetadataFromPayload(
   const requiresTreeProbe = selectedEntry
     ? selectedEntrySize === null
     : fallbackModel.requiresTreeProbe === true;
-  const downloadUrl = resolvedFileName
-    ? buildHuggingFaceResolveUrl(repoId, resolvedFileName, hfRevision)
-    : fallbackModel.downloadUrl;
   const artifactMetadata = buildArtifactMetadataPatch({
     id: repoId,
     downloadUrl,
@@ -1150,9 +1217,7 @@ export function buildModelMetadataFromPayload(
     projectorCandidates,
     resolvedFileName,
     selectedProjectorId: fallbackModel.selectedProjectorId,
-    sha256: selectedEntry
-      ? selectedEntrySha256 ?? (shouldPreserveFallbackVerifiedLocal ? fallbackShaCompatibility.localVerifiedSha256 : undefined)
-      : canUseFallbackVerifiedDerivedMetadata ? fallbackSha256 : undefined,
+    sha256,
     size,
     speculativeDraftArtifact,
     persistedArtifacts: canPreserveFallbackSpeculativeDecoding
@@ -1162,6 +1227,11 @@ export function buildModelMetadataFromPayload(
   return normalizePersistedModelMetadata({
     ...fallbackModel,
     ...localDownloadStatePatch,
+    decisionOnly: canPreserveFallbackGguf ? fallbackModel.decisionOnly : undefined,
+    roleEvidence: mergeModelRoleEvidence(
+      inferModelRoleEvidence({ ...fileIdentity, gguf }, payload),
+      filterModelRoleEvidenceForFile(fallbackModel.roleEvidence, fileIdentity),
+    ),
     id: repoId,
     name: getShortModelLabel(repoId) || repoId,
     author: payload.author || repoId.split('/')[0],
@@ -1180,9 +1250,7 @@ export function buildModelMetadataFromPayload(
     isPrivate: payload.private === true,
     requiresTreeProbe,
     parameterSizeLabel: resolveStringMetadata(fallbackModel.parameterSizeLabel, payload.gguf?.size_label),
-    sha256: selectedEntry
-      ? selectedEntrySha256 ?? (shouldPreserveFallbackVerifiedLocal ? fallbackShaCompatibility.localVerifiedSha256 : undefined)
-      : canUseFallbackVerifiedDerivedMetadata ? fallbackSha256 : undefined,
+    sha256,
     downloadIntegrity: fallbackShaCompatibility.canPreserveDownloadIntegrity
       ? fallbackModel.downloadIntegrity
       : undefined,
@@ -1209,4 +1277,3 @@ export function buildModelMetadataFromPayload(
     ...artifactMetadata,
   });
 }
-

@@ -1,4 +1,5 @@
 import React, { useCallback, useState } from 'react';
+import { Keyboard, Modal, ScrollView, type LayoutChangeEvent } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Box } from '@/components/ui/box';
 import { MaterialSymbols, type MaterialSymbolName } from '@/components/ui/MaterialSymbols';
@@ -7,6 +8,9 @@ import {
   joinClassNames,
   ScreenActionPill,
   ScreenBadge,
+  ScreenIconButton,
+  ScreenModalOverlay,
+  ScreenSheet,
   ScreenSurface,
   useAndroidLiquidGlassSceneRefresh,
 } from '@/components/ui/ScreenShell';
@@ -18,6 +22,8 @@ import type { AndroidBlurTargetRef } from '@/utils/androidBlur';
 
 interface ModelsFilterProps {
   androidContentBlurTargetRef?: AndroidBlurTargetRef | null;
+  availableHeight?: number;
+  onTriggerRowLayout?: (event: LayoutChangeEvent) => void;
   filters: ModelFilterCriteria;
   sort: ModelSortPreference;
   onFitsInRamToggle: (enabled: boolean) => void;
@@ -35,17 +41,20 @@ type TriggerButtonProps = {
   iconName: MaterialSymbolName;
   label: string;
   summary?: string;
+  spokenSummary?: string;
   badge?: string;
   isOpen: boolean;
   onPress: () => void;
 };
 
 type OptionRowProps = {
+  role?: 'checkbox' | 'radio';
   testID: string;
   label: string;
   active: boolean;
   onPress: () => void;
   trailingLabel?: string;
+  spokenLabel?: string;
 };
 
 const SIZE_OPTIONS: { labelKey: string; value: ModelSizeRange }[] = [
@@ -69,6 +78,7 @@ function TriggerButton({
   label,
   summary,
   badge,
+  spokenSummary = summary ?? badge,
   isOpen,
   onPress,
 }: TriggerButtonProps) {
@@ -79,7 +89,7 @@ function TriggerButton({
       onPress={onPress}
       hitSlop={4}
       accessibilityRole="button"
-      accessibilityLabel={summary ? `${label}: ${summary}` : label}
+      accessibilityLabel={spokenSummary ? `${label}: ${spokenSummary}` : label}
       accessibilityState={{ expanded: isOpen }}
       material={{
         role: 'control',
@@ -87,11 +97,9 @@ function TriggerButton({
         tone: isOpen ? 'primary' : 'neutral',
       }}
       shape="full"
-      className={joinClassNames(
-        'h-9 min-w-0 flex-1 rounded-full active:opacity-80',
-      )}
+      className="min-h-9 min-w-0 flex-1 justify-center rounded-full active:opacity-80"
     >
-      <Box className="h-full w-full flex-row items-center gap-1.5 px-2.5">
+      <Box className="w-full flex-row items-center gap-1.5 px-2.5 py-1">
         <Box className="min-w-0 flex-1 flex-row items-center gap-2">
           <MaterialSymbols
             name={iconName}
@@ -99,12 +107,12 @@ function TriggerButton({
             colorRole={isOpen ? 'accent' : 'tertiary'}
           />
 
-          <Text colorRole="primary" numberOfLines={1} className="min-w-0 flex-1 font-semibold text-sm  ">
+          <Text colorRole="primary" maxFontSizeMultiplier={1.4} className="min-w-0 flex-1 font-semibold text-sm">
             {summary ?? label}
           </Text>
         </Box>
 
-        <Box className="ml-1.5 flex-row items-center gap-1.5">
+        <Box className="flex-row items-center gap-1.5">
           {badge ? (
             <ScreenBadge tone="accent" size="micro">
               {badge}
@@ -122,16 +130,21 @@ function TriggerButton({
 }
 
 function OptionRow({
+  role = 'checkbox',
   testID,
   label,
   active,
   onPress,
   trailingLabel,
+  spokenLabel = label,
 }: OptionRowProps) {
   return (
     <Pressable
       testID={testID}
       onPress={onPress}
+      accessibilityRole={role}
+      accessibilityLabel={spokenLabel}
+      accessibilityState={{ checked: active }}
       className={joinClassNames(
         'flex-row items-center justify-between rounded-xl px-3 py-2 active:opacity-80',
       )}
@@ -176,19 +189,90 @@ function getSortSummary(t: (key: string) => string, sort: ModelSortPreference) {
     return '';
   }
 
-  if (sort.field === 'downloaded' || sort.field === 'downloads' || sort.field === 'likes') {
-    return t(activeOption.labelKey);
-  }
-
-  if (sort.field === 'lastModified') {
+  if (sort.field !== 'name') {
     return t(activeOption.labelKey);
   }
 
   return `${t(activeOption.labelKey)} ${sort.direction === 'asc' ? '↑' : '↓'}`;
 }
 
-export const ModelsFilter = ({
+// Below three comfortable rows, give the options their own sheet instead
+// of leaving a narrow strip between the search controls and navigation.
+const MIN_POPOVER_HEIGHT = 168;
+const POPOVER_VERTICAL_INSET = 20;
+
+function OptionsPanel({
+  panel,
+  availableHeight,
   androidContentBlurTargetRef,
+  onClose,
+  children,
+}: Pick<ModelsFilterProps, 'availableHeight' | 'androidContentBlurTargetRef'> & {
+  panel: NonNullable<OpenPanel>;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation();
+  const refreshScene = useAndroidLiquidGlassSceneRefresh();
+  const handleLayout = useCallback(() => refreshScene(), [refreshScene]);
+  const compact = availableHeight !== undefined && availableHeight < MIN_POPOVER_HEIGHT;
+  const testID = `models-${panel}-panel`;
+  const options = (
+    <ScrollView
+      testID={`models-${panel}-scroll`}
+      keyboardShouldPersistTaps="handled"
+      persistentScrollbar
+      style={{
+        flexGrow: 0,
+        maxHeight: compact || availableHeight === undefined ? undefined : availableHeight - POPOVER_VERTICAL_INSET,
+      }}
+    >
+      {children}
+    </ScrollView>
+  );
+
+  if (compact) {
+    return (
+      <Modal testID="models-options-modal" visible transparent animationType="fade" onRequestClose={onClose}>
+        <ScreenModalOverlay>
+          <Pressable className="flex-1" onPress={onClose} accessible={false} />
+          <ScreenSheet testID={testID} androidBlurTargetRef={androidContentBlurTargetRef}>
+            <Box className="mb-2 flex-row items-center gap-2">
+              <Text colorRole="primary" className="min-w-0 flex-1 text-lg font-semibold">
+                {t(panel === 'filter' ? 'models.filtersTitle' : 'models.sortTitle')}
+              </Text>
+              <ScreenIconButton
+                testID="models-options-close"
+                onPress={onClose}
+                accessibilityLabel={t('common.close')}
+                iconName="close"
+              />
+            </Box>
+            {options}
+          </ScreenSheet>
+        </ScreenModalOverlay>
+      </Modal>
+    );
+  }
+
+  return (
+    <EffectSurface
+      testID={testID}
+      androidBlurTargetRef={androidContentBlurTargetRef}
+      material={{ role: 'overlay', variant: 'popover', tone: 'neutral' }}
+      shape="md"
+      className="mt-1.5 p-1.5"
+      onLayout={handleLayout}
+    >
+      {options}
+    </EffectSurface>
+  );
+}
+
+export const ModelsFilter = ({
+  availableHeight,
+  androidContentBlurTargetRef,
+  onTriggerRowLayout,
   filters,
   sort,
   onFitsInRamToggle,
@@ -199,17 +283,21 @@ export const ModelsFilter = ({
 }: ModelsFilterProps) => {
   const { t } = useTranslation();
   const { colors } = useTheme();
-  const requestAndroidLiquidGlassSceneRefresh = useAndroidLiquidGlassSceneRefresh();
   const [openPanel, setOpenPanel] = useState<OpenPanel>(null);
   const activeFilterCount = getActiveFilterCount(filters);
   const hasActiveFilters = activeFilterCount > 0;
   const sortSummary = getSortSummary(t, sort);
-  const handlePanelLayout = useCallback(() => {
-    requestAndroidLiquidGlassSceneRefresh();
-  }, [requestAndroidLiquidGlassSceneRefresh]);
+  const spokenSort = sort.field === 'name'
+    ? t(sort.direction === 'asc' ? 'models.sortNameAscending' : 'models.sortNameDescending')
+    : sortSummary;
+  const closePanel = () => setOpenPanel(null);
+  const togglePanel = (panel: NonNullable<OpenPanel>) => {
+    Keyboard.dismiss();
+    setOpenPanel((current) => current === panel ? null : panel);
+  };
   return (
     <Box>
-      <Box className="flex-row gap-1.5">
+      <Box testID="models-filter-triggers" onLayout={onTriggerRowLayout} className="flex-row gap-1.5">
         <TriggerButton
           androidContentBlurTargetRef={androidContentBlurTargetRef}
           testID="models-filter-toggle"
@@ -217,9 +305,7 @@ export const ModelsFilter = ({
           label={t('models.filtersTitle')}
           badge={hasActiveFilters ? String(activeFilterCount) : undefined}
           isOpen={openPanel === 'filter'}
-          onPress={() => {
-            setOpenPanel((current) => current === 'filter' ? null : 'filter');
-          }}
+          onPress={() => togglePanel('filter')}
         />
         <TriggerButton
           androidContentBlurTargetRef={androidContentBlurTargetRef}
@@ -227,21 +313,18 @@ export const ModelsFilter = ({
           iconName="sort"
           label={t('models.sortTitle')}
           summary={sortSummary}
+          spokenSummary={spokenSort}
           isOpen={openPanel === 'sort'}
-          onPress={() => {
-            setOpenPanel((current) => current === 'sort' ? null : 'sort');
-          }}
+          onPress={() => togglePanel('sort')}
         />
       </Box>
 
       {openPanel === 'filter' ? (
-        <EffectSurface
-          testID="models-filter-panel"
-          androidBlurTargetRef={androidContentBlurTargetRef}
-          material={{ role: 'overlay', variant: 'popover', tone: 'neutral' }}
-          shape="md"
-          className="mt-1.5 p-1.5"
-          onLayout={handlePanelLayout}
+        <OptionsPanel
+          panel="filter"
+          availableHeight={availableHeight}
+          androidContentBlurTargetRef={androidContentBlurTargetRef}
+          onClose={closePanel}
         >
           {hasActiveFilters ? (
             <Box className="mb-1.5 flex-row justify-end">
@@ -283,59 +366,44 @@ export const ModelsFilter = ({
               />
             ))}
           </Box>
-        </EffectSurface>
+        </OptionsPanel>
       ) : null}
 
       {openPanel === 'sort' ? (
-        <EffectSurface
-          testID="models-sort-panel"
-          androidBlurTargetRef={androidContentBlurTargetRef}
-          material={{ role: 'overlay', variant: 'popover', tone: 'neutral' }}
-          shape="md"
-          className="mt-1.5 p-1.5"
-          onLayout={handlePanelLayout}
+        <OptionsPanel
+          panel="sort"
+          availableHeight={availableHeight}
+          androidContentBlurTargetRef={androidContentBlurTargetRef}
+          onClose={closePanel}
         >
           <Box className="gap-1">
             {SORT_OPTIONS.map((option) => {
               const isActive = sort.field === option.field;
-              const nextDirection =
-                option.field === 'downloaded'
-                || option.field === 'downloads'
-                || option.field === 'likes'
-                || option.field === 'lastModified'
-                  ? 'desc'
-                  : isActive && sort.direction === 'asc'
-                    ? 'desc'
-                    : 'asc';
-              const trailingLabel =
-                option.field === 'downloaded'
-                || option.field === 'downloads'
-                || option.field === 'likes'
-                || option.field === 'lastModified'
-                  ? undefined
-                  : isActive
-                    ? (sort.direction === 'asc' ? '↑' : '↓')
-                    : undefined;
+              const byName = option.field === 'name';
+              const nextDirection = byName && (!isActive || sort.direction !== 'asc') ? 'asc' : 'desc';
+              const trailingLabel = byName && isActive ? (sort.direction === 'asc' ? '↑' : '↓') : undefined;
 
               return (
                 <OptionRow
                   key={option.field}
+                  role="radio"
                   testID={`sort-option-${option.field}`}
                   label={t(option.labelKey)}
                   active={isActive}
                   trailingLabel={trailingLabel}
+                  spokenLabel={isActive ? spokenSort : undefined}
                   onPress={() => {
                     onSortChange({
                       field: option.field,
                       direction: nextDirection,
                     });
-                    setOpenPanel(null);
+                    closePanel();
                   }}
                 />
               );
             })}
           </Box>
-        </EffectSurface>
+        </OptionsPanel>
       ) : null}
     </Box>
   );

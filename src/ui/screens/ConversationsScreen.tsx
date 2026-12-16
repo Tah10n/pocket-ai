@@ -1,17 +1,18 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Modal, type View } from 'react-native';
+import { Alert, type View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { FlashList, ListRenderItem } from '@shopify/flash-list';
+import { FlashList, type FlashListRef, type ListRenderItem } from '@shopify/flash-list';
 import { useIsFocused } from '@react-navigation/native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Box } from '@/components/ui/box';
 import { Button, ButtonText } from '@/components/ui/button';
-import { HeaderBar } from '@/components/ui/HeaderBar';
+import { ScrollView } from '@/components/ui/scroll-view';
+import { KeyboardAwareModal, useShortKeyboardViewport } from '@/components/ui/ModalKeyboardBoundary';
+import { HeaderBar, HeaderCreateAction } from '@/components/ui/HeaderBar';
 import { MaterialSymbols } from '@/components/ui/MaterialSymbols';
 import { Pressable } from '@/components/ui/pressable';
 import {
-  ScreenActionPill,
   ScreenAndroidContentBlurTarget,
   ScreenBadge,
   ScreenCard,
@@ -29,9 +30,9 @@ import {
 import { Text, composeTextRole } from '@/components/ui/text';
 import { useChatSession } from '../../hooks/useChatSession';
 import { useConversationIndex } from '../../hooks/useConversationIndex';
+import { ConversationTimestamp } from '@/components/ui/ConversationTimestamp';
 import { ConversationIndexItem } from '../../types/chat';
 import {
-  formatConversationUpdatedAt,
   getConversationModelLabel,
   matchesConversationSearch,
 } from '../../utils/conversations';
@@ -77,8 +78,27 @@ function formatRetentionLabel(days: number | null, t: (key: string, options?: Re
   return t('conversations.retention.daysShort', { count: days });
 }
 
-function ConversationsScreenContent() {
+function RenameHeader({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
+  if (useShortKeyboardViewport()) return null;
+  return (
+    <Box className="mb-3 flex-row items-start justify-between gap-4">
+      <Text colorRole="primary" className="min-w-0 flex-1 text-lg font-semibold">
+        {t('conversations.renameTitle')}
+      </Text>
+
+      <ScreenIconButton
+        onPress={onClose}
+        accessibilityLabel={t('common.cancel')}
+        iconName="close"
+      />
+    </Box>
+  );
+}
+
+function ConversationsScreenContent() {
+  const short = useShortKeyboardViewport();
+  const { t, i18n: { language } } = useTranslation();
   const { colors } = useTheme();
   const headerInset = useFloatingHeaderInset();
   const insets = useSafeAreaInsets();
@@ -104,6 +124,7 @@ function ConversationsScreenContent() {
   const [chatRetentionDays, setChatRetentionDays] = useState<number | null>(() => getSettings().chatRetentionDays);
   const [isRetentionExpanded, setRetentionExpanded] = useState(false);
   const contentBlurTargetRef = useRef<View | null>(null);
+  const listRef = useRef<FlashListRef<ConversationIndexItem>>(null);
   const handleBack = useCallback(() => {
     if (canGoBack) {
       router.back();
@@ -119,13 +140,17 @@ function ConversationsScreenContent() {
     )
   ), [conversationIndex, deferredSearchQuery]);
 
+  // A new query or collapsing the retention panel can remove a tall list header.
+  // Show the first match even when the previous content was scrolled far down.
+  useEffect(() => {
+    if (!isRetentionExpanded) {
+      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    }
+  }, [deferredSearchQuery, isRetentionExpanded]);
+
   const activeRetentionOption = useMemo(
     () => CHAT_RETENTION_OPTIONS.find((option) => option.days === chatRetentionDays) ?? CHAT_RETENTION_OPTIONS[0],
     [chatRetentionDays],
-  );
-  const editingConversation = useMemo(
-    () => conversationIndex.find((conversation) => conversation.id === editingThreadId) ?? null,
-    [conversationIndex, editingThreadId],
   );
 
   useEffect(() => {
@@ -268,7 +293,7 @@ function ConversationsScreenContent() {
         }}
         accessibilityRole="button"
         accessibilityLabel={t('conversations.retention.title')}
-        accessibilityState={{ disabled: isGenerationBusy }}
+        accessibilityState={{ disabled: isGenerationBusy, expanded: isRetentionExpanded }}
         disabled={isGenerationBusy}
         className="active:opacity-80"
       >
@@ -276,7 +301,7 @@ function ConversationsScreenContent() {
           <ScreenIconTile iconName="history" tone="accent" className="mt-0.5" />
 
           <Box className="min-w-0 flex-1">
-            <Box className="flex-row items-center justify-between gap-3">
+            <Box className="flex-row flex-wrap items-center justify-between gap-2">
               <Text colorRole="primary" className={composeTextRole('sectionTitle')}>
                 {t('conversations.retention.title')}
               </Text>
@@ -377,7 +402,7 @@ function ConversationsScreenContent() {
             </Box>
 
             <Text colorRole="tertiary" className={composeTextRole('caption', 'mt-1.5')}>
-              {getConversationModelLabel(item.modelId)} • {t('chat.messageCount', { count: item.messageCount })} • {formatConversationUpdatedAt(item.updatedAt)}
+              {getConversationModelLabel(item.modelId)} • {t('chat.messageCount', { count: item.messageCount })} • <ConversationTimestamp timestamp={item.updatedAt} />
             </Text>
 
             {item.lastMessagePreview ? (
@@ -428,34 +453,29 @@ function ConversationsScreenContent() {
         style={{ flex: 1 }}
         testID="conversations-content-blur-target"
       >
-        <HeaderBar
-          testID="conversations-header"
-          title={t('conversations.title')}
-          subtitle={t('conversations.subtitle')}
-          onBack={isGenerationBusy ? undefined : handleBack}
-          backAccessibilityLabel={t('chat.headerBackAccessibilityLabel')}
-          rightAccessory={(
-            <ScreenActionPill
-              testID="start-new-chat"
-              onPress={handleStartNewChat}
-              accessibilityLabel={t('conversations.newChat')}
-              disabled={isGenerationBusy}
-              tone="primary"
-              size="lg"
-              className="shrink-0"
-            >
-              <MaterialSymbols name="edit-square" size="sm" colorRole="onAccent" />
-              <Text colorRole="onAccent" className="text-sm font-semibold">
-                {t('conversations.newChat')}
-              </Text>
-            </ScreenActionPill>
-          )}
-        />
+        {!short ? (
+          <HeaderBar
+            testID="conversations-header"
+            title={t('conversations.title')}
+            subtitle={t('conversations.subtitle')}
+            onBack={isGenerationBusy ? undefined : handleBack}
+            backAccessibilityLabel={t('chat.headerBackAccessibilityLabel')}
+            rightAccessory={(
+              <HeaderCreateAction
+                icon="edit-square"
+                testID="start-new-chat"
+                onPress={handleStartNewChat}
+                label={t('conversations.newChat')}
+                disabled={isGenerationBusy}
+              />
+            )}
+          />
+        ) : null}
 
         <ScreenContent
           className="flex-1"
           respectFloatingHeader={false}
-          style={{ paddingTop: headerInset + 8 }}
+          style={{ paddingTop: (short ? insets.top : headerInset) + 8, paddingBottom: 0 }}
         >
           <ScreenStack className="flex-1" gap="compact">
             <ScreenInlineInput
@@ -464,7 +484,10 @@ function ConversationsScreenContent() {
               accessibilityLabel={t('conversations.searchPlaceholder')}
               placeholder={t('conversations.searchPlaceholder')}
               value={searchQuery}
-              onChangeText={setSearchQuery}
+              onChangeText={text => {
+                setSearchQuery(text);
+                if (text) setRetentionExpanded(false);
+              }}
               leadingAccessory={<MaterialSymbols colorRole="tertiary" name="search" size="sm" className=" " />}
               trailingAccessory={searchQuery.length > 0 ? (
                 <ScreenIconButton
@@ -481,77 +504,69 @@ function ConversationsScreenContent() {
               ) : null}
             />
 
-            {renderRetentionCard()}
+            <Box className="flex-1">
+              <FlashList
+                ref={listRef}
+                testID="conversations-list"
+                data={filteredConversations}
+                keyExtractor={(item) => item.id}
+                renderItem={renderItem}
+                extraData={language}
+                keyboardShouldPersistTaps="handled"
+                maintainVisibleContentPosition={{ disabled: true }}
+                contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
+                ItemSeparatorComponent={() => <Box className="h-2" />}
+                ListHeaderComponent={!short && !searchQuery ? (
+                  <Box className="mb-2">{renderRetentionCard()}</Box>
+                ) : null}
+                ListEmptyComponent={(
+                  <Box className="pt-4">
+                    <ScreenCard padding="compact">
+                      <ScreenIconTile
+                        iconName={conversationIndex.length === 0 ? 'forum' : 'search'}
+                        tone="accent"
+                        size="lg"
+                        iconSize="xl"
+                        className="h-10 w-10 rounded-xl"
+                      />
 
-            {filteredConversations.length > 0 ? (
-              <Box className="flex-1">
-                <FlashList
-                  data={filteredConversations}
-                  keyExtractor={(item) => item.id}
-                  renderItem={renderItem}
-                  keyboardShouldPersistTaps="handled"
-                  contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
-                  ItemSeparatorComponent={() => <Box className="h-2" />}
-                />
-              </Box>
-            ) : (
-              <Box className="flex-1 pt-4">
-                <ScreenCard padding="compact">
-                  <ScreenIconTile
-                    iconName={conversationIndex.length === 0 ? 'forum' : 'search'}
-                    tone="accent"
-                    size="lg"
-                    iconSize="xl"
-                    className="h-10 w-10 rounded-xl"
-                  />
+                      <Text colorRole="primary" className={composeTextRole('screenTitle', 'mt-3')}>
+                        {conversationIndex.length === 0 ? t('conversations.emptyTitle') : t('conversations.emptySearchTitle')}
+                      </Text>
 
-                  <Text colorRole="primary" className={composeTextRole('screenTitle', 'mt-3')}>
-                    {conversationIndex.length === 0 ? t('conversations.emptyTitle') : t('conversations.emptySearchTitle')}
-                  </Text>
+                      <Text colorRole="secondary" className={composeTextRole('bodyMuted', 'mt-2')}>
+                        {conversationIndex.length === 0
+                          ? t('conversations.emptyDescription')
+                          : t('conversations.emptySearchDescription')}
+                      </Text>
 
-                  <Text colorRole="secondary" className={composeTextRole('bodyMuted', 'mt-2')}>
-                    {conversationIndex.length === 0
-                      ? t('conversations.emptyDescription')
-                      : t('conversations.emptySearchDescription')}
-                  </Text>
-
-                  {conversationIndex.length === 0 ? null : (
-                    <Button action="secondary" size="sm" className="mt-5 self-start" onPress={() => setSearchQuery('')}>
-                      <ButtonText>{t('common.clear')}</ButtonText>
-                    </Button>
-                  )}
-                </ScreenCard>
-              </Box>
-            )}
+                      {conversationIndex.length === 0 ? null : (
+                        <Button action="secondary" size="sm" className="mt-5 self-start" onPress={() => setSearchQuery('')}>
+                          <ButtonText>{t('common.clear')}</ButtonText>
+                        </Button>
+                      )}
+                    </ScreenCard>
+                  </Box>
+                )}
+              />
+            </Box>
           </ScreenStack>
         </ScreenContent>
       </ScreenAndroidContentBlurTarget>
 
-      <Modal visible={editingThreadId !== null} animationType="fade" transparent onRequestClose={resetRenameState}>
-        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }} keyboardVerticalOffset={0}>
-          <ScreenModalOverlay>
-            <Pressable className="flex-1" onPress={resetRenameState} />
-            <ScreenSheet androidBlurTargetRef={contentBlurTargetRef}>
-              <Box className="mb-5 flex-row items-start justify-between gap-4">
-                <Box className="min-w-0 flex-1">
-                  <Text colorRole="primary" className="text-lg font-semibold  ">
-                    {t('conversations.renameTitle')}
-                  </Text>
-                  <Text colorRole="tertiary" className="mt-1 text-sm leading-5  ">
-                    {editingConversation?.title ?? t('conversations.renameLabel')}
-                  </Text>
-                </Box>
-
-                <ScreenIconButton
-                  onPress={resetRenameState}
-                  accessibilityLabel={t('common.cancel')}
-                  iconName="close"
-                />
-              </Box>
-
+      <KeyboardAwareModal visible={editingThreadId !== null} animationType="fade" transparent onRequestClose={resetRenameState}>
+        <ScreenModalOverlay>
+          <Pressable className="flex-1" onPress={resetRenameState} />
+          <ScreenSheet androidBlurTargetRef={contentBlurTargetRef}>
+            <ScrollView
+              testID="rename-conversation-scroll"
+              style={{ flexGrow: 0, flexShrink: 1 }}
+              keyboardShouldPersistTaps="handled"
+            >
+              <RenameHeader onClose={resetRenameState} />
               <ScreenInlineInput
                 testID={editingThreadId ? `rename-input-${editingThreadId}` : 'rename-input'}
-                className="mt-1"
+                accessibilityLabel={t('conversations.renamePlaceholder')}
                 placeholder={t('conversations.renamePlaceholder')}
                 value={editingTitle}
                 onChangeText={setEditingTitle}
@@ -573,17 +588,17 @@ function ConversationsScreenContent() {
                   <ButtonText>{t('common.save')}</ButtonText>
                 </Button>
               </Box>
-            </ScreenSheet>
-          </ScreenModalOverlay>
-        </KeyboardAvoidingView>
-      </Modal>
+            </ScrollView>
+          </ScreenSheet>
+        </ScreenModalOverlay>
+      </KeyboardAwareModal>
     </>
   );
 }
 
 export function ConversationsScreen() {
   return (
-    <ScreenRoot>
+    <ScreenRoot avoidKeyboard>
       <ConversationsScreenContent />
     </ScreenRoot>
   );

@@ -1,12 +1,14 @@
 import React, { useEffect } from 'react';
 import { Text } from '@/components/ui/text';
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withRepeat,
   withTiming,
   Easing,
 } from 'react-native-reanimated';
+import { useMotionPreferences } from '../../hooks/useDeviceMetrics';
 
 /**
  * Smooth blinking cursor appended to streaming AI text.
@@ -14,17 +16,13 @@ import Animated, {
  */
 const AnimatedText = Animated.createAnimatedComponent(Text);
 
-export const StreamingCursor = ({
-  compact = false,
-  reduceMotion = false,
-}: {
-  compact?: boolean;
-  reduceMotion?: boolean;
-}) => {
+export const StreamingCursor = ({ reduceMotion = false }: { reduceMotion?: boolean }) => {
   const opacity = useSharedValue(1);
+  const motion = useMotionPreferences();
+  const isStatic = reduceMotion || motion.motionPreset === 'minimal';
 
   useEffect(() => {
-    if (reduceMotion) {
+    if (isStatic) {
       opacity.value = 1;
       return;
     }
@@ -34,7 +32,8 @@ export const StreamingCursor = ({
       -1, // infinite repeat
       true  // reverse each cycle
     );
-  }, [opacity, reduceMotion]);
+    return () => cancelAnimation(opacity);
+  }, [opacity, isStatic]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     opacity: opacity.value,
@@ -45,9 +44,7 @@ export const StreamingCursor = ({
       colorRole="tertiary"
       accessible={false}
       importantForAccessibility="no"
-      className={compact
-        ? 'text-xs leading-4 opacity-60'
-        : 'text-sm leading-6 opacity-70'}
+      className="text-sm leading-6 opacity-70"
       style={animatedStyle}
     >
       ▏

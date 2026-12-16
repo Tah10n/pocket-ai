@@ -100,6 +100,26 @@ jest.mock('../../../src/components/ui/MaterialSymbols', () => {
 });
 
 describe('SearchHeader', () => {
+  it.each(['all', 'downloaded'] as const)('preserves exact model identifiers in %s search', activeTab => {
+    const { getByTestId } = render(
+      <SearchHeader searchQuery="" activeTab={activeTab} onTabChange={jest.fn()} onSearchChange={jest.fn()} />,
+    );
+    const { autoCapitalize, autoCorrect, spellCheck } = getByTestId('models-search-input').props;
+    expect({ autoCapitalize, autoCorrect, spellCheck }).toEqual({
+      autoCapitalize: 'none', autoCorrect: false, spellCheck: false,
+    });
+  });
+
+  it('labels the downloaded search as local, including for screen readers', () => {
+    const { getByTestId } = render(
+      <SearchHeader searchQuery="" activeTab="downloaded" onTabChange={jest.fn()} onSearchChange={jest.fn()} />,
+    );
+    expect(getByTestId('models-search-input').props).toMatchObject({
+      accessibilityLabel: 'models.searchDownloadedPlaceholder',
+      placeholder: 'models.searchDownloadedPlaceholder',
+    });
+  });
+
   it('keeps only the title and storage action in the blurred header', () => {
     const androidContentBlurTargetRef = { current: null };
     const onControlsContentOffsetChange = jest.fn();
@@ -134,6 +154,9 @@ describe('SearchHeader', () => {
       embedded: true,
       variant: 'composer',
     }));
+    expect(screen.getByTestId('models-search-glass').props.className.split(' ')).toContain('min-h-12');
+    expect(screen.getByTestId('models-tabs-glass').props.className.split(' ')).toContain('min-h-10');
+    expect(screen.getByTestId('models-tab-control').props.className.split(' ')).not.toContain('h-full');
     expect(screen.getByTestId('models-tabs-glass').props.androidBlurTargetRef)
       .toBe(androidContentBlurTargetRef);
     expect(screen.getByTestId('models-tab-control').props).toEqual(expect.objectContaining({
@@ -147,6 +170,10 @@ describe('SearchHeader', () => {
       nativeEvent: { layout: { height: 94 } },
     });
     expect(onControlsContentOffsetChange).toHaveBeenCalledWith(152);
+    fireEvent(screen.getByTestId('models-catalog-controls-base'), 'layout', {
+      nativeEvent: { layout: { height: 112 } },
+    });
+    expect(onControlsContentOffsetChange).toHaveBeenLastCalledWith(170);
   });
 
   it('keeps the catalog inset fixed when a filter popover expands the floating controls', () => {

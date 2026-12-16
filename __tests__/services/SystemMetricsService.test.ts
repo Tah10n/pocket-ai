@@ -1,10 +1,12 @@
 import { NativeModules, Platform } from 'react-native';
 import {
   getAppCacheDirectorySizeBytes,
+  getFreshMemorySnapshot,
   getSystemMemorySnapshot,
   invalidateAppCacheDirectorySizeMeasurement,
 } from '../../src/services/SystemMetricsService';
 import { performanceMonitor } from '../../src/services/PerformanceMonitor';
+import { validateAuxiliaryModelBeforeInit } from '../../src/services/AuxiliaryModelAdmission';
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -34,6 +36,47 @@ describe('SystemMetricsService', () => {
 
   afterEach(() => {
     performanceMonitor.setEnabled(false);
+  });
+
+  it.each([false, true])('waits out an earlier model read and shares the new one (failed=%s)', async failed => {
+    const read = NativeModules.SystemMetrics.getMemorySnapshot as jest.Mock;
+    const initial = createDeferred<unknown>();
+    const snapshot = { totalBytes: 8e9, availableBytes: 4e9, usedBytes: 4e9, appUsedBytes: 400e6 };
+    read.mockReturnValueOnce(initial.promise).mockResolvedValueOnce({ ...snapshot, appUsedBytes: 800e6 });
+    const old = getSystemMemorySnapshot().catch(() => null);
+    const options = { afterInFlight: true };
+    const fresh = Promise.allSettled([getFreshMemorySnapshot(0, options), getFreshMemorySnapshot(0, options)]);
+    expect(read).toHaveBeenCalledTimes(1);
+    if (failed) initial.reject(new Error('stale'));
+    else initial.resolve(snapshot);
+    await old;
+    for (const next of await fresh) {
+      expect(next).toMatchObject({ status: 'fulfilled', value: { appUsedBytes: 800e6 } });
+    }
+    expect(read).toHaveBeenCalledTimes(2);
+    await expect(getFreshMemorySnapshot(5000)).resolves.toMatchObject({ appUsedBytes: 800e6 });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([true, false])('bases auxiliary admission on the reading after chat detaches (lowMemory=%s)', async lowMemory => {
+    const read = NativeModules.SystemMetrics.getMemorySnapshot as jest.Mock;
+    const earlier = createDeferred<unknown>();
+    const memory = { totalBytes: 8e9, availableBytes: 4e9, freeBytes: 1e9, pressureLevel: 'normal' };
+    read.mockReturnValueOnce(earlier.promise).mockResolvedValueOnce({ ...memory, lowMemory });
+    const display = getSystemMemorySnapshot();
+    const admission = validateAuxiliaryModelBeforeInit({
+      requiredBytes: 300e6,
+      assertCurrent: () => undefined,
+      validateFile: async () => 'embedding.gguf',
+      memoryError: code => new Error(code),
+    });
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(1);
+    earlier.resolve({ ...memory, lowMemory: !lowMemory });
+    await display;
+    if (lowMemory) await expect(admission).rejects.toThrow('memory_insufficient');
+    else await expect(admission).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('prefers Android app PSS for app memory when the native snapshot provides it', async () => {

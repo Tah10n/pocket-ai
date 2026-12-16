@@ -1,4 +1,5 @@
 import type { HuggingFaceModelCardData, ReadmeFrontMatterValue, ReadmeModelData } from '../types/huggingFace';
+import { stripModelDescriptionMarkup } from '../utils/modelDescription';
 
 const README_SUMMARY_MAX_LENGTH = 320;
 
@@ -29,23 +30,20 @@ function extractReadmeSummaryFromBody(body: string): string | undefined {
     return undefined;
   }
 
-  const paragraphs = body
-    .split(/\n\s*\n/)
-    .map((paragraph) => paragraph.trim())
-    .filter((paragraph) => isReadableReadmeParagraph(paragraph))
-    .map((paragraph) => stripMarkdown(paragraph))
-    .filter((paragraph) => paragraph.length >= 24);
+  for (const block of body.split(/\n\s*\n/)) {
+    const paragraph = block.trim();
+    if (!isReadableReadmeParagraph(paragraph)) continue;
+    const summary = stripMarkdown(paragraph);
+    if (summary.length < 24) continue;
+    if (summary.length <= README_SUMMARY_MAX_LENGTH) return summary;
 
-  const summary = paragraphs[0];
-  if (!summary) {
-    return undefined;
+    const space = summary.lastIndexOf(' ', README_SUMMARY_MAX_LENGTH);
+    const excerpt = space >= README_SUMMARY_MAX_LENGTH * 0.75
+      ? summary.slice(0, space)
+      : summary.slice(0, README_SUMMARY_MAX_LENGTH).replace(/[\uD800-\uDBFF]$/u, '');
+    return `${excerpt}...`;
   }
-
-  if (summary.length <= README_SUMMARY_MAX_LENGTH) {
-    return summary;
-  }
-
-  return `${summary.slice(0, README_SUMMARY_MAX_LENGTH).trimEnd()}...`;
+  return undefined;
 }
 
 export function parseReadmeFrontMatter(frontMatter: string): Record<string, ReadmeFrontMatterValue> {
@@ -122,6 +120,8 @@ function mapReadmeFrontMatterToCardData(
   const modelType = getFrontMatterString(frontMatter, 'model_type');
 
   const cardData: Partial<HuggingFaceModelCardData> = {};
+  const pipelineTag = getFrontMatterString(frontMatter, 'pipeline_tag');
+  if (pipelineTag) cardData.pipeline_tag = pipelineTag;
   if (baseModels?.length) {
     cardData.base_model = baseModels.length === 1 ? baseModels[0] : baseModels;
   }
@@ -216,11 +216,18 @@ function isReadableReadmeParagraph(paragraph: string): boolean {
     return false;
   }
 
+  if (paragraph.startsWith('<')) {
+    // A model card often starts with a centered navigation bar or badge links.
+    const opening = /^<p(?:\s[^>]*)?>/iu.exec(paragraph);
+    if (!opening) return false;
+    const content = paragraph.slice(opening[0].length).trimStart();
+    return !/^<a\b/iu.test(content) && !content.includes('|');
+  }
+
   return !(
     paragraph.startsWith('#')
     || paragraph.startsWith('![')
     || paragraph.startsWith('[')
-    || paragraph.startsWith('<')
     || paragraph.startsWith('|')
     || paragraph.startsWith('```')
     || paragraph.startsWith('---')
@@ -228,12 +235,12 @@ function isReadableReadmeParagraph(paragraph: string): boolean {
 }
 
 export function stripMarkdown(text: string): string {
-  return text
-    .replace(/!\[[^\]]*]\([^)]*\)/g, ' ')
-    .replace(/\[([^\]]+)]\([^)]*\)/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/[*_~>#-]/g, ' ')
+  return stripModelDescriptionMarkup(text)
+    .replace(/^\s*(?:#{1,6}|>|[-+*])\s+/gm, '')
+    .replace(/`|\*\*|~~|__/g, '')
+    .replace(/(^|[\s(])([_*])([^*_\n]+)\2(?=$|[\s).,;:!?])/g, '$1$3')
     .replace(/\s+/g, ' ')
+    .replace(/ ([.,;:!?])/g, '$1')
     .trim();
 }
 

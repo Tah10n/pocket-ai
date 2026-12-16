@@ -5,10 +5,12 @@ import {
   getModelVisionCapabilityStatusLabelKey,
   resolveEffectiveActiveVariantNativeSupport,
 } from '@/utils/modelCapabilities';
+import { stripModelDescriptionMarkup } from '@/utils/modelDescription';
 import { getShortModelLabel } from '@/utils/modelLabel';
 import {
-  formatModelFileSize,
+  formatModelSizeBreakdown,
   getModelDisplayArtifactSizeBytes,
+  getModelDisplayFileSizeBytes,
   getModelDisplayProjectorCandidates,
   getModelDisplaySelectedProjectorId,
 } from '@/utils/modelSize';
@@ -37,8 +39,6 @@ export interface ModelDetailsMetadataItem {
 type Translate = (key: string) => string;
 
 const MARKDOWN_TABLE_DELIMITER_ROW = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/u;
-const MARKDOWN_AUTOLINK = /<((?:https?:\/\/|mailto:)[^<>\s]+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})>/giu;
-const HTML_TAG = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*?)?\s*\/?>/gu;
 
 function findMarkdownTableStart(value: string): number | null {
   const lines = value.split('\n');
@@ -74,11 +74,7 @@ export function formatModelDetailsDescription(
     return undefined;
   }
 
-  let formatted = source
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\[([^\]]+)]\([^)]*\)/g, '$1')
-    .replace(MARKDOWN_AUTOLINK, '$1')
-    .replace(HTML_TAG, ' ');
+  let formatted = stripModelDescriptionMarkup(source);
 
   const tableStart = findMarkdownTableStart(formatted);
   if (tableStart !== null) {
@@ -114,12 +110,12 @@ export function formatModelDetailsDescription(
   return formatted || undefined;
 }
 
-function formatCount(value: number | null | undefined, fallback: string): string {
+function formatCount(value: number | null | undefined, fallback: string, formatter: Intl.NumberFormat): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     return fallback;
   }
 
-  return new Intl.NumberFormat().format(Math.round(value));
+  return formatter.format(Math.round(value));
 }
 
 function extractModelParameterSizeLabel(signal: string): string | undefined {
@@ -259,9 +255,18 @@ export function getModelDetailsAccessBadge(
 export function buildModelDetailsHeroMetrics(
   model: ModelMetadata,
   t: Translate,
+  language?: string,
 ): ModelDetailsMetricItem[] {
-  const displaySize = getModelDisplayArtifactSizeBytes(model);
+  const fileSize = getModelDisplayFileSizeBytes(model, getActiveModelVariant(model));
+  const displaySize = getModelDisplayArtifactSizeBytes(model, fileSize);
+  const { fileLabel, combinedLabel } = formatModelSizeBreakdown(
+    fileSize,
+    displaySize,
+    t('models.sizeUnknown'),
+    language,
+  );
   const accessStateLabel = getModelDetailsAccessStateLabel(model.accessState, t);
+  const countFormat = new Intl.NumberFormat(/^ru(?:[-_]|$)/i.test(language ?? '') ? 'ru-RU' : 'en-US');
   const accessTone: ModelDetailsTone = model.accessState === ModelAccessState.ACCESS_DENIED
     ? 'warning'
     : model.accessState === ModelAccessState.AUTHORIZED
@@ -272,8 +277,8 @@ export function buildModelDetailsHeroMetrics(
 
   return [
     {
-      label: t('models.fileSizeLabel'),
-      value: formatModelFileSize(displaySize, t('models.sizeUnknown')),
+      label: combinedLabel ? t('models.totalSizeLabel') : t('models.fileSizeLabel'),
+      value: combinedLabel ?? fileLabel,
       iconName: 'storage',
       tone: 'success',
     },
@@ -285,13 +290,13 @@ export function buildModelDetailsHeroMetrics(
     },
     {
       label: t('models.downloadsLabel'),
-      value: formatCount(model.downloads, t('models.metricUnavailable')),
+      value: formatCount(model.downloads, t('models.metricUnavailable'), countFormat),
       iconName: 'download',
       tone: 'info',
     },
     {
       label: t('models.likesLabel'),
-      value: formatCount(model.likes, t('models.metricUnavailable')),
+      value: formatCount(model.likes, t('models.metricUnavailable'), countFormat),
       iconName: 'favorite',
       tone: 'error',
     },

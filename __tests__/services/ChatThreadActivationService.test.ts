@@ -6,6 +6,9 @@ jest.mock('../../src/services/LLMEngineService', () => ({
   llmEngineService: {
     cancelActiveContextOperations: jest.fn().mockResolvedValue('drained'),
     hasActiveCompletion: jest.fn().mockReturnValue(false),
+    hasActiveChatBlockingContextOperation: jest.fn().mockReturnValue(false),
+    getState: jest.fn(),
+    getEffectiveLoadParameters: jest.fn(),
     interruptActiveCompletion: jest.fn().mockResolvedValue(undefined),
     stopCompletion: jest.fn().mockResolvedValue(undefined),
   },
@@ -18,10 +21,12 @@ jest.mock('../../src/services/BackgroundTaskService', () => ({
   },
 }));
 
-import { activateThreadForNavigation } from '../../src/services/ChatThreadActivationService';
+import { activateThreadForNavigation, prepareChatForActiveModel } from '../../src/services/ChatThreadActivationService';
+import { llmEngineService } from '../../src/services/LLMEngineService';
+import { EngineStatus } from '../../src/types/models';
 import * as ChatGenerationService from '../../src/services/ChatGenerationService';
 import { getGenerationParametersForModel } from '../../src/services/SettingsStore';
-import { getChatThreadStorageKey } from '../../src/store/chatPersistence';
+import { CHAT_PERSISTENCE_INDEX_KEY } from '../../src/store/chatPersistence';
 import {
   flushPendingChatPersistenceWrites,
   useChatStore,
@@ -97,7 +102,116 @@ describe('ChatThreadActivationService', () => {
     ChatGenerationService.__resetChatGenerationServiceForTests();
   });
 
-  it('opens an idle existing thread and synchronizes its parameters atomically', () => {
+  describe('prepareChatForActiveModel', () => {
+    const modelId = 'org/ready-b';
+    const ready = { status: EngineStatus.READY, activeModelId: modelId, loadProgress: 1 };
+    const adapter = {
+      artifactId: 'adapter', artifactIdentity: 'adapter-b', baseModelIdentity: 'base-b', scale: 0.5,
+    };
+    const engine = jest.mocked(llmEngineService);
+
+    beforeEach(() => {
+      engine.getState.mockReturnValue(ready);
+      engine.getEffectiveLoadParameters.mockReturnValue({
+        contextSize: 4096, gpuLayers: 0, kvCacheType: 'auto', loraAdapters: [adapter],
+      });
+    });
+
+    it('keeps the draft owner and history, recording one switch with the live adapters and model defaults', () => {
+      const otherId = createThread('org/other');
+      const threadId = createThread('org/old-a');
+      useChatStore.getState().appendMessage(threadId, {
+        id: 'message', role: 'user', state: 'complete', content: 'Earlier message', createdAt: Date.now(),
+      });
+      const before = useChatStore.getState();
+      prepareChatForActiveModel(modelId);
+      prepareChatForActiveModel(modelId);
+      const after = useChatStore.getState();
+
+      expect(after.activeThreadId).toBe(threadId);
+      expect(after.newThreadRevision).toBe(before.newThreadRevision);
+      expect(after.inferenceRevision).toBe(before.inferenceRevision + 1);
+      expect(after.threads[otherId]).toBe(before.threads[otherId]);
+      expect(after.threads[threadId]).toMatchObject({
+        modelId: 'org/old-a',
+        activeModelId: modelId,
+        paramsSnapshot: SYNCHRONIZED_PARAMS,
+        loraSnapshot: [adapter],
+        messages: [
+          ...before.threads[threadId].messages,
+          { kind: 'model_switch', switchFromModelId: 'org/old-a', switchToModelId: modelId },
+        ],
+      });
+      expect(getGenerationParametersForModel).toHaveBeenCalledWith(modelId);
+    });
+
+    it('leaves a new draft and same-model conversations untouched, even during generation', () => {
+      const draft = useChatStore.getState();
+      prepareChatForActiveModel(modelId);
+      expect(useChatStore.getState()).toBe(draft);
+      const threadId = createThread(modelId);
+      setThreadStatus(threadId, 'generating');
+      const before = useChatStore.getState();
+      prepareChatForActiveModel(modelId);
+      expect(useChatStore.getState()).toBe(before);
+      expect(engine.getEffectiveLoadParameters).not.toHaveBeenCalled();
+    });
+
+    it('blocks switches during preparation, persisted generation and native work', () => {
+      const threadId = createThread();
+      const switchModel = () => prepareChatForActiveModel(modelId);
+      const work = ChatGenerationService.beginChatGenerationWork('preparing');
+      try {
+        expect(switchModel).toThrow('engine_busy');
+      } finally {
+        work.finish();
+      }
+      engine.hasActiveCompletion.mockReturnValueOnce(true);
+      expect(switchModel).toThrow('engine_busy');
+      engine.hasActiveChatBlockingContextOperation.mockReturnValueOnce(true);
+      expect(switchModel).toThrow('engine_busy');
+      setThreadStatus(threadId, 'generating');
+      expect(switchModel).toThrow('engine_busy');
+      expect(useChatStore.getState().threads[threadId].messages).toEqual([]);
+    });
+
+    it('rejects a stale card, a borrowed context and an unknown effective profile', () => {
+      createThread();
+      const before = useChatStore.getState();
+      const switchModel = () => prepareChatForActiveModel(modelId);
+      expect(() => prepareChatForActiveModel('org/stale')).toThrow('chat_model_mismatch');
+      engine.getState.mockReturnValueOnce({ ...ready, status: EngineStatus.INITIALIZING });
+      expect(switchModel).toThrow('chat_model_mismatch');
+      engine.getState.mockReturnValueOnce({ ...ready, autotuneOwnerModelId: null });
+      expect(switchModel).toThrow('engine_busy');
+      engine.getState.mockReturnValueOnce({ ...ready, auxiliaryOperation: true });
+      expect(switchModel).toThrow('engine_busy');
+      engine.getEffectiveLoadParameters.mockReturnValueOnce(null);
+      expect(switchModel).toThrow('chat_model_mismatch');
+      expect(useChatStore.getState()).toBe(before);
+    });
+
+    it.each(['busy', 'missing', 'stale', 'persistence_failed'] as const)(
+      'does not navigate on an unsuccessful selection commit (%s)',
+      (status) => {
+        createThread();
+        const before = useChatStore.getState();
+        const commit = jest.spyOn(before, 'commitThreadModelSelection').mockReturnValueOnce(
+          status === 'persistence_failed' ? { status, error: new Error('private detail') } : { status },
+        );
+        try {
+          expect(() => prepareChatForActiveModel(modelId)).toThrow(
+            status === 'busy' ? 'engine_busy' : status === 'persistence_failed' ? 'action_failed' : 'chat_model_mismatch',
+          );
+          expect(useChatStore.getState()).toBe(before);
+        } finally {
+          commit.mockRestore();
+        }
+      },
+    );
+  });
+
+  it('opens an idle existing thread without replacing its parameters with global model defaults', () => {
     const threadA = createThread();
     const threadB = createThread();
     useChatStore.getState().setActiveThread(threadA);
@@ -110,8 +224,8 @@ describe('ChatThreadActivationService', () => {
 
     const state = useChatStore.getState();
     expect(state.activeThreadId).toBe(threadB);
-    expect(state.threads[threadB].paramsSnapshot).toEqual(SYNCHRONIZED_PARAMS);
-    expect(state.inferenceRevision).toBe(revisionBefore + 1);
+    expect(state.threads[threadB].paramsSnapshot).toEqual(STORED_PARAMS);
+    expect(state.inferenceRevision).toBe(revisionBefore);
   });
 
   it('returns already_active without invoking the persistence command', () => {
@@ -232,7 +346,7 @@ describe('ChatThreadActivationService', () => {
       key: string,
       value: unknown,
     ) {
-      if (!didFail && key === getChatThreadStorageKey(threadB)) {
+      if (!didFail && key === CHAT_PERSISTENCE_INDEX_KEY) {
         didFail = true;
         throw writeError;
       }

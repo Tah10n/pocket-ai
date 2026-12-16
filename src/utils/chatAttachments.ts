@@ -17,6 +17,8 @@ import {
   normalizeChatAttachmentLocalUri,
   validateChatImageAttachmentBounds,
 } from './chatImageAttachments';
+import { isPreparedVideoAttachment } from './chatVideoAttachments';
+import { isPreparedVideoMetadata } from './videoClip';
 
 export const MAX_CHAT_ATTACHMENTS_BY_KIND: Record<ChatAttachmentKind, number> = {
   image: 4,
@@ -194,6 +196,7 @@ const VIDEO_ATTACHMENT_EXTENSIONS = new Set([
 const CHAT_ATTACHMENT_SOURCES = new Set<ChatAttachmentSource>([
   'photo_library',
   'document_picker',
+  'microphone',
   'derived_processor',
 ]);
 
@@ -599,12 +602,12 @@ export function getSendableDraftMediaAttachments(
         && draft.audio?.format !== undefined;
     }
 
-    return false;
+    return isPreparedVideoAttachment(draft);
   });
 }
 
 export function validateChatMediaAttachmentLimit(
-  kind: Extract<ChatAttachmentKind, 'audio'>,
+  kind: Extract<ChatAttachmentKind, 'audio' | 'video'>,
   currentCount: number,
   incomingCount = 1,
 ): { ok: true; allowedRemaining: number } | { ok: false; reason: 'limit_exceeded'; allowedRemaining: number } {
@@ -661,7 +664,7 @@ export function resolveChatAttachmentRuntimeInputs(kind: ChatAttachmentKind): Ch
     case 'document':
       return ['document_text'];
     case 'video':
-      return [];
+      return ['video_frames'];
     default:
       return [];
   }
@@ -670,11 +673,11 @@ export function resolveChatAttachmentRuntimeInputs(kind: ChatAttachmentKind): Ch
 export function resolveRequiredNativeCapabilities(kind: ChatAttachmentKind): ChatAttachmentNativeCapability[] {
   switch (kind) {
     case 'image':
+    case 'video':
       return ['vision'];
     case 'audio':
       return ['audio'];
     case 'document':
-    case 'video':
     default:
       return [];
   }
@@ -773,12 +776,23 @@ export function normalizePersistedChatAttachment(
       }
 
       const durationMs = readPositiveInteger(audio.durationMs);
+      const sampleRate = readPositiveInteger(audio.sampleRate);
+      const sampleCount = readPositiveInteger(audio.sampleCount);
+      const sourceSha256 = typeof audio.sourceSha256 === 'string' && /^[a-f0-9]{64}$/u.test(audio.sourceSha256)
+        ? audio.sourceSha256 : undefined;
+      const preparationIdentity = typeof audio.preparationIdentity === 'string' && audio.preparationIdentity.length <= 2048
+        ? audio.preparationIdentity : undefined;
       return {
         ...base,
         kind: 'audio',
         audio: {
           format,
           ...(durationMs !== undefined ? { durationMs } : null),
+          ...(sampleRate !== undefined && sampleRate >= 8000 && sampleRate <= 48000 ? { sampleRate } : null),
+          ...(audio.channels === 1 ? { channels: 1 as const } : null),
+          ...(sampleCount !== undefined && sampleCount <= 48_000 * 30 ? { sampleCount } : null),
+          ...(sourceSha256 ? { sourceSha256 } : null),
+          ...(preparationIdentity ? { preparationIdentity } : null),
         },
       };
     }
@@ -925,6 +939,7 @@ export function normalizePersistedChatAttachment(
           ...(durationMs !== undefined ? { durationMs } : null),
           ...(width !== undefined ? { width } : null),
           ...(height !== undefined ? { height } : null),
+          ...(isPreparedVideoMetadata(video) ? { frameCount: video.frameCount, sha256: video.sha256 } : null),
           derivedAttachmentIds: normalizeStringList(video.derivedAttachmentIds) ?? [],
           samplingVersion,
         },

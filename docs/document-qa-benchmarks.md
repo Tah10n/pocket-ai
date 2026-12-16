@@ -1,6 +1,6 @@
 # Document QA and Benchmarks
 
-Last updated: 2026-08-10
+Last updated: 2026-12-13
 
 Pocket AI's document QA uses only checked-in synthetic fixtures. The Android success corpus
 covers every supported extension: TXT, MD, MARKDOWN, JSON, TSV, CSV, DOC, DOCX, DOCM, ODT,
@@ -61,28 +61,39 @@ test device:
 npm run android:scenarios:documents
 ```
 
-When a personal device already has the production package and replacing it would remove
-downloaded models or chats, install the repository-owned side-by-side QA package instead:
+On a personal device, choose an unused QA package to keep your usual app and chats separate.
 
 ```sh
-npm run android:scenarios:documents -- --isolated-qa-install
+npm run android:scenarios:documents -- --isolated-qa-install --qa-instance docs
 ```
 
-The flag permits only `com.github.tah10n.pocketai.qa`, records that effective application
-ID in the build/install provenance chain, and leaves `com.github.tah10n.pocketai` and its
-private storage untouched. Remove the isolated package after collecting the report with
-`adb uninstall com.github.tah10n.pocketai.qa`.
+This example installs `com.github.tah10n.pocketai.docs.qa`. Omitting `--qa-instance docs` with
+`--isolated-qa-install` selects `com.github.tah10n.pocketai.qa`. The report records the actual
+package ID. After collecting the report, uninstall only the instance created for the run.
 
-PR CI runs this pack only when `android-pack-documents` or the document-pack checkbox is
-selected; the default hosted pack and `android-pack-all` deliberately exclude it. The hosted
+PR CI runs this pack when the `android-pack-documents` label or document-pack checkbox is
+selected. The default hosted pack and `android-pack-all` exclude it. The hosted
 path downloads and verifies one commit-pinned public QA model, and the shipping build rejects
 that bootstrap flag. A local device run must already have one loaded local model.
 
 The model-switch and thread-switch races verify that the attempted switch is rejected while
 document preparation owns the chat, then use the explicit Stop action and wait for complete
-settlement. The runner stages only the pinned fixtures, selects them through
-Android DocumentsUI, and removes the exact staged files and QA-created chats when the
-scenario ends. Formats without a distinct checked-in corpus sample (`.pot`, `.pps`,
+settlement.
+
+Each scenario or benchmark iteration creates a new folder in Downloads and selects the pinned
+fixtures through Android DocumentsUI. Cleanup removes only the staged paths and attempts to
+remove the empty folder. The first test prompt includes a short random marker. Before deleting
+a chat, the runner checks its ID against the initial list and matches the marker, title,
+delete action and confirmation dialog. If it cannot establish ownership, it leaves the chat
+in place.
+
+The initial success check requires a new generation, its document attachments and all
+expected sentinels in one visible app snapshot. During generation each UI dump can take
+up to 15 seconds. A failed dump gets one fresh attempt. An unreadable screen cannot
+confirm that cancellation succeeded. Compare timings only across runs that use the same
+probe policy and prompt format.
+
+Formats without a distinct checked-in corpus sample (`.pot`, `.pps`,
 `.pptm`, `.ppsx`, and `.ppsm`) use the corresponding pinned legacy or OOXML presentation
 bytes under the target extension, matching the native corpus alias contract.
 
@@ -98,9 +109,10 @@ They do not persist document text, prompts, display names, file paths, UI dumps,
 screenshots, logcat, command output, or raw failure messages. Failures and skips use only
 allowlisted stage/code pairs.
 
-The stop, thread-switch, and model-switch races continue checking for stale sentinels for
-35 seconds after invalidation: the native 30-second wall deadline plus a five-second
-delivery margin.
+The stop, thread-switch, and model-switch races check for stale sentinels for 35 seconds
+after invalidation. This covers the 30-second native deadline and five seconds for event
+delivery. Each observation must show the chat QA panel. Leaving the chat or hiding the
+panel fails the check.
 
 ## Android release benchmark
 

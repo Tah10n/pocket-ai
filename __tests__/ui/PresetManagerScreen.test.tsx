@@ -1,10 +1,14 @@
 import React from 'react';
 import { act, fireEvent, render, within } from '@testing-library/react-native';
-import { DeviceEventEmitter, KeyboardAvoidingView, Platform, StyleSheet } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Modal, NativeModules, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { PresetManagerScreen } from '../../src/ui/screens/PresetManagerScreen';
 import { presetManager } from '../../src/services/PresetManager';
-import { getSettings, updateSettings } from '../../src/services/SettingsStore';
+import { getGenerationParametersForModel, getSettings, updateSettings } from '../../src/services/SettingsStore';
+
+import { observeAndroidKeyboardInsets } from '../../src/utils/androidKeyboardInsets';
+
+jest.mock('../../src/utils/androidKeyboardInsets', () => ({ observeAndroidKeyboardInsets: jest.fn() }));
 
 const mockBack = jest.fn();
 const mockReplace = jest.fn();
@@ -48,6 +52,7 @@ jest.mock('../../src/services/PresetManager', () => ({
 }));
 
 jest.mock('../../src/services/SettingsStore', () => ({
+  getGenerationParametersForModel: jest.fn(),
   getSettings: jest.fn(),
   subscribeSettings: jest.fn(() => jest.fn()),
   updateSettings: jest.fn(),
@@ -147,55 +152,85 @@ describe('PresetManagerScreen', () => {
       await Promise.resolve();
     });
 
-    expect(mockPresetManager.addPreset).toHaveBeenCalledWith('My Preset', 'Be concise.');
+    expect(mockPresetManager.addPreset).toHaveBeenCalledWith('My Preset', 'Be concise.', undefined);
     expect(mockUpdateSettings).toHaveBeenCalledWith({ activePresetId: 'preset-new' });
   });
 
-  it('resizes the Android editor form and footer together while the keyboard is open', async () => {
+  it.each([false, true])('captures optional generation settings and can explicitly clear them before save (clear=%s)', async clear => {
+    const generation = { temperature: 0.7, topP: 0.9, topK: 40, minP: 0.05, repetitionPenalty: 1,
+      maxTokens: 512, reasoningEffort: 'auto' as const, seed: null, nProbs: 0, stop: [],
+      template: { jinja: false }, output: { mode: 'json_object' as const } };
+    jest.mocked(getGenerationParametersForModel).mockReturnValue(generation);
+    const screen = await renderScreen();
+    fireEvent.press(screen.getByTestId('preset-manager-add-preset'));
+    fireEvent.changeText(screen.getByTestId('preset-editor-name'), 'Captured');
+    fireEvent.changeText(screen.getByTestId('preset-editor-prompt'), 'Be concise.');
+    fireEvent.press(screen.getByTestId('preset-capture-generation'));
+    expect(screen.getByTestId('preset-clear-generation')).toBeTruthy();
+    if (clear) fireEvent.press(screen.getByTestId('preset-clear-generation'));
+    await act(async () => { fireEvent.press(screen.getByTestId('preset-editor-save')); });
+    expect(mockPresetManager.addPreset).toHaveBeenCalledWith('Captured', 'Be concise.', clear ? undefined : generation);
+  });
+
+  it('places name and instructions before the optional generation controls', async () => {
+    const screen = await renderScreen();
+    fireEvent.press(screen.getByTestId('preset-manager-add-preset'));
+    const fields = within(screen.getByTestId('preset-editor-scroll'))
+      .getAllByTestId(/^(preset-editor-name|preset-editor-prompt|preset-capture-generation)$/);
+    expect(fields.map(field => field.props.testID)).toEqual([
+      'preset-editor-name', 'preset-editor-prompt', 'preset-capture-generation',
+    ]);
+  });
+
+  it('keeps the Android draft on keyboard Back and moves the whole form only by the covered height', async () => {
     const platform = jest.replaceProperty(Platform, 'OS', 'android');
+    const bridge = Object.getOwnPropertyDescriptor(NativeModules, 'PocketKeyboardInsets');
+    Object.defineProperty(NativeModules, 'PocketKeyboardInsets', { configurable: true, value: { observe: jest.fn() } });
+    const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
     const screen = await renderScreen();
     try {
       fireEvent.press(screen.getByTestId('preset-manager-add-preset'));
-      const boundary = screen.UNSAFE_getByType(KeyboardAvoidingView);
-      expect(boundary.props.behavior).toBe('height');
+      fireEvent.changeText(screen.getByTestId('preset-editor-prompt'), 'Still editing');
+      const boundary = screen.getByTestId('modal-keyboard-boundary');
       expect(within(boundary).getByTestId('preset-editor-content')).toBeTruthy();
       expect(within(boundary).getByTestId('preset-editor-save')).toBeTruthy();
       expect(within(boundary).getByTestId('preset-editor-cancel')).toBeTruthy();
       expect(screen.getByTestId('preset-editor-scroll').props.keyboardShouldPersistTaps).toBe('handled');
       expect(screen.getByTestId('preset-editor-scroll').props.keyboardDismissMode).toBe('on-drag');
-
-      await act(async () => {
-        fireEvent(screen.getByTestId('preset-editor-keyboard-boundary'), 'layout', {
-          persist: jest.fn(),
-          nativeEvent: { layout: { x: 0, y: 64, width: 390, height: 780 } },
-        });
-        DeviceEventEmitter.emit('keyboardDidShow', {
-          duration: 0,
-          endCoordinates: { screenX: 0, screenY: 544, width: 390, height: 300 },
-        });
-      });
-      expect(StyleSheet.flatten(screen.getByTestId('preset-editor-keyboard-boundary').props.style))
-        .toMatchObject({ height: 480, flex: 0 });
-
-      await act(async () => {
-        fireEvent(screen.getByTestId('preset-editor-keyboard-boundary'), 'layout', {
-          persist: jest.fn(),
-          nativeEvent: { layout: { x: 0, y: 64, width: 390, height: 480 } },
-        });
-        DeviceEventEmitter.emit('keyboardDidHide', {
-          duration: 0,
-          endCoordinates: { screenX: 0, screenY: 844, width: 390, height: 0 },
-        });
-      });
-      expect(StyleSheet.flatten(screen.getByTestId('preset-editor-keyboard-boundary').props.style))
-        .toMatchObject({ flex: 1 });
-      expect(StyleSheet.flatten(screen.getByTestId('preset-editor-keyboard-boundary').props.style).height)
-        .toBeUndefined();
-      fireEvent.press(screen.getByTestId('preset-editor-cancel'));
+      const change = jest.mocked(observeAndroidKeyboardInsets).mock.calls[0][1];
+      const layout = (height: number) => fireEvent(boundary, 'layout', { nativeEvent: { layout: { height } } });
+      const footer = () => screen.UNSAFE_getAllByType(require('../../src/components/ui/ScreenShell').ScreenContent)
+        .find(node => node.props.testID === 'preset-editor-footer');
+      layout(844);
+      act(() => change(544));
+      expect(StyleSheet.flatten(boundary.props.style).paddingBottom).toBe(300);
+      expect(footer()?.props.includeBottomSafeArea).toBe(false);
+      layout(544);
+      expect(StyleSheet.flatten(boundary.props.style).paddingBottom).toBe(0);
+      const input = screen.getByTestId('preset-editor-prompt');
+      act(() => change(140));
+      const scroll = within(screen.getByTestId('preset-editor-scroll'));
+      expect(scroll.getAllByTestId(/^(preset-editor-save|preset-capture-generation)$/).map(node => node.props.testID))
+        .toEqual(['preset-editor-save', 'preset-capture-generation']);
+      expect(scroll.getByTestId('preset-editor-prompt')).toBe(input);
+      expect(scroll.getByTestId('preset-editor-prompt').props.value).toBe('Still editing');
+      act(() => change(544));
+      expect(scroll.queryByTestId('preset-editor-save')).toBeNull();
+      expect(scroll.getByTestId('preset-editor-prompt')).toBe(input);
+      const back = () => fireEvent(screen.UNSAFE_getByType(Modal), 'requestClose', {});
+      back();
+      expect(dismiss).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('preset-editor-prompt').props.value).toBe('Still editing');
+      act(() => change(null));
+      expect(footer()?.props.includeBottomSafeArea).toBe(true);
+      back();
       expect(screen.queryByTestId('preset-editor-save')).toBeNull();
       expect(mockPresetManager.addPreset).not.toHaveBeenCalled();
     } finally {
       screen.unmount();
+      dismiss.mockRestore();
+      if (bridge) Object.defineProperty(NativeModules, 'PocketKeyboardInsets', bridge);
+      else Reflect.deleteProperty(NativeModules, 'PocketKeyboardInsets');
       platform.restore();
     }
   });

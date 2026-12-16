@@ -16,6 +16,8 @@ export type HuggingFaceModelSummary = {
   pipeline_tag?: string;
   cardData?: HuggingFaceModelCardData;
   gguf?: {
+    'general.type'?: string;
+    'adapter.type'?: string;
     total?: number;
     context_length?: number;
     architecture?: string;
@@ -24,6 +26,7 @@ export type HuggingFaceModelSummary = {
 };
 
 export type HuggingFaceModelCardData = {
+  pipeline_tag?: string;
   model_name?: string;
   model_type?: string;
   base_model?: string | string[];

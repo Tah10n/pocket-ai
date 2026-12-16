@@ -704,6 +704,15 @@ describe('pinned llama.rn bridge and native runtime', () => {
     const selected = [...patterns.matchAll(/"([^"]+)"/gu)].flatMap(match =>
       globSync(match[1], { cwd: packageRoot }).map(file => file.replace(/\\/gu, '/')));
     expect(selected.filter(file => /\.(?:h|hpp)$/u.test(file))).toEqual(['ios/RNLlama.h']);
+    const header = read('ios/RNLlama.h').replace(/\r\n/gu, '\n');
+    const jsonImport = header.match(/#if RNLLAMA_BUILD_FROM_SOURCE\n#import "([^"]+)"\n#else/u);
+    expect(jsonImport?.[1]).toBe('nlohmann/json.hpp');
+    expect(header).toContain('#else\n#import <rnllama/nlohmann/json.hpp>\n#endif');
+    const llamaCpp = podspec.match(/^\s*llama_cpp = "([^"]+)"/mu)[1];
+    expectInOrder(source, '"#{llama_cpp}/vendor"', '].each { |dir| header_search_paths <<', '$(PODS_TARGET_SRCROOT)/#{dir}');
+    const jsonHeader = path.join(packageRoot, llamaCpp, 'vendor', jsonImport[1]);
+    expect(jsonHeader).toBe(path.join(packageRoot, 'vendor/llama.cpp/vendor/nlohmann/json.hpp'));
+    expect(fs.statSync(jsonHeader).isFile()).toBe(true);
     for (const file of [SOURCE, PARAMS_SOURCE, CLOCK_SOURCE, SAMPLING_SOURCE, COMPLETION_SOURCE, GRAMMAR_SOURCE,
       'cpp/rn-tts.cpp', 'vendor/llama.cpp/tools/mtmd/mtmd-helper.cpp', 'vendor/codec.cpp/src/models/dac.cpp',
       'vendor/codec.cpp/common/audio_lm_family_chatterbox.cpp', 'vendor/llama.cpp/ggml/src/ggml-metal/ggml-metal-embed-argsort.s']) {

@@ -807,6 +807,15 @@ struct common_sampler * common_sampler_init(
   end`],
     ],
   },
+  // Source builds use the vendor include directory, without a flat CocoaPods header map.
+  {
+    source: "ios/RNLlama.h",
+    beforeSha256: "b27a9064505ef0430467ca24c498d3860e708953cbcdfb5be63942b5d3da4e47",
+    afterSha256: "39a191220066674cf992ef9034fec64267fdb0d8c9d76f6c586486f7bf30939c",
+    replacements: [
+      ['#import "json.hpp"', '#import "nlohmann/json.hpp"'],
+    ],
+  },
   // Resolve the Jinja value JSON header relative to its vendored directory.
   {
     source: "vendor/llama.cpp/common/jinja/value.cpp",
